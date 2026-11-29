@@ -16,17 +16,17 @@ need those, the table below points at what to use instead.
 Exact text search over code (`code-grep`) and document text for snippets (`docs-text`) are add-ons, off by default.
 A change that makes the core keep text is a bug; `tests/test_core_is_index.py` guards it.
 
-Facts below were checked in **July 2026**; licences and pricing move, so verify before deciding.
+Facts below were checked on **30 November 2026**; licences and pricing move, so verify before deciding.
 
 ### Code side
 
 | | Indexes | Cross-repo edges | Local / on-device | Daemon needed | Licence & cost |
 |---|---|---|---|---|---|
 | **knowledge-index** | code **+ docs**, from local checkouts, git URLs or whole organisations on GitHub, GitLab, Bitbucket and Gitea | ✅ incl. frontend call site → controller; with the `scip` add-on, a package used by another project | ✅ | a Docker stack | AGPL-3.0 core, free; BSL add-ons, free for personal use, [licensed for a company](licenses.md) |
-| [Sourcegraph](https://sourcegraph.com) | code | ✅ (repo-wide search) | ◐ | yes | **proprietary since 2023**; free self-host deprecated, from ~$49/user/mo |
-| [Zoekt](https://github.com/sourcegraph/zoekt) / [OpenGrok](https://oracle.github.io/opengrok/) | code (**search only**, no graph) | ❌ | ✅ | yes | OSS, free |
-| [Glean (Meta)](https://glean.software/) | code, as schema-defined facts | ✅ within its schema | ✅ | yes (fact DB) | OSS, free — **compiler-grade, and heavy** |
-| [CodeQL](https://codeql.github.com/) | code, as a query language | ◐ | ✅ | no | free for OSS, **licence-restricted commercially** |
+| [Sourcegraph](https://sourcegraph.com) | code | ✅ (repo-wide search) | ◐ | yes | **proprietary**; no free tier, one Enterprise plan from $16K a year |
+| [Zoekt](https://github.com/sourcegraph/zoekt) / [OpenGrok](https://oracle.github.io/opengrok/) | code (**search only**, no graph) | ❌ | ✅ | yes | Apache-2.0 (Zoekt), CDDL-1.0 (OpenGrok), free |
+| [Glean (Meta)](https://glean.software/) | code, as schema-defined facts | ✅ within its schema | ✅ | yes (fact DB) | BSD, free — **compiler-grade, and heavy** |
+| [CodeQL](https://codeql.github.com/) | code, as a query language | ◐ | ✅ | no | free for OSS; private code needs GitHub Code Security, $30 per committer a month |
 | [graphify](https://github.com/Graphify-Labs/graphify) | code (AST graph) | — | ✅ | no | our dependency, not an alternative |
 
 ### Docs / retrieval side
@@ -34,12 +34,12 @@ Facts below were checked in **July 2026**; licences and pricing move, so verify 
 | | Indexes | Local / on-device | Daemon needed | Permissions | Licence & cost |
 |---|---|---|---|---|---|
 | **knowledge-index** | markdown, text, HTML, notebooks (PDF, DOCX and scans with extra tools) + the code graph | ✅ embeddings on device | a Docker stack | per project (webhook or users plugin), no ACL mirroring | AGPL-3.0 core, free; BSL add-ons, see [licenses](licenses.md) |
-| [Onyx](https://onyx.app) (ex-Danswer) | 45+ connectors | ◐ can self-host, LLM optional | yes (Docker stack) | ✅ mirrors source ACLs | MIT, free |
-| [R2R](https://github.com/SciPhi-AI/R2R) | ingested documents | ◐ | yes | users/auth built in | Apache-2.0, free |
+| [Onyx](https://onyx.app) (ex-Danswer) | 45+ connectors | ◐ can self-host, LLM optional | yes (Docker stack) | ✅ mirrors source ACLs | MIT core, free; `ee` folders need a paid licence in production, Business plan $20/user/mo |
+| [R2R](https://github.com/SciPhi-AI/R2R) | ingested documents | ◐ | yes | users/auth built in | MIT, free; no commits since November 2025 |
 | [RAGFlow](https://github.com/infiniflow/ragflow) | **deep** PDF/scan parsing | ◐ | yes (Elasticsearch) | multi-tenant | Apache-2.0, free |
 | [txtai](https://github.com/neuml/txtai) | embeddable, single package | ✅ | no | — | Apache-2.0, free |
 | Azure AI Search · Bedrock KI · Vertex AI Search | managed RAG primitives | ❌ cloud | managed | query-time ACL / IAM | metered |
-| [Glean (the company)](https://glean.com) | 100+ connectors, enterprise search | ❌ cloud | managed | ✅ permission mirroring | ~$45–50/seat/mo, ~100-seat minimum |
+| [Glean (the company)](https://glean.com) | 100+ connectors, enterprise search | ❌ cloud | managed | ✅ permission mirroring | price by quote only; third parties report ~$45–50/seat/mo and ~100-seat minimum |
 
 ### What the others do better
 
