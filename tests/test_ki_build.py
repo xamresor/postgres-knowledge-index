@@ -444,6 +444,30 @@ class BuildInputs(unittest.TestCase):
         self.assertTrue(any("link_http.py --from web " in ln for ln in lines), lines)
         self.assertTrue(any(f"--migrations {app}/database/migrations" in ln for ln in lines if "link_data" in ln), lines)
 
+    def test_a_route_table_file_still_gives_the_migrations_next_to_the_code(self):
+        # In Docker `routes` names a ready table (the image has no PHP). The FK edges came only from
+        # <routes>/database/migrations, so a Laravel app in Docker lost them. The app folder is then the
+        # parent of the first code folder, as for the SCIP step.
+        real = subprocess.run(["sh", "-c", "command -v python3"], capture_output=True, text=True).stdout.strip()
+        argv_log = os.path.join(self.d, "argv.log")
+        _exe(os.path.join(self.fake, "python3"),
+             f'#!/bin/sh\ncase "$1" in *link_data.py) echo "$*" >> "{argv_log}";; esac\nexec {real} "$@"\n')
+        app = os.path.join(self.d, "shop-api")
+        code = os.path.join(app, "app")
+        os.makedirs(os.path.join(app, "database", "migrations"))
+        os.makedirs(code)
+        with open(os.path.join(code, "a.py"), "w") as f:
+            f.write("x = 1\n")
+        table = os.path.join(self.d, "config", "routes", "api.json")
+        os.makedirs(os.path.dirname(table))
+        with open(table, "w") as f:
+            f.write("[]")
+        self.config(f'[[project]]\nname = "api"\ncode = ["{code}"]\nroutes = "{table}"\n')
+        self.ok(self.ki())
+        with open(argv_log) as f:
+            lines = [ln for ln in f.read().splitlines() if "link_data" in ln]
+        self.assertTrue(any(f"--migrations {app}/database/migrations" in ln for ln in lines), lines)
+
     # 9 (the staging side; bin/extract has its own tests)
     def test_docs_index_reads_markdown_drops_outside_symlinks_and_keeps_no_copy(self):
         docs = os.path.join(self.d, "docs")

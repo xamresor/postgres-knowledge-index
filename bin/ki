@@ -288,13 +288,17 @@ PY
 }
 read_projects() { [ -z "$PROJECTS" ] || printf '%s\n' "$PROJECTS"; }
 
-# The migration folders of the Laravel projects (`routes` = an app folder). bin/link_data.py reads
-# them for the FK edges, and the build signature hashes them. Keep in step with
+# The migration folders of the Laravel projects. bin/link_data.py reads them for the FK edges, and the build
+# signature hashes them. The app folder is `routes`; when `routes` names a ready route table (Docker: the
+# image has no PHP), it is the parent of the first code folder, as for the SCIP step. Keep in step with
 # lang/php_laravel.py (MIGRATIONS_SUBDIR).
 migration_dirs() {
-  local name code docs routes calls serves git branch gout
+  local name code docs routes calls serves git branch gout app
   while IFS='|' read -r name code docs routes calls serves git branch gout; do
-    if [ -n "$routes" ] && [ -d "$routes/database/migrations" ]; then echo "$routes/database/migrations"; fi
+    [ -n "$routes" ] || continue
+    app="$routes"
+    if is_route_file "$app"; then [ -n "$code" ] || continue; app="$(dirname "${code%%,*}")"; fi
+    if [ -d "$app/database/migrations" ]; then echo "$app/database/migrations"; fi
   done < <(read_projects)
 }
 
