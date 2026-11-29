@@ -1,13 +1,45 @@
 <script setup lang="ts">
+import { ref } from 'vue'
 import { withBase } from 'vitepress'
+
+// The contact form posts to the same address as the Feedback page of /admin (docs/privacy.md).
+const CONTACT_URL = 'https://admin.sereda.lv/ki/feedback'
+const message = ref('')
+const contact = ref('')
+const website = ref('')            // a trap for bots: hidden, a person leaves it empty
+const state = ref<'idle' | 'sending' | 'sent' | 'error'>('idle')
+const note = ref('')
+
+async function send() {
+  if (state.value === 'sending') return
+  state.value = 'sending'
+  note.value = ''
+  try {
+    const r = await fetch(CONTACT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: message.value.trim(), contact: contact.value.trim(), version: 'site', website: website.value }),
+    })
+    if (r.ok) {
+      state.value = 'sent'
+      message.value = ''
+      return
+    }
+    note.value = r.status === 429 ? 'Too many messages from this address. Try again in an hour.'
+      : r.status === 422 ? 'The message was not accepted. Check its length (up to 4000 characters).'
+      : `Not sent: the server answered ${r.status}.`
+  } catch {
+    note.value = 'Not sent: no connection to the server.'
+  }
+  state.value = 'error'
+}
 </script>
 
 <template>
   <div class="atlas-page atlas-pricing">
     <section class="atlas-hero atlas-hero--slim">
       <header class="atlas-intro">
-        <h1>Free, unless you are a company</h1>
-        <p>KI runs on your own server. Your code stays there.</p>
+        <h1>Free. Enterprises need a license for some add-ons</h1>
       </header>
     </section>
 
@@ -47,7 +79,6 @@ import { withBase } from 'vitepress'
       </article>
 
       <article class="atlas-price-card atlas-price-card--hot">
-        <span class="atlas-badge">Everything</span>
         <h2>License</h2>
         <table class="atlas-tiers" aria-label="Who pays">
           <tr><th>Personal</th><td class="atlas-tier-free">&euro;0</td></tr>
@@ -66,6 +97,27 @@ import { withBase } from 'vitepress'
     <p class="atlas-pricing-note">
       A license is for one company or person, named on it, for use in their work. Prices exclude VAT. Full refund within 14 days. Payment is not open yet.
     </p>
+
+    <section class="atlas-stack atlas-custom" aria-labelledby="atlas-custom-h">
+      <h2 id="atlas-custom-h">Need a custom solution?</h2>
+      <p>
+        A language or framework we do not link yet, a code host we do not cover, a private deployment,
+        or an integration with your own tools. Tell us what you need.
+      </p>
+      <p v-if="state === 'sent'" class="atlas-custom-done" role="status">Sent. Thank you, we will answer by email.</p>
+      <form v-else class="atlas-custom-form" @submit.prevent="send">
+        <label for="atlas-custom-message">What do you need?</label>
+        <textarea id="atlas-custom-message" v-model="message" rows="5" maxlength="4000" required></textarea>
+        <label for="atlas-custom-contact">Your email</label>
+        <input id="atlas-custom-contact" v-model="contact" type="email" maxlength="200" required autocomplete="email">
+        <input v-model="website" class="atlas-custom-trap" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
+        <button class="atlas-primary" type="submit" :disabled="state === 'sending'">{{ state === 'sending' ? 'Sending…' : 'Send' }}</button>
+        <p v-if="note" class="atlas-custom-note" role="alert">{{ note }}</p>
+        <p class="atlas-custom-small">
+          We receive the message and the email, nothing else. See <a :href="withBase('/privacy')">privacy</a>.
+        </p>
+      </form>
+    </section>
 
     <section class="atlas-stack" aria-labelledby="atlas-stack-h">
       <h2 id="atlas-stack-h">Two ways to install</h2>

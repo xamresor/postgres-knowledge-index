@@ -256,3 +256,43 @@ Known limits:
 - A symbol whose graph node has another name gets no edge: a Java constructor (`<init>`), a
   property the AST graph does not list.
 - `KI_SCIP_TIMEOUT` (default 600 seconds) stops a hung indexer.
+
+### SCIP indexers in Docker
+
+The image carries no SCIP indexer. The two that are npm packages, `scip-typescript` and `scip-python`, go
+into a volume of their own (about 80 MB) and the stack mounts it; the image's Node runs them. The image has
+no `npm`, so a Node image of the same version installs them.
+
+1. Install into the volume `ki-tools` (run the same line again to update; pin the versions you tested):
+
+   ```bash
+   docker run --rm -v ki-tools:/tools node:24.22.2-bookworm-slim \
+     npm install --prefix /tools @sourcegraph/scip-typescript@0.6.2 @sourcegraph/scip-python@0.6.8
+   ```
+
+2. Put [`docker/compose.scip.yml`](https://github.com/xamresor/postgres-knowledge-index/blob/main/docker/compose.scip.yml)
+   next to `compose.postgres.yml` and start the stack with both files. It mounts the volume read-only at
+   `/opt/ki-tools` in the `ki` and `refresh` services and sets `KI_SCIP_TYPESCRIPT` and `KI_SCIP_PYTHON` to
+   the whole command lines.
+
+   ```bash
+   docker compose -f compose.postgres.yml -f compose.scip.yml up -d
+   ```
+
+3. Switch the add-on on and build:
+
+   ```bash
+   docker compose -f compose.postgres.yml -f compose.scip.yml exec ki ki addon install scip
+   docker compose -f compose.postgres.yml -f compose.scip.yml exec ki ki update
+   ```
+
+   The build prints `SCIP edges: N (...)`, and `ki coverage` shows the level `scip` for `.ts` and `.py`.
+
+Checked 2026-11-30 on a stack built from this repository: a TypeScript project and a Python project, both
+indexed from the volume. A TypeScript project needs its `tsconfig.json` (without one the tool infers it); the
+types of its dependencies resolve only when `node_modules` is in the mounted code. `scip-python` gets the
+project's name and version from `pyproject.toml`, or the KI project name and `0.0.0`.
+
+The other indexers need the runtime of their language (`scip-php`: PHP and `vendor/`; `scip-go`: the Go
+toolchain; `scip-java`: a JVM and the project's build). Run them where the project builds, in its CI, and
+put the file at `<data>/scip/<project>.<name>.scip`.

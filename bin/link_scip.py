@@ -544,15 +544,37 @@ def _composer_autoload(staged: str, root: str) -> tuple[list[str], list[str]]:
     return (_placeholders(staged, os.path.join(root, "composer.json")) if root else []), []
 
 
+def _python_project(staged: str, root: str) -> tuple[str, str]:
+    """(name, version) for scip-python: from `[project]` of pyproject.toml in the project root, else the
+    KI project's name (the copy is `.scip-<project>`) and a fixed version."""
+    name, version = os.path.basename(staged.rstrip(os.sep)).removeprefix(".scip-") or "project", "0.0.0"
+    try:
+        import tomllib  # noqa: PLC0415
+        with open(os.path.join(root, "pyproject.toml"), "rb") as fh:
+            project = tomllib.load(fh).get("project")
+    except (OSError, ValueError):
+        project = None
+    if isinstance(project, dict):
+        if isinstance(project.get("name"), str) and project["name"].strip():
+            name = project["name"].strip()
+        if isinstance(project.get("version"), str) and project["version"].strip():
+            version = project["version"].strip()
+    return name, version
+
+
 def _python_env(staged: str, root: str) -> tuple[list[str], list[str]]:
-    """scip-python asks pip3 or pip for the installed packages and stops when neither is on the PATH.
-    Without them it gets an empty package list: the project's own code still resolves."""
+    """scip-python stops when it has no project name and version (the copy has no git, and it does not
+    read pyproject.toml): the step names both. It also asks pip3 or pip for the installed packages and
+    stops when neither is on the PATH; without them it gets an empty package list, and the project's own
+    code still resolves."""
+    name, version = _python_project(staged, root or "")
+    args = ["--project-name", name, "--project-version", version]
     if shutil.which("pip3") or shutil.which("pip"):
-        return [], []
+        return [], args
     path = os.path.join(staged, ".ki-scip-env.json")
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("[]\n")
-    return [path], ["--environment", path]
+    return [path], args + ["--environment", path]
 
 
 #: The named steps a ScipIndexer may ask for before its run (`prepare`): -> (paths to remove, arguments).

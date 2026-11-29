@@ -51,7 +51,9 @@ class FakeHost:
                 if host.delay:
                     time.sleep(host.delay)
                 url = urllib.parse.urlsplit(self.path)
-                page = int(urllib.parse.parse_qs(url.query).get("page", ["1"])[0])
+                q = urllib.parse.parse_qs(url.query)
+                # `page=N` (GitHub, GitLab, Gitea, Bitbucket Cloud) or `start=N-1` (Bitbucket Data Center)
+                page = int(q["page"][0]) if "page" in q else int(q.get("start", ["0"])[0]) + 1
                 answers = host.pages.get(url.path)
                 if answers is None or page > len(answers):
                     return self.answer(404, {}, {"message": "Not Found"})
@@ -250,7 +252,7 @@ class Listing(Case):
         self.assertIn("prefix", p.stdout + p.stderr)
 
     def test_bad_source_blocks_are_refused(self):
-        for bad, word in (('[[source]]\nhost = "bitbucket"\norg = "a"\n', "host"),
+        for bad, word in (('[[source]]\nhost = "sourcehut"\norg = "a"\n', "host"),
                           ('[[source]]\nhost = "github"\n', "org"),
                           (self.source('colour = "red"\n'), "colour"),
                           (self.source('include = "api"\n'), "include")):
@@ -581,6 +583,52 @@ class Build(Case):
         self.assertIn("secret-app/app/Hidden.php", self.graph_files("secret-app"))
         self.assert_token_nowhere(p.stdout, p.stderr)
 
+    def test_a_repository_without_a_listed_branch_builds_from_the_remote_head(self):
+        bare = self.repo("svc", {"app/Svc.php": "<?php\nclass Svc {}\n"})
+        dc = bb_dc("svc", public=True)
+        dc["links"]["clone"][0]["href"] = f"file://{bare}"
+        self.host.pages["/rest/api/1.0/projects/ACME/repos"] = [(200, {}, {"values": [dc], "isLastPage": True})]
+        self.config(self.source(host="bitbucket", org="ACME"))
+        self.ok(self.ki("sync"))
+        self.ok(self.ki("graph"))
+        self.assertIn("svc/app/Svc.php", self.graph_files("svc"))
+
+    def test_an_empty_repository_is_skipped_and_the_build_succeeds(self):
+        """A host that cannot tell an empty repository (Bitbucket Data Center) lists it. It has no commit to
+        fetch: the build says so in one line, leaves the project out and does not count it as an error."""
+        bare = self.repo("svc", {"app/Svc.php": "<?php\nclass Svc {}\n"})
+        empty = os.path.join(self.remote, "acme", "fresh.git")
+        subprocess.run(["git", "init", "-q", "--bare", empty], check=True, env=self.genv, capture_output=True)
+        rows = []
+        for name, path in (("svc", bare), ("fresh", empty)):
+            row = bb_dc(name, public=True)
+            row["links"]["clone"][0]["href"] = f"file://{path}"
+            rows.append(row)
+        self.host.pages["/rest/api/1.0/projects/ACME/repos"] = [(200, {}, {"values": rows, "isLastPage": True})]
+        self.config(self.source(host="bitbucket", org="ACME"))
+        self.ok(self.ki("sync"))
+        for _ in range(2):                                          # also on the next build
+            p = self.ok(self.ki("graph"))
+            self.assertIn("[fresh] skipped: the repository is empty", p.stdout + p.stderr)
+            self.assertNotIn("error", (p.stdout + p.stderr).lower())
+        self.assertIn("svc/app/Svc.php", self.graph_files("svc"))
+        self.assertEqual(self.graph_files("fresh"), set())
+
+    def test_a_repository_that_cannot_be_reached_is_still_an_error(self):
+        """Only a remote that answers with no refs is empty; a missing one stays a build error."""
+        bare = self.repo("svc", {"app/Svc.php": "<?php\nclass Svc {}\n"})
+        rows = []
+        for name, path in (("svc", bare), ("gone", os.path.join(self.remote, "acme", "gone.git"))):
+            row = bb_dc(name, public=True)
+            row["links"]["clone"][0]["href"] = f"file://{path}"
+            rows.append(row)
+        self.host.pages["/rest/api/1.0/projects/ACME/repos"] = [(200, {}, {"values": rows, "isLastPage": True})]
+        self.config(self.source(host="bitbucket", org="ACME"))
+        self.ok(self.ki("sync"))
+        p = self.ki("graph")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("[gone] error", p.stdout + p.stderr)
+
     def test_ki_refresh_syncs_on_its_interval_and_builds_a_new_repository(self):
         a = self.repo("one", {"app/One.php": "<?php\nclass One {}\n"})
         b = self.repo("two", {"app/Two.php": "<?php\nclass Two {}\n"})
@@ -602,6 +650,307 @@ class Build(Case):
         tick(KI_SYNC_INTERVAL="0")                                # 0: sync on every tick
         self.assertEqual(self.names(), ["one", "two"])
         self.assertIn("two/app/Two.php", self.graph_files("two"))
+
+
+# --- Bitbucket (Cloud and Data Center) and Gitea / Forgejo ---------------------------------------------
+def bb_cloud(name: str, private: bool = False, fork: bool = False, empty: bool = False) -> dict:
+    # `parent` is null on a repository that is not a fork (as api.bitbucket.org answers)
+    repo = {"slug": name, "name": name, "full_name": f"acme/{name}", "is_private": private, "parent": None,
+            "mainbranch": None if empty else {"name": "main", "type": "branch"},
+            "links": {"clone": [{"name": "https", "href": f"https://someone@bitbucket.example/acme/{name}.git"},
+                                {"name": "ssh", "href": f"git@bitbucket.example:acme/{name}.git"}]}}
+    if fork:
+        repo["parent"] = {"full_name": f"other/{name}"}
+    return repo
+
+
+def bb_dc(name: str, public: bool = False, archived: bool = False, fork: bool = False) -> dict:
+    repo = {"slug": name, "name": name, "project": {"key": "ACME"}, "public": public, "archived": archived,
+            "origin": None,
+            "links": {"clone": [{"name": "http", "href": f"https://someone@bb.example/scm/acme/{name}.git"},
+                                {"name": "ssh", "href": f"ssh://git@bb.example:7999/acme/{name}.git"}]}}
+    if fork:
+        repo["origin"] = {"slug": name}
+    return repo
+
+
+def gitea(name: str, clone: str = "", **kw) -> dict:
+    repo = {"name": name, "full_name": f"acme/{name}", "clone_url": clone or f"https://gitea.example/acme/{name}.git",
+            "ssh_url": f"git@gitea.example:acme/{name}.git", "default_branch": "main", "archived": False,
+            "fork": False, "mirror": False, "empty": False, "private": False, "internal": False}
+    repo.update(kw)
+    return repo
+
+
+class HostContract:
+    """The guarantees every host gives, one subclass per host. A subclass sets KIND, TOKEN_ENV, the path of
+    the listing, how a page of repositories looks, and the request header that carries the token."""
+
+    KIND = TOKEN_ENV = LIST_PATH = ""
+    GIT_USER = ""
+
+    def src(self, extra: str = "") -> str:
+        return self.source(extra, host=self.KIND)
+
+    def repo(self, name: str, **kw) -> dict:
+        raise NotImplementedError
+
+    def serve(self, *pages: list) -> None:
+        """Pages of repositories in the host's own paging."""
+        raise NotImplementedError
+
+    def serve_answer(self, answer: tuple) -> None:
+        self.host.pages[self.LIST_PATH] = [answer]
+
+    def next_elsewhere(self, other: str) -> tuple:
+        """A first page whose next page is on another host."""
+        raise NotImplementedError
+
+    def auth(self) -> tuple[str, str]:
+        raise NotImplementedError
+
+    def sync(self, **env) -> subprocess.CompletedProcess:
+        return self.ki("sync", **{self.TOKEN_ENV: TOKEN, **env})
+
+    def test_pages_are_followed_and_host_path_visibility_are_recorded(self):
+        self.config(self.src())
+        self.serve([self.repo("api"), self.repo("web", private=True)], [self.repo("billing")])
+        p = self.ok(self.sync())
+        self.assertEqual(self.names(), ["api", "billing", "web"])
+        by = {r["name"]: r for r in self.synced()["projects"]}
+        self.assertEqual(by["web"]["visibility"], "private")
+        self.assertEqual(by["api"]["visibility"], "public")
+        self.assertEqual(by["api"]["host"], self.host.base.split("://", 1)[1])
+        self.assertEqual(by["api"]["path"], self.path_of("api"))
+        self.assertNotIn("@", by["api"]["git"].split("://", 1)[-1].split("/", 1)[0] if "://" in by["api"]["git"] else "")
+        name, value = self.auth()
+        self.assertGreaterEqual(len(self.host.requests), 2)
+        for path, headers in self.host.requests:
+            self.assertEqual(headers.get(name), value, path)
+            self.assertNotIn(TOKEN, path)
+        self.assert_token_nowhere(p.stdout, p.stderr)
+
+    def test_a_redirect_to_another_host_gets_no_token(self):
+        other = FakeHost()
+        self.addCleanup(other.close)
+        self.serve_answer((302, {"Location": f"{other.base}{self.LIST_PATH}"}, b""))
+        self.config(self.src())
+        p = self.sync()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("redirect", p.stderr)
+        for _path, headers in other.requests:
+            self.assertNotIn("authorization", headers)
+            self.assertNotIn("private-token", headers)
+
+    def test_a_next_page_on_another_host_is_refused(self):
+        other = FakeHost()
+        self.addCleanup(other.close)
+        self.serve_answer(self.next_elsewhere(other.base))
+        self.config(self.src())
+        p = self.sync()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("another host", p.stderr)
+        self.assertEqual(other.requests, [])
+
+    def test_an_error_that_echoes_the_token_is_masked(self):
+        self.serve_answer((401, {}, {"message": f"bad token {TOKEN}", "error": {"message": f"bad {TOKEN}"}}))
+        self.config(self.src())
+        p = self.sync()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("401", p.stderr)
+        self.assert_token_nowhere(p.stdout, p.stderr)
+
+    def test_a_failed_sync_keeps_the_previous_list(self):
+        self.config(self.src())
+        self.serve([self.repo("api"), self.repo("web")])
+        self.ok(self.sync())
+        before = self.synced()["projects"]
+        self.serve_answer((500, {}, {"message": "boom"}))
+        self.assertNotEqual(self.sync().returncode, 0)
+        self.assertEqual(self.synced()["projects"], before)
+        self.serve_answer((429, {"Retry-After": "60"}, {"message": "slow down"}))
+        p = self.sync()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("rate limit", p.stderr)
+        self.assertEqual(self.synced()["projects"], before)
+
+    def git_fill(self, **env) -> subprocess.CompletedProcess:
+        write(os.path.join(self.userhome, ".gitconfig"), "[credential]\n\thelper = store\n")
+        hostport = self.host.base.split("://", 1)[1]
+        script = (f'eval "$(python3 {BIN}/sync_sources.py git-env "$KI_HOME/ki.projects.toml")"\n'
+                  f'printf "protocol=http\\nhost={hostport}\\n\\n" | git credential fill\n'
+                  f'printf "protocol=http\\nhost={hostport}\\nusername=u\\npassword=${self.TOKEN_ENV}\\n\\n"'
+                  ' | git credential approve\n')
+        p = subprocess.run(["bash", "-c", script], env={**self.env, self.TOKEN_ENV: TOKEN, **env},
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f"password={TOKEN}", p.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.userhome, ".git-credentials")))
+        self.assert_token_nowhere()
+        return p
+
+    def test_git_gets_the_token_from_the_environment_and_nothing_stores_it(self):
+        self.config(self.src())
+        p = self.git_fill()
+        self.assertIn(f"username={self.GIT_USER}", p.stdout)
+
+    def path_of(self, name: str) -> str:
+        return f"acme/{name}"
+
+
+class BitbucketCloud(HostContract, Case):
+    KIND, TOKEN_ENV, LIST_PATH, GIT_USER = "bitbucket", "KI_BITBUCKET_TOKEN", "/2.0/repositories/acme", "x-token-auth"
+
+    def src(self, extra: str = "") -> str:
+        return self.source(f'api_url = "{self.host.base}/2.0"\n' + extra, host="bitbucket")
+
+    def repo(self, name: str, private: bool = False, **kw) -> dict:
+        return bb_cloud(name, private=private, **kw)
+
+    def serve(self, *pages: list) -> None:
+        answers = []
+        for i, values in enumerate(pages, 1):
+            body = {"values": values, "page": i, "pagelen": 100}
+            if i < len(pages):
+                body["next"] = f"{self.host.base}{self.LIST_PATH}?pagelen=100&page={i + 1}"
+            answers.append((200, {}, body))
+        self.host.pages[self.LIST_PATH] = answers
+
+    def next_elsewhere(self, other: str) -> tuple:
+        return (200, {}, {"values": [self.repo("api")], "next": f"{other}/steal?page=2"})
+
+    def auth(self) -> tuple[str, str]:
+        return "authorization", f"Bearer {TOKEN}"
+
+    def test_forks_and_empty_repositories_and_the_clone_url_without_a_user(self):
+        self.config(self.src())
+        self.serve([self.repo("api"), self.repo("copy", fork=True), self.repo("new", empty=True)])
+        self.ok(self.sync())
+        self.assertEqual(self.names(), ["api"])
+        row = self.synced()["projects"][0]
+        self.assertEqual(row["git"], "https://bitbucket.example/acme/api.git")   # "someone@" is dropped
+        self.assertEqual(row["branch"], "main")
+        self.config(self.src('clone = "ssh"\nforks = true\n'))
+        self.ok(self.sync())
+        self.assertEqual(self.names(), ["api", "copy"])
+        self.assertEqual(self.synced()["projects"][0]["git"], "git@bitbucket.example:acme/api.git")
+
+    def test_the_git_user_name_comes_from_a_second_variable(self):
+        """A personal token needs the account's user name for git; it comes from KI_BITBUCKET_USER."""
+        self.config(self.src())
+        p = self.git_fill(KI_BITBUCKET_USER="ann")
+        self.assertIn("username=ann", p.stdout)
+        self.assertNotIn("ann", open(self.cfg_path).read())
+
+
+class BitbucketDataCenter(HostContract, Case):
+    KIND, TOKEN_ENV, LIST_PATH, GIT_USER = ("bitbucket", "KI_BITBUCKET_TOKEN", "/rest/api/1.0/projects/ACME/repos",
+                                           "x-token-auth")
+
+    def src(self, extra: str = "") -> str:
+        return self.source(extra, host="bitbucket", org="ACME")
+
+    def repo(self, name: str, private: bool = False, **kw) -> dict:
+        return bb_dc(name, public=not private, **kw)
+
+    def serve(self, *pages: list) -> None:
+        answers = []
+        for i, values in enumerate(pages):
+            body = {"values": values, "start": i, "size": len(values), "isLastPage": i == len(pages) - 1}
+            if i < len(pages) - 1:
+                body["nextPageStart"] = i + 1
+            answers.append((200, {}, body))
+        self.host.pages[self.LIST_PATH] = answers
+
+    def next_elsewhere(self, other: str) -> tuple:
+        # Data Center pages by `start` on the same address: a next page cannot point elsewhere. A redirect
+        # of page two to another host is the case to refuse.
+        return (200, {}, {"values": [self.repo("api")], "isLastPage": False, "nextPageStart": 1})
+
+    def test_personal_repositories_are_listed_by_the_tilde_name(self):
+        """`org = "~ann"`: the personal project of a user (Atlassian: /rest/api/1.0/projects/~ann/repos)."""
+        row = bb_dc("notes", public=False)
+        row["project"] = {"key": "~ANN", "type": "PERSONAL"}
+        self.host.pages["/rest/api/1.0/projects/~ann/repos"] = [(200, {}, {"values": [row], "isLastPage": True})]
+        self.config(self.source(host="bitbucket", org="~ann"))
+        self.ok(self.sync())
+        (entry,) = self.synced()["projects"]
+        self.assertEqual((entry["name"], entry["path"], entry["visibility"]), ("notes", "~ANN/notes", "private"))
+        self.assertTrue(self.host.requests[-1][0].startswith("/rest/api/1.0/projects/~ann/repos"))
+
+    def test_a_next_page_on_another_host_is_refused(self):
+        other = FakeHost()
+        self.addCleanup(other.close)
+        first = (200, {}, {"values": [self.repo("api")], "isLastPage": False, "nextPageStart": 1})
+        self.host.pages[self.LIST_PATH] = [first, (302, {"Location": f"{other.base}/steal"}, b"")]
+        self.config(self.src())
+        p = self.sync()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("another host", p.stderr)
+        self.assertEqual(other.requests, [])
+
+    def auth(self) -> tuple[str, str]:
+        return "authorization", f"Bearer {TOKEN}"
+
+    def path_of(self, name: str) -> str:
+        return f"ACME/{name}"
+
+    def test_archived_forks_and_the_default_branch_left_to_the_remote(self):
+        self.config(self.src())
+        self.serve([self.repo("api"), self.repo("old", archived=True), self.repo("copy", fork=True)])
+        self.ok(self.sync())
+        self.assertEqual(self.names(), ["api"])
+        row = self.synced()["projects"][0]
+        self.assertEqual(row["git"], "https://bb.example/scm/acme/api.git")
+        self.assertEqual(row["branch"], "")          # the listing has no default branch: the remote's HEAD
+        first = self.host.requests[0][0]
+        self.assertIn("limit=", first)
+
+
+class Gitea(HostContract, Case):
+    KIND, TOKEN_ENV, LIST_PATH, GIT_USER = "gitea", "KI_GITEA_TOKEN", "/api/v1/orgs/acme/repos", "ki"
+
+    def repo(self, name: str, private: bool = False, **kw) -> dict:
+        return gitea(name, private=private, **kw)
+
+    def serve(self, *pages: list) -> None:
+        self.host.pages[self.LIST_PATH] = list(pages)
+
+    def next_elsewhere(self, other: str) -> tuple:
+        return (200, {"Link": f'<{other}/steal?page=2>; rel="next"'}, [self.repo("api")])
+
+    def auth(self) -> tuple[str, str]:
+        return "authorization", f"token {TOKEN}"
+
+    def test_flags_internal_and_the_page_size(self):
+        self.config(self.src())
+        self.serve([self.repo("api", internal=True), self.repo("old", archived=True), self.repo("copy", fork=True),
+                    self.repo("mirror", mirror=True), self.repo("new", empty=True)])
+        self.ok(self.sync())
+        self.assertEqual(self.names(), ["api"])
+        self.assertEqual(self.synced()["projects"][0]["visibility"], "internal")
+        self.assertIn("limit=50", self.host.requests[0][0])
+        self.config(self.src("archived = true\nforks = true\nmirrors = true\n"))
+        self.ok(self.sync())
+        self.assertEqual(self.names(), ["api", "copy", "mirror", "old"])
+
+    def test_a_user_account_works_like_an_org(self):
+        self.host.pages["/api/v1/users/bob/repos"] = [[gitea("dotfiles")]]
+        self.config(self.source(host="gitea", org="bob"))
+        self.ok(self.sync())
+        self.assertEqual(self.names(), ["dotfiles"])
+
+    def test_url_is_required(self):
+        self.config('[[source]]\nhost = "gitea"\norg = "acme"\n')
+        p = self.ki("sync")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("url", p.stderr)
+
+    def test_mirrors_is_only_for_gitea(self):
+        self.config(self.source("mirrors = true\n"))
+        p = self.ki("sync")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("mirrors", p.stderr)
 
 
 if __name__ == "__main__":

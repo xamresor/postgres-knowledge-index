@@ -432,6 +432,15 @@ code_grep_on() {
 # of the build removes it. Keys only from the environment (SSH agent, credential helper, GIT_ASKPASS):
 # git never prompts here. With the add-on code-grep on, a second checkout in cache/code-grep/<name>
 # stays for code_grep between builds; off, it is removed. A failed fetch keeps the previous graph.
+# A remote that answers and has no refs: a repository without a commit yet. A host that cannot tell
+# (Bitbucket Data Center) lists it; it is left out of the build with one line, not counted as an error.
+BUILD_EMPTY=""
+git_remote_empty() {
+  local refs
+  refs="$(GIT_TERMINAL_PROMPT=0 timeout 60 git ls-remote -- "$1" 2>/dev/null)" || return 1
+  [ -z "$refs" ]
+}
+
 prepare_git() {
   local name code docs routes calls serves git branch gout mirror top rel cg
   local cg_on=0
@@ -465,6 +474,11 @@ prepare_git() {
         log=$(git -C "$top" checkout --quiet --force --detach "origin/${branch:-HEAD}" 2>&1 \
               && git -C "$top" clean -fdxq 2>&1) || rc=$?
       fi
+      if [ "$rc" -ne 0 ] && git_remote_empty "$git"; then
+        echo "  [$name] skipped: the repository is empty (no commit yet)"
+        rm -rf -- "$CACHE/repos/$name"; BUILD_EMPTY+=" $name"
+        continue
+      fi
       if [ "$rc" -ne 0 ]; then
         echo "  [$name] error: git $git${branch:+ ($branch)} failed: $(tail -1 <<<"$log")" >&2
         [[ " $BUILD_ERRORS " == *" $name "* ]] || BUILD_ERRORS+=" $name"
@@ -496,6 +510,11 @@ prepare_git() {
       { git --git-dir="$mirror" archive --format=tar refs/ki/head | tar -x -C "$top" --no-same-owner; } 2>"$BUILD_SRC/.git-err" || rc=$?
       [ "$rc" -eq 0 ] || log="$(cat "$BUILD_SRC/.git-err")"
       rm -f "$BUILD_SRC/.git-err"
+    fi
+    if [ "$rc" -ne 0 ] && git_remote_empty "$git"; then
+      echo "  [$name] skipped: the repository is empty (no commit yet)"
+      rm -rf -- "$GIT_CHECKOUTS/$name" "$mirror"; BUILD_EMPTY+=" $name"
+      continue
     fi
     if [ "$rc" -ne 0 ]; then
       echo "  [$name] error: git $git${branch:+ ($branch)} failed: $(tail -1 <<<"$log")" >&2
@@ -626,6 +645,7 @@ build_graph() {
       echo "  [$name] docs-only — skipped from graph"
       continue
     fi
+    [[ " $BUILD_EMPTY " == *" $name "* ]] && continue     # an empty repository: nothing to build yet
     if [ -n "$git" ] && { [[ " $BUILD_ERRORS " == *" $name "* ]] \
                           || { [ ! -d "$GIT_CHECKOUTS/$name" ] && [ ! -d "$CACHE/repos/$name" ]; }; }; then
       echo "  [$name] error: no checkout of $git (see the git error above) — kept the previous graph of this project" >&2

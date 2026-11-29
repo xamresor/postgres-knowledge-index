@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Projects from a code host: the `[[source]]` blocks of ki.projects.toml.
 
-A source names an organisation or a user on GitHub (also GitHub Enterprise) or a group on GitLab (also
-self-hosted). `ki sync` lists its repositories through the host's REST API (standard library only) and
+A source names an organisation or a user on GitHub (also GitHub Enterprise), a group on GitLab (also
+self-hosted), a workspace on Bitbucket Cloud or a project on Bitbucket Data Center, or an organisation or a
+user on Gitea (also Forgejo and Codeberg, which speak the same API). `ki sync` lists its repositories through the host's REST API (standard library only) and
 writes them to `<data>/synced-projects.json`, a generated file: the user's config is never rewritten. The
 build reads that list next to the hand-written `[[project]]` blocks; a hand-written block wins on a name.
 
@@ -11,8 +12,8 @@ Each synced repository becomes a git project the build already knows: `name`, `g
 README at the top of the repository). The list also records, per repository, the host, the full path and
 the visibility (public, private, internal), for a later mapping of host permissions to KI access.
 
-Secrets: the token is read only from the environment (`KI_GITHUB_TOKEN`, `KI_GITLAB_TOKEN`, or the
-variable a source names in `token_env`). It goes into the request header and nowhere else: not into the
+Secrets: the token is read only from the environment (`KI_GITHUB_TOKEN`, `KI_GITLAB_TOKEN`,
+`KI_BITBUCKET_TOKEN`, `KI_GITEA_TOKEN`, or the variable a source names in `token_env`). It goes into the request header and nowhere else: not into the
 config, the list, a log or an error message. It is never sent over plain http to another machine, and a
 redirect or a next page on another host does not get it. For git, `git-env` prints GIT_CONFIG_* variables
 with a credential helper that reads the same variable when git asks: nothing on disk, nothing in a URL.
@@ -43,15 +44,24 @@ import urllib.request
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 ENV_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 RESERVED = ("db", "domain")
+# Per host: the default web address, the token variable, and the user name git gives with the token over
+# HTTPS (`user_env` names a variable that overrides it: a Bitbucket personal token needs the account's name).
+# Bitbucket: an access token or an API token works as `Authorization: Bearer`, and `x-token-auth` as the git
+# user (support.atlassian.com "Using access tokens", "Using API tokens"; Data Center: "HTTP access tokens").
+# Gitea and Forgejo take the token as the git password and do not check the user name (services/auth/basic.go).
 HOSTS = {
-    "github": {"url": "https://github.com", "token_env": "KI_GITHUB_TOKEN", "user": "x-access-token"},
-    "gitlab": {"url": "https://gitlab.com", "token_env": "KI_GITLAB_TOKEN", "user": "oauth2"},
+    "github": {"url": "https://github.com", "token_env": "KI_GITHUB_TOKEN", "user": "x-access-token", "user_env": ""},
+    "gitlab": {"url": "https://gitlab.com", "token_env": "KI_GITLAB_TOKEN", "user": "oauth2", "user_env": ""},
+    "bitbucket": {"url": "https://bitbucket.org", "token_env": "KI_BITBUCKET_TOKEN", "user": "x-token-auth",
+                  "user_env": "KI_BITBUCKET_USER"},
+    "gitea": {"url": "", "token_env": "KI_GITEA_TOKEN", "user": "ki", "user_env": ""},
 }
-KEYS = ("host", "org", "url", "api_url", "include", "exclude", "archived", "forks", "prefix", "docs", "clone",
-        "token_env", "max_repos")
+KEYS = ("host", "org", "url", "api_url", "include", "exclude", "archived", "forks", "mirrors", "prefix", "docs",
+        "clone", "token_env", "user_env", "max_repos")
 MAX_REPOS = 500        # per source, after the filters
 MAX_PAGES = 200        # per source, 100 repositories a page: a hard stop for a host that pages forever
 PER_PAGE = 100
+GITEA_PAGE = 50
 VERSION = 1
 
 
@@ -94,6 +104,8 @@ def sources(data: dict) -> list[dict]:
             raise ConfigError(f"{where}: `org` must name the organisation, user or group (GitLab: its full path)")
         org = org.strip("/")
         url = s.get("url", HOSTS[kind]["url"])
+        if not url:
+            raise ConfigError(f"{where}: `url` is required for {kind} (e.g. \"https://codeberg.org\")")
         api = s.get("api_url", "")
         for key, v in (("url", url), ("api_url", api)):
             if not isinstance(v, str):
@@ -109,11 +121,13 @@ def sources(data: dict) -> list[dict]:
                 raise ConfigError(f"{where}: `{key}` must be a list of name patterns, e.g. [\"api-*\"]")
             lists[key] = v
         flags = {}
-        for key in ("archived", "forks"):
+        for key in ("archived", "forks", "mirrors"):
             v = s.get(key, False)
             if not isinstance(v, bool):
                 raise ConfigError(f"{where}: `{key}` must be true or false")
             flags[key] = v
+        if "mirrors" in s and kind != "gitea":
+            raise ConfigError(f"{where}: `mirrors` is a Gitea key")
         prefix, docs = s.get("prefix", ""), s.get("docs", "docs")
         if not isinstance(prefix, str) or (prefix and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", prefix)):
             raise ConfigError(f"{where}: `prefix` may hold letters, digits, '-' and '_'")
@@ -124,13 +138,15 @@ def sources(data: dict) -> list[dict]:
         if clone not in ("https", "ssh"):
             raise ConfigError(f"{where}: `clone` must be \"https\" or \"ssh\"")
         token_env = s.get("token_env", HOSTS[kind]["token_env"])
-        if not isinstance(token_env, str) or not ENV_RE.fullmatch(token_env):
-            raise ConfigError(f"{where}: `token_env` must be the name of an environment variable")
+        user_env = s.get("user_env", HOSTS[kind]["user_env"])
+        for key, v in (("token_env", token_env), ("user_env", user_env or "X")):
+            if not isinstance(v, str) or not ENV_RE.fullmatch(v):
+                raise ConfigError(f"{where}: `{key}` must be the name of an environment variable")
         cap = s.get("max_repos", MAX_REPOS)
         if not isinstance(cap, int) or isinstance(cap, bool) or cap < 1:
             raise ConfigError(f"{where}: `max_repos` must be a whole number above 0")
         out.append({"kind": kind, "org": org, "url": url, "api": api, **lists, **flags, "prefix": prefix,
-                    "docs": docs, "clone": clone, "token_env": token_env, "max_repos": cap,
+                    "docs": docs, "clone": clone, "token_env": token_env, "user_env": user_env, "max_repos": cap,
                     "key": f"{kind} {url} {org}"})
     return out
 
@@ -138,7 +154,16 @@ def sources(data: dict) -> list[dict]:
 def api_base(kind: str, url: str) -> str:
     if kind == "github":
         return "https://api.github.com" if url == "https://github.com" else url + "/api/v3"
+    if kind == "bitbucket":
+        return "https://api.bitbucket.org/2.0" if url == "https://bitbucket.org" else url + "/rest/api/1.0"
+    if kind == "gitea":
+        return url + "/api/v1"
     return url + "/api/v4"
+
+
+def bitbucket_cloud(src: dict) -> bool:
+    """Bitbucket Cloud speaks API 2.0; Data Center / Server speaks REST 1.0 under its own address."""
+    return src["kind"] == "bitbucket" and src["api"].endswith("/2.0")
 
 
 # --- HTTP --------------------------------------------------------------------------------------------
@@ -178,6 +203,11 @@ def get_json(url: str, headers: dict, token: str, timeout: float) -> tuple[objec
         try:
             body = json.loads(e.read(65536) or b"{}")
             detail = body.get("message", "") if isinstance(body, dict) else ""
+            if not detail and isinstance(body, dict) and isinstance(body.get("error"), dict):
+                detail = body["error"].get("message", "")      # Bitbucket Cloud
+            if not detail and isinstance(body, dict) and isinstance(body.get("errors"), list) and body["errors"]:
+                first = body["errors"][0]                       # Bitbucket Data Center
+                detail = first.get("message", "") if isinstance(first, dict) else ""
         except (ValueError, OSError):
             detail = ""
         detail = _scrub(str(detail), token)
@@ -227,8 +257,18 @@ def _next_link(link: str) -> str:
     return ""
 
 
-def paged(first: str, headers: dict, token: str, timeout: float):
-    """Every item of a paged list answer, following `Link: <...>; rel="next"` on the same host only."""
+def _with_query(url: str, **params) -> str:
+    u = urllib.parse.urlsplit(url)
+    q = dict(urllib.parse.parse_qsl(u.query))
+    q.update({k: str(v) for k, v in params.items()})
+    return urllib.parse.urlunsplit((u.scheme, u.netloc, u.path, urllib.parse.urlencode(q), ""))
+
+
+def paged(first: str, headers: dict, token: str, timeout: float, style: str = "link"):
+    """Every item of a paged list answer, on the same host only. `style`: "link" = a JSON list and the
+    `Link: <...>; rel="next"` header (GitHub, GitLab, Gitea); "next" = `{"values": [...], "next": "<url>"}`
+    (Bitbucket Cloud); "start" = `{"values": [...], "isLastPage": false, "nextPageStart": N}` (Bitbucket
+    Data Center), asked again with `start=N`."""
     url, pages = first, 0
     base = urllib.parse.urlsplit(first)
     while url:
@@ -236,10 +276,21 @@ def paged(first: str, headers: dict, token: str, timeout: float):
         if pages > MAX_PAGES:
             raise SyncError(f"more than {MAX_PAGES} pages of repositories; narrow the source")
         body, hdrs = get_json(url, headers, token, timeout)
-        if not isinstance(body, list):
-            raise SyncError(f"the answer of {_where(url)} is not a list of repositories")
-        yield from body
-        url = _next_link(hdrs.get("link", ""))
+        if style == "link":
+            items, url = body, _next_link(hdrs.get("link", ""))
+        elif isinstance(body, dict):
+            items = body.get("values")
+            if style == "next":
+                url = body.get("next") if isinstance(body.get("next"), str) else ""
+            else:
+                nxt = body.get("nextPageStart")
+                last = body.get("isLastPage", True) is not False or not isinstance(nxt, int) or isinstance(nxt, bool)
+                url = "" if last else _with_query(url, start=nxt)
+        else:
+            items = None
+        if not isinstance(items, list):
+            raise SyncError(f"the answer of {_where(url or first)} is not a list of repositories")
+        yield from items
         if url:
             u = urllib.parse.urlsplit(url)
             if (u.scheme, u.netloc) != (base.scheme, base.netloc):
@@ -260,18 +311,34 @@ def list_repos(src: dict, env: dict, warn) -> list[dict]:
     timeout = float(env.get("KI_SYNC_TIMEOUT") or 30)
     headers = {"User-Agent": "knowledge-index-sync"}
     org_q = urllib.parse.quote(src["org"], safe="")
-    if src["kind"] == "github":
-        headers["Accept"] = "application/vnd.github+json"
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        query = urllib.parse.urlencode({"per_page": PER_PAGE, "type": "all"})
+    if src["kind"] in ("github", "gitea"):
+        if src["kind"] == "github":
+            headers["Accept"] = "application/vnd.github+json"
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+            org_q_ = {"per_page": PER_PAGE, "type": "all"}
+            user_q = {"per_page": PER_PAGE, "type": "owner"}
+        else:
+            # Gitea's default page size (MAX_RESPONSE_ITEMS) is 50; a larger limit is cut to it.
+            if token:
+                headers["Authorization"] = f"token {token}"
+            org_q_ = user_q = {"limit": GITEA_PAGE}
         try:
-            items = list(paged(f"{src['api']}/orgs/{org_q}/repos?{query}", headers, token, timeout))
+            items = list(paged(f"{src['api']}/orgs/{org_q}/repos?{urllib.parse.urlencode(org_q_)}",
+                               headers, token, timeout))
         except SyncError as e:
             if "HTTP 404" not in str(e):
                 raise
-            query = urllib.parse.urlencode({"per_page": PER_PAGE, "type": "owner"})
-            items = list(paged(f"{src['api']}/users/{org_q}/repos?{query}", headers, token, timeout))
+            items = list(paged(f"{src['api']}/users/{org_q}/repos?{urllib.parse.urlencode(user_q)}",
+                               headers, token, timeout))
+    elif src["kind"] == "bitbucket":
+        headers["Accept"] = "application/json"
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        if bitbucket_cloud(src):
+            items = list(paged(f"{src['api']}/repositories/{org_q}?pagelen=100", headers, token, timeout, "next"))
+        else:
+            items = list(paged(f"{src['api']}/projects/{org_q}/repos?limit=100", headers, token, timeout, "start"))
     else:
         if token:
             headers["PRIVATE-TOKEN"] = token
@@ -296,34 +363,76 @@ def list_repos(src: dict, env: dict, warn) -> list[dict]:
     return rows
 
 
-def _row(src: dict, it: dict, host: str, warn) -> dict | None:
-    gh = src["kind"] == "github"
-    if gh:
-        full, rel = it.get("full_name"), it.get("name")
-        url = it.get("ssh_url" if src["clone"] == "ssh" else "clone_url")
-        fork = bool(it.get("fork"))
-        empty = it.get("size") == 0
-        vis = it.get("visibility") or ("private" if it.get("private") else "public")
-    else:
+def _bitbucket_clone(it: dict, names: tuple[str, ...]) -> str:
+    """The clone link of a Bitbucket repository by its name ("https"/"http" or "ssh"), without the user
+    name Bitbucket puts in it for a signed-in caller (`https://ann@host/...`). A user with a password stays,
+    and the row is refused below."""
+    links = it.get("links", {}).get("clone", []) if isinstance(it.get("links"), dict) else []
+    for link in links if isinstance(links, list) else []:
+        if isinstance(link, dict) and link.get("name") in names and isinstance(link.get("href"), str):
+            return re.sub(r"^(https?://)[^/@:]+@", r"\1", link["href"], flags=re.I)
+    return ""
+
+
+def _fields(src: dict, it: dict) -> dict:
+    """The fields of one repository, the same for every host. `branch` None = take the remote's HEAD."""
+    kind, ssh = src["kind"], src["clone"] == "ssh"
+    if kind == "github":
+        return {"full": it.get("full_name"), "rel": it.get("name"),
+                "url": it.get("ssh_url" if ssh else "clone_url"), "fork": bool(it.get("fork")),
+                "empty": it.get("size") == 0, "archived": bool(it.get("archived")), "mirror": False,
+                "vis": it.get("visibility") or ("private" if it.get("private") else "public"),
+                "branch": it.get("default_branch") or ""}
+    if kind == "gitlab":
         full = it.get("path_with_namespace")
         rel = full[len(src["org"]) + 1:] if isinstance(full, str) and full.startswith(src["org"] + "/") else None
-        url = it.get("ssh_url_to_repo" if src["clone"] == "ssh" else "http_url_to_repo")
-        fork = "forked_from_project" in it
-        empty = bool(it.get("empty_repo"))
-        vis = it.get("visibility") or "private"
+        return {"full": full, "rel": rel, "url": it.get("ssh_url_to_repo" if ssh else "http_url_to_repo"),
+                "fork": bool(it.get("forked_from_project")), "empty": bool(it.get("empty_repo")),
+                "archived": bool(it.get("archived")), "mirror": False, "vis": it.get("visibility") or "private",
+                "branch": it.get("default_branch") or ""}
+    if kind == "gitea":
+        vis = "internal" if it.get("internal") else ("private" if it.get("private") else "public")
+        return {"full": it.get("full_name"), "rel": it.get("name"),
+                "url": it.get("ssh_url" if ssh else "clone_url"), "fork": bool(it.get("fork")),
+                "empty": bool(it.get("empty")), "archived": bool(it.get("archived")),
+                "mirror": bool(it.get("mirror")), "vis": vis, "branch": it.get("default_branch") or ""}
+    if bitbucket_cloud(src):
+        main = it.get("mainbranch")
+        branch = main.get("name") if isinstance(main, dict) else ""
+        return {"full": it.get("full_name"), "rel": it.get("slug"),
+                "url": _bitbucket_clone(it, ("ssh",) if ssh else ("https",)), "fork": bool(it.get("parent")),
+                "empty": not branch, "archived": False, "mirror": False,
+                "vis": "private" if it.get("is_private") else "public", "branch": branch}
+    # Bitbucket Data Center lists no default branch: the build fetches the remote's HEAD.
+    project = it.get("project") if isinstance(it.get("project"), dict) else {}
+    slug = it.get("slug")
+    return {"full": f"{project.get('key')}/{slug}" if project.get("key") and slug else None, "rel": slug,
+            "url": _bitbucket_clone(it, ("ssh",) if ssh else ("http", "https")), "fork": bool(it.get("origin")),
+            "empty": False, "archived": bool(it.get("archived")), "mirror": False,
+            "vis": "public" if it.get("public") else "private", "branch": None}
+
+
+def _row(src: dict, it: dict, host: str, warn) -> dict | None:
+    f = _fields(src, it)
+    full, rel, url, fork = f["full"], f["rel"], f["url"], f["fork"]
     if not all(isinstance(x, str) and x for x in (full, rel, url)):
         return None
     if not any(fnmatch.fnmatchcase(rel, p) for p in src["include"]) \
             or any(fnmatch.fnmatchcase(rel, p) for p in src["exclude"]):
         return None
-    if bool(it.get("archived")) and not src["archived"]:
+    if f["archived"] and not src["archived"]:
         return None
     if fork and not src["forks"]:
         return None
-    branch = it.get("default_branch")
-    if empty or not isinstance(branch, str) or not branch:
+    if f["mirror"] and not src["mirrors"]:
+        return None
+    branch = f["branch"]
+    if branch is None:
+        branch = ""
+    elif f["empty"] or not isinstance(branch, str) or not branch:
         warn(f"  [{full}] empty repository, left out")
         return None
+    vis = f["vis"]
     if re.match(r"[a-z][a-z0-9+.-]*://[^/@]*:[^/@]*@", url, re.I) or re.match(r"https?://[^/@]+@", url, re.I) \
             or any(c in url + branch for c in "|,\n\"\\"):
         warn(f"  [{full}] its clone URL holds a user or password, or a character the build cannot take; left out")
@@ -333,8 +442,7 @@ def _row(src: dict, it: dict, host: str, warn) -> dict | None:
         warn(f"  [{full}] cannot be a project name ({name!r}); set `prefix`")
         return None
     return {"name": name, "git": url, "branch": branch, "docs": src["docs"], "source": src["key"],
-            "host": host, "path": full, "visibility": str(vis), "archived": bool(it.get("archived")),
-            "fork": fork}
+            "host": host, "path": full, "visibility": str(vis), "archived": f["archived"], "fork": fork}
 
 
 # --- the synced list ---------------------------------------------------------------------------------
@@ -466,9 +574,12 @@ def git_env(data: dict, env: dict) -> dict[str, str]:
         if ctx in done:
             continue
         done.add(ctx)
+        # The user name: the variable `user_env` names when it is set (a Bitbucket personal token needs the
+        # account's name), else the host's fixed name. Both are read when git asks, like the token.
         user = HOSTS[s["kind"]]["user"]
+        who = f'"${{{s["user_env"]}:-{user}}}"' if s["user_env"] else user
         helper = (f'!f() {{ test "$1" = get || exit 0; test -n "${s["token_env"]}" || exit 0; '
-                  f'echo username={user}; printf "password=%s\\n" "${s["token_env"]}"; }}; f')
+                  f'printf "username=%s\\n" {who}; printf "password=%s\\n" "${s["token_env"]}"; }}; f')
         for key, value in ((f"credential.{ctx}.helper", ""), (f"credential.{ctx}.helper", helper)):
             out[f"GIT_CONFIG_KEY_{count}"] = key
             out[f"GIT_CONFIG_VALUE_{count}"] = value

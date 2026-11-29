@@ -384,6 +384,13 @@ Not aspirations — these are the properties the code already has, kept explicit
     operation ids, and the comparison table updated to say what is covered.
   - *Compiler-grade calls for more languages.* SCIP gives them for PHP only. Take a ready `.scip` file for any
     language, then TypeScript first; the indexers live in the image or in tool images pulled on demand.
+  - *SCIP the way Sourcegraph gets it, in this order.* (1) Take a ready index over the network: one command in the
+    project's own CI runs the indexer and uploads the `.scip` file, so KI installs no indexer and builds nobody's
+    project; this covers every language at once, also Java, C# and Rust. Today the file must be put into
+    `<data>/scip/` by hand. (2) Tool images pulled on demand for a team without CI: one image per indexer, run by
+    compose next to the stack, the code mounted read-only. (3) Bind an index to its commit and use the nearest
+    indexed commit when the exact one has no index. (4) Tools for an agent on top of the edges that exist:
+    go to definition, find references.
   - *Permissions.* Access is per project. Onyx and Glean mirror the permissions of the source systems. Open:
     whether KI needs that, or per-project access is the product for a small team.
   - *Sources.* KI reads folders and git. Open: whether to add connectors, and which one first.

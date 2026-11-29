@@ -65,14 +65,15 @@ takes is listed with the reason.
 
 ### Projects from a code host: `[[source]]`
 
-A `[[source]]` block names an organisation or a user on GitHub, or a group on GitLab, and every repository
-of it becomes a git project, with no `[[project]]` block to write. `ki sync` asks the host's REST API for the
-list and writes it to `<data>/synced-projects.json`. That file is generated: `ki sync` rewrites it, and
-nothing rewrites `ki.projects.toml`. The build reads both.
+A `[[source]]` block names an organisation or a user on GitHub, a group on GitLab, a workspace on Bitbucket
+Cloud, a project on Bitbucket Data Center, or an organisation or a user on Gitea (also Forgejo and Codeberg).
+Every repository of it becomes a git project, with no `[[project]]` block to write. `ki sync` asks the host's
+REST API for the list and writes it to `<data>/synced-projects.json`. That file is generated: `ki sync`
+rewrites it, and nothing rewrites `ki.projects.toml`. The build reads both.
 
 ```toml
 [[source]]
-host    = "github"                       # github | gitlab
+host    = "github"                       # github | gitlab | bitbucket | gitea
 org     = "acme"                         # GitHub org or user; GitLab group path, e.g. "acme/backend"
 include = ["api-*", "web"]               # repository names (GitLab: the path under the group); default ["*"]
 exclude = ["*-old"]
@@ -83,26 +84,46 @@ url       = "https://gitlab.example.com" # a self-hosted GitLab or GitHub Enterp
 org       = "platform"
 prefix    = "pl-"                        # project names become pl-<repository>
 token_env = "KI_PLATFORM_TOKEN"          # default KI_GITHUB_TOKEN / KI_GITLAB_TOKEN
+
+[[source]]
+host = "bitbucket"
+org  = "acme-workspace"                  # Bitbucket Cloud: the workspace
+
+[[source]]
+host = "bitbucket"
+url  = "https://bitbucket.example.com"   # Bitbucket Data Center / Server
+org  = "PLAT"                            # the project key
+
+[[source]]
+host = "gitea"
+url  = "https://codeberg.org"            # required: Gitea, Forgejo or Codeberg
+org  = "acme"
 ```
 
 | Key | Type | Description |
 |---|---|---|
-| `host` | `"github"` or `"gitlab"` | Required. |
-| `org` | string | Required. The GitHub organisation (a user account works too) or the GitLab group with its full path. GitLab subgroups are included. |
-| `url` | string | The host's web address. Default `https://github.com` or `https://gitlab.com`. The API is `https://api.github.com`, `<url>/api/v3` (GitHub Enterprise) or `<url>/api/v4` (GitLab). No user or password in it. |
-| `api_url` | string | The API address, when it is not the default above. |
-| `include` / `exclude` | list of patterns | Shell patterns (`*`, `?`, `[...]`) on the repository name; on GitLab on its path under the group (`backend/*`). A repository must match an `include` and no `exclude`. |
-| `archived` | `true` / `false` | Include archived repositories. Default `false`. |
+| `host` | `"github"`, `"gitlab"`, `"bitbucket"` or `"gitea"` | Required. |
+| `org` | string | Required. GitHub: the organisation (a user account works too). GitLab: the group with its full path; subgroups are included. Bitbucket Cloud: the workspace. Bitbucket Data Center: the project key. Gitea: the organisation (a user works too). |
+| `url` | string | The host's web address. Default `https://github.com`, `https://gitlab.com` or `https://bitbucket.org`; required for Gitea. The API is `https://api.github.com` or `<url>/api/v3` (GitHub Enterprise), `<url>/api/v4` (GitLab), `https://api.bitbucket.org/2.0` (Bitbucket Cloud) or `<url>/rest/api/1.0` (any other Bitbucket address: Data Center), `<url>/api/v1` (Gitea). No user or password in it. |
+| `api_url` | string | The API address, when it is not the default above. For Bitbucket, an address that ends in `/2.0` speaks the Cloud API; any other speaks the Data Center API. |
+| `include` / `exclude` | list of patterns | Shell patterns (`*`, `?`, `[...]`) on the repository name; on GitLab on its path under the group (`backend/*`); on Bitbucket on the repository slug. A repository must match an `include` and no `exclude`. |
+| `archived` | `true` / `false` | Include archived repositories. Default `false`. Bitbucket Cloud has no archived repositories. |
 | `forks` | `true` / `false` | Include forks. Default `false`. |
-| `prefix` | string | Put in front of every project name of this source. A repository's project name is its name (GitLab: its path under the group, `/` becoming `-`), with characters other than letters, digits, `-` and `_` turned into `-`. |
+| `mirrors` | `true` / `false` | Gitea only: include mirrors of other repositories. Default `false`. |
+| `prefix` | string | Put in front of every project name of this source. A repository's project name is its name (GitLab: its path under the group, `/` becoming `-`; Bitbucket: its slug), with characters other than letters, digits, `-` and `_` turned into `-`. |
 | `docs` | string | The docs folder in each repository. Default `docs`. A repository without it is fine. The `README.md` at the top of the repository is indexed too, unless the docs folder has its own README. |
 | `clone` | `"https"` or `"ssh"` | Which clone URL to use. Default `https`. With `ssh` the key comes from the SSH agent, as for any git project. |
-| `token_env` | string | The name of the environment variable that holds the token. Default `KI_GITHUB_TOKEN` (GitHub) or `KI_GITLAB_TOKEN` (GitLab). |
+| `token_env` | string | The name of the environment variable that holds the token. Default `KI_GITHUB_TOKEN`, `KI_GITLAB_TOKEN`, `KI_BITBUCKET_TOKEN` or `KI_GITEA_TOKEN`. |
+| `user_env` | string | The name of the environment variable that holds the user name git gives with the token. Default `KI_BITBUCKET_USER` for Bitbucket, none for the others. Unset, git uses the host's fixed name (see below). |
 | `max_repos` | number | The most repositories this source may give after the filters. Default `500`. More is an error: the source keeps its previous list. |
 
 **What a synced repository becomes.** A git project with `name`, `git` (the clone URL), `branch` (the
 repository's default branch) and `docs`. The code is the whole repository, through the same file filter as
-every project (`bin/project_files.py`). Empty repositories are left out.
+every project (`bin/project_files.py`). Empty repositories are left out. Bitbucket Data Center lists no
+default branch: its projects have none, and the build fetches the remote's `HEAD`; it also cannot tell an
+empty repository. The build finds that out itself: a repository with no commit yet is skipped with one line
+and is not an error, on any host. For the personal repositories of a Data Center user, give `org = "~name"`. The user name Bitbucket puts
+in a clone link (`https://ann@...`) is dropped.
 
 **Hand-written blocks win.** A `[[project]]` with the same name as a synced repository is used instead of
 it. To change how one repository is indexed (`code`, `routes`, `calls`, `serves`, `keep_repo`), write a
@@ -120,7 +141,7 @@ more than `max_repos` repositories, more than 200 pages, or an empty answer wher
 repositories. The list notes the error of that source.
 
 **Tokens come only from the environment.** The token goes into the request header (`Authorization: Bearer`
-on GitHub, `PRIVATE-TOKEN` on GitLab) and nowhere else: not the config (a `token` key is refused), not
+on GitHub and Bitbucket, `PRIVATE-TOKEN` on GitLab, `Authorization: token` on Gitea) and nowhere else: not the config (a `token` key is refused), not
 the list, not a log or an error message. It is sent only over https, or over http to this machine. A
 redirect or a next page on another host is not followed. Without a token, GitHub lists public repositories
 only, with a limit of 60 requests an hour. For the clone and fetch of a private repository, the build gives
@@ -129,12 +150,27 @@ variable when git asks for a password: the token is in no file, no URL and no co
 the host of the source (scheme, name and port), so a hand-written git project on that host gets it too. An
 empty helper is put in front of it, so a `store` helper of the user's git config does not save the token.
 
+The user name git gives with the token over HTTPS, per host:
+
+| Host | Token | Git user name |
+|---|---|---|
+| GitHub | a personal or fine-grained token | `x-access-token` |
+| GitLab | a personal, group or project token | `oauth2` |
+| Bitbucket Cloud | a workspace, project or repository access token, or an API token (not an app password: Atlassian retires them in 2026) | `x-token-auth`; or the account's user name in `KI_BITBUCKET_USER` |
+| Bitbucket Data Center | a project or repository HTTP access token | `x-token-auth` |
+| Bitbucket Data Center | a personal HTTP access token | the user's name in `KI_BITBUCKET_USER` |
+| Gitea, Forgejo | a personal token | `ki` (any name works: the server reads only the token) |
+
+The listing sends every Bitbucket token as `Authorization: Bearer`: Atlassian accepts an API token that
+way too, so the account e-mail of the Basic form is not needed.
+
 **For access rules later.** Each entry of `synced-projects.json` also records `host`, `path` (the full
 repository path, `acme/api`) and `visibility` (`public`, `private`, `internal`).
 
 | Variable | Default | Description |
 |---|---|---|
-| `KI_GITHUB_TOKEN` / `KI_GITLAB_TOKEN` | — | The token of a source (or the variable its `token_env` names). Read-only scopes are enough: GitHub `repo` (or a fine-grained token with Contents and Metadata read), GitLab `read_api` and `read_repository`. |
+| `KI_GITHUB_TOKEN` / `KI_GITLAB_TOKEN` / `KI_BITBUCKET_TOKEN` / `KI_GITEA_TOKEN` | — | The token of a source (or the variable its `token_env` names). Give it read access only: it must list the repositories and read their code. GitHub: a fine-grained token with Contents and Metadata read. GitLab: `read_api` and `read_repository`. Bitbucket and Gitea: read access to the repositories (the names of the permissions differ between versions; see the host's own page). |
+| `KI_BITBUCKET_USER` | — | The git user name for a Bitbucket personal token (or the variable a source's `user_env` names). Not a secret, but it lives in the environment next to the token, not in the config. |
 | `KI_SYNC_INTERVAL` | `3600` | Seconds between two syncs that `ki-refresh` runs (`logs/sync.stamp` holds the time of the last try). `0` = every tick, `off` = never; `ki sync` by hand works always. The output of the last one is in `logs/sync.log`. |
 | `KI_SYNC_TIMEOUT` | `30` | Seconds one API request may take. |
 

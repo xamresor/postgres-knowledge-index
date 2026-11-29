@@ -22,9 +22,15 @@ docs   = "/path/to/webclient/docs"
 calls  = ["/path/to/webclient/src"]
 serves = "api"
 
-# Every repository of a GitHub organisation or a GitLab group, listed by `ki sync` (docs/configuration.md).
-# The token comes from the environment (KI_GITHUB_TOKEN / KI_GITLAB_TOKEN), never from this file.
+# Every repository of a GitHub organisation, a GitLab group, a Bitbucket workspace (Data Center: project)
+# or a Gitea / Forgejo organisation, listed by `ki sync` (docs/configuration.md). The token comes from the
+# environment (KI_GITHUB_TOKEN, KI_GITLAB_TOKEN, KI_BITBUCKET_TOKEN, KI_GITEA_TOKEN), never from this file.
 # [[source]]
-# host    = "github"
+# host    = "github"                  # github | gitlab | bitbucket | gitea
 # org     = "acme"
 # include = ["*"]
+#
+# [[source]]
+# host = "gitea"
+# url  = "https://codeberg.org"       # required for gitea
+# org  = "acme"

@@ -127,18 +127,23 @@ these:
 The `ki` and `refresh` services take `KI_DATABASE_URL`, `KI_EMBED_URL` and `KI_API_TOKEN` from the compose file. A build
 in a container cannot answer a question, so a setting that is otherwise asked once is set here.
 
-### Repositories from GitHub or GitLab
+### Repositories from GitHub, GitLab, Bitbucket or Gitea
 
-A `[[source]]` block in `config/ki.projects.toml` brings in every repository of an organisation or group
-([configuration](configuration.md#projects-from-a-code-host-source)); no mount under `/code` is needed. The
-token goes into `.env`, next to the other secrets:
+A `[[source]]` block in `config/ki.projects.toml` brings in every repository of an organisation, group,
+workspace or project ([configuration](configuration.md#projects-from-a-code-host-source)); no mount under
+`/code` is needed. The token goes into `.env`, next to the other secrets:
 
 ```bash
-KI_GITHUB_TOKEN=github_pat_...      # or KI_GITLAB_TOKEN=glpat-...; read-only scopes are enough
+KI_GITHUB_TOKEN=github_pat_...      # read-only scopes are enough
+KI_GITLAB_TOKEN=glpat-...
+KI_BITBUCKET_TOKEN=...              # an access token or an API token
+KI_BITBUCKET_USER=ann               # only for a Bitbucket personal token: the account's user name for git
+KI_GITEA_TOKEN=...                  # Gitea, Forgejo, Codeberg
 ```
 
-Only the `refresh` service gets it (`compose.postgres.yml` passes `KI_GITHUB_TOKEN` and `KI_GITLAB_TOKEN`
-from `.env`); the serving `ki` service has none. A variable named by `token_env` must be added to the
+Only the `refresh` service gets them (`compose.postgres.yml` passes `KI_GITHUB_TOKEN`, `KI_GITLAB_TOKEN`,
+`KI_BITBUCKET_TOKEN`, `KI_BITBUCKET_USER` and `KI_GITEA_TOKEN` from `.env`); the serving `ki` service has
+none. A variable named by `token_env` must be added to the
 `refresh` service's `environment` the same way. `refresh` runs `ki sync` once an hour (`KI_SYNC_INTERVAL`)
 and builds when the list changed. To sync or build by hand, run the command in that service:
 

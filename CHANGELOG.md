@@ -28,8 +28,20 @@ The single source of truth for the current version is the `VERSION` file. It is 
   nowhere else, never over plain http to another machine, not through a redirect to another host. git gets them
   through a credential helper in `GIT_CONFIG_*` variables of the build process: no file, no URL. The list records
   host, path and visibility of each repository for a later mapping of host permissions.
+- More hosts for `[[source]]`: `host = "bitbucket"` (Cloud: the workspace, API 2.0, pages by the `next` link of the
+  answer; Data Center / Server through `url`: the project key, REST 1.0, pages by `nextPageStart`; it lists no
+  default branch, so the build fetches the remote's HEAD) and `host = "gitea"` (Gitea, Forgejo, Codeberg; `url`
+  required; `mirrors` to include mirrors). Tokens `KI_BITBUCKET_TOKEN` (`Authorization: Bearer`; git user
+  `x-token-auth`, or `KI_BITBUCKET_USER` for a personal token, through the new key `user_env`) and `KI_GITEA_TOKEN`
+  (`Authorization: token`). The compose file passes them to the `refresh` service only.
+
+- A git project whose repository has no commit yet is skipped with one line (`skipped: the repository is empty`)
+  and is not a build error. Bitbucket Data Center: `org = "~name"` lists a user's personal repositories.
 
 ### Added: SCIP for any language
+- `docker/compose.scip.yml` and docs/tools.md: `scip-typescript` and `scip-python` installed into a volume and
+  mounted into the stack. Fixed: `scip-python` stopped on a project without git; the step names the project and
+  its version (from `pyproject.toml`, else the KI project name and `0.0.0`).
 - The add-on `scip` reads a SCIP index of any language, not only PHP. Symbols are parsed by the grammar of
   `scip.proto` (scheme, package, descriptors with their suffix), so functions, methods, types and constants map to
   graph nodes for `scip-typescript`, `scip-python`, `scip-go`, `scip-java` and `scip-php` indexes. The typed ranges of

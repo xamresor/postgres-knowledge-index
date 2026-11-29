@@ -1,0 +1,25 @@
+# SCIP indexers for TypeScript/JavaScript and Python, installed into a volume instead of the image.
+# docs/tools.md, "SCIP indexers in Docker". Install once (and again to update):
+#   docker run --rm -v ki-tools:/tools node:24.22.2-bookworm-slim \
+#     npm install --prefix /tools @sourcegraph/scip-typescript@0.6.2 @sourcegraph/scip-python@0.6.8
+# then start the stack with both files:
+#   docker compose -f compose.postgres.yml -f compose.scip.yml up -d
+#   docker compose -f compose.postgres.yml -f compose.scip.yml exec ki ki addon install scip
+
+x-scip-env: &scip-env
+  KI_SCIP_TYPESCRIPT: /opt/ki-tools/node_modules/.bin/scip-typescript index --no-progress-bar
+  KI_SCIP_PYTHON: /opt/ki-tools/node_modules/.bin/scip-python index . --quiet
+
+services:
+  ki:
+    environment: *scip-env
+    volumes:
+      - ki-tools:/opt/ki-tools:ro
+  refresh:
+    environment: *scip-env
+    volumes:
+      - ki-tools:/opt/ki-tools:ro
+
+volumes:
+  ki-tools:
+    external: true     # made by the `docker run -v ki-tools:/tools ...` line above

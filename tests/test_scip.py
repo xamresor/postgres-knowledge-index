@@ -710,5 +710,33 @@ class Indexers(unittest.TestCase):
         self.assertFalse(os.path.exists(self.log))
 
 
+class PythonProjectName(unittest.TestCase):
+    """scip-python stops ("Cannot read properties of undefined") when it has no project name and version:
+    a copy of the code has no git, and it does not read pyproject.toml. The step always names both."""
+
+    def args(self, pyproject: str | None) -> list[str]:
+        with tempfile.TemporaryDirectory() as d:
+            staged, root = os.path.join(d, ".build-src", ".scip-tool"), os.path.join(d, "root")
+            os.makedirs(staged)
+            os.makedirs(root)
+            if pyproject is not None:
+                with open(os.path.join(root, "pyproject.toml"), "w", encoding="utf-8") as fh:
+                    fh.write(pyproject)
+            with mock.patch.object(shutil, "which", return_value="/usr/bin/pip"):
+                return link_scip._python_env(staged, root)[1]
+
+    def test_the_name_and_version_come_from_pyproject(self):
+        got = self.args('[project]\nname = "acme-tool"\nversion = "1.4.0"\n')
+        self.assertEqual(got, ["--project-name", "acme-tool", "--project-version", "1.4.0"])
+
+    def test_without_pyproject_the_project_name_and_a_fixed_version(self):
+        self.assertEqual(self.args(None), ["--project-name", "tool", "--project-version", "0.0.0"])
+
+    def test_a_broken_or_partial_pyproject_falls_back(self):
+        self.assertEqual(self.args("not toml ["), ["--project-name", "tool", "--project-version", "0.0.0"])
+        self.assertEqual(self.args('[project]\nname = "acme-tool"\n'),
+                         ["--project-name", "acme-tool", "--project-version", "0.0.0"])
+
+
 if __name__ == "__main__":
     unittest.main()

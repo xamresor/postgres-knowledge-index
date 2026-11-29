@@ -21,6 +21,12 @@ version at admin.sereda.lv. We use them to fix problems, improve KI and reply (l
 optional; please do not put passwords, licence keys or confidential code in it. Set `KI_FEEDBACK_URL=off` to
 remove the page.
 
+## The contact form on this site
+
+The form on the pricing page sends us your message and the email you give, to admin.sereda.lv. We use them to
+answer you (legitimate interest) and keep them while the conversation lasts. Please do not put passwords, licence
+keys or confidential code in it.
+
 ## Buying a licence
 
 Paddle.com processes the payment as Merchant of Record and is an independent controller for it; your card details
