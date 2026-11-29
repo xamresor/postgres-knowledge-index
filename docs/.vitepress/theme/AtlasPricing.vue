@@ -64,7 +64,7 @@ import { withBase } from 'vitepress'
     </section>
 
     <p class="atlas-pricing-note">
-      A license is for one company or person, named on it, for use in their work. Prices exclude VAT. A license is not refundable. Payment is not open yet.
+      A license is for one company or person, named on it, for use in their work. Prices exclude VAT. Full refund within 14 days. Payment is not open yet.
     </p>
 
     <section class="atlas-stack" aria-labelledby="atlas-stack-h">

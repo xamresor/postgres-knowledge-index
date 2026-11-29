@@ -18,8 +18,8 @@ Payment is not open yet.
   Settings page. This is a statement by you; nothing checks it.
 - **Work in a company needs a paid key** for one named holder. One add-on costs EUR 20 a year, all add-ons EUR 50 a
   year, VAT not included. Keys and prices: [pricing](pricing.md).
-- **What you buy is a permission** to use the add-ons in that holder's work for one year. It is sold to businesses
-  and is not refundable. Try the add-ons first under the personal-use terms.
+- **What you buy is a permission** to use the add-ons in that holder's work for one year. A full refund is possible
+  within 14 days. [Terms](terms.md), [refund policy](refunds.md), [privacy](privacy.md).
 
 ## Use a key
 

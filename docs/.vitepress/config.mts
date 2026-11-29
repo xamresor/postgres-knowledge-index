@@ -77,6 +77,11 @@ export default defineConfig({
       { text: 'Writing docs', items: [
         { text: 'Documentation guide', link: '/documentation-guide' },
       ] },
+      { text: 'Legal', items: [
+        { text: 'Terms and conditions', link: '/terms' },
+        { text: 'Refund policy', link: '/refunds' },
+        { text: 'Privacy policy', link: '/privacy' },
+      ] },
       { text: 'Appendix', items: [
         { text: 'Design and roadmap', link: '/design' },
         { text: 'Changelog', link: '/changelog' },
@@ -86,6 +91,11 @@ export default defineConfig({
     search: { provider: 'local', options: { translations: { button: { buttonText: 'Search docs' } } } },
     socialLinks: [{ icon: 'github', link: 'https://github.com/xamresor/postgres-knowledge-index' }],
     editLink: { pattern: 'https://github.com/xamresor/postgres-knowledge-index/edit/main/docs/:path' },
-    footer: { message: 'AGPL-3.0-or-later', copyright: '© 2026 Romans Sereda' },
+    footer: {
+      message: '<a href="/terms">Terms</a> · <a href="/privacy">Privacy</a> · <a href="/refunds">Refunds</a> · '
+        + '<a href="/licenses">Licenses</a> · <a href="https://github.com/xamresor/postgres-knowledge-index">Source</a>'
+        + '<br>Core AGPL-3.0-or-later, paid add-ons BSL 1.1. Payments by Paddle.com, Merchant of Record.',
+      copyright: '© 2026 Romans Sereda',
+    },
   },
 })
