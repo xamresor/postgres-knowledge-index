@@ -15,7 +15,7 @@ the rest of this page is the image, the volumes and the options.
 |---|---|---|
 | Python | 3.13.18 (`python:3.13.18-slim-bookworm`) | the base image |
 | graphify | `graphifyy==0.9.25`, with `rustworkx==0.18.1` | the venv `/opt/ki` |
-| knowledge-index | this checkout, with the Postgres driver (`psycopg`) | the venv `/opt/ki` |
+| knowledge-index | this checkout, with the Postgres driver (`psycopg`) and `PyYAML` (OpenAPI specs in YAML) | the venv `/opt/ki` |
 | Node | 24.22.2 (from `node:24.22.2-bookworm-slim`) | `/usr/local/bin/node` |
 | qmd (embedding engine) | `@tobilu/qmd@2.5.3` | `/usr/local/bin/qmd` |
 | run_code sandbox | `sandbox/` with its packages | `/opt/ki/sandbox` |

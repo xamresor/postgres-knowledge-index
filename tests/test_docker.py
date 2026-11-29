@@ -59,12 +59,15 @@ class Dockerfile(unittest.TestCase):
 
     def test_tools_are_pinned(self):
         args = dict(re.findall(r"(?m)^ARG\s+(\w+)=(\S*)", self.text))
-        for key in ("QMD_VERSION", "GRAPHIFY_VERSION", "RUSTWORKX_VERSION", "HATCHLING_VERSION", "PSYCOPG_VERSION"):
+        for key in ("QMD_VERSION", "GRAPHIFY_VERSION", "RUSTWORKX_VERSION", "HATCHLING_VERSION", "PSYCOPG_VERSION",
+                    "PYYAML_VERSION"):
             self.assertRegex(args.get(key, ""), r"^\d+\.\d+\.\d+$", key)
         self.assertIn('"graphifyy==${GRAPHIFY_VERSION}"', self.text)
         self.assertIn('"rustworkx==${RUSTWORKX_VERSION}"', self.text)
         self.assertIn('"@tobilu/qmd@${QMD_VERSION}"', self.text)
         self.assertIn('"psycopg[binary]==${PSYCOPG_VERSION}"', self.text)
+        # an OpenAPI spec in YAML as a route table (bin/openapi.py): the image reads it without a JSON copy
+        self.assertIn('"PyYAML==${PYYAML_VERSION}"', self.text)
         # The floor that bin/install checks (fields the enrichers expect).
         graphify = tuple(map(int, args["GRAPHIFY_VERSION"].split(".")))
         self.assertGreaterEqual(graphify, (0, 9, 25))

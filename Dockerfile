@@ -28,10 +28,12 @@ ARG RUSTWORKX_VERSION=0.18.1
 ARG HATCHLING_VERSION=1.32.4
 # The Postgres backend (KI_DATABASE_URL). The binary wheel brings its own libpq, so no apt package.
 ARG PSYCOPG_VERSION=3.3.9
+# An OpenAPI spec in YAML as a route table (`routes = "openapi.yaml"`, bin/openapi.py).
+ARG PYYAML_VERSION=6.0.3
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1
 RUN python -m venv /opt/ki \
  && /opt/ki/bin/pip install "graphifyy==${GRAPHIFY_VERSION}" "rustworkx==${RUSTWORKX_VERSION}" \
-      "psycopg[binary]==${PSYCOPG_VERSION}"
+      "psycopg[binary]==${PSYCOPG_VERSION}" "PyYAML==${PYYAML_VERSION}"
 COPY . /src
 # A checkout on Windows may have CRLF line endings (git autocrlf, a zip download): scripts need LF in Linux.
 RUN find /src -type f \( -path '/src/bin/*' -o -name '*.py' -o -name '*.sh' -o -name '*.mjs' -o -name '*.js' -o -name '*.toml' -o -name '*.sql' -o -name '*.txt' -o -name '*.json' -o -name '*.md' -o -name '*.yml' \) -exec sed -i 's/\r$//' {} +
