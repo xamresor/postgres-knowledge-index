@@ -144,7 +144,6 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
             <text x="1205" y="-6" text-anchor="end">Knowledge Index</text>
             <text class="atlas-why-sub" x="1205" y="14" text-anchor="end">services, APIs, docs: one picture</text></g>
         </svg>
-        <figcaption>Illustrative, not a measurement.</figcaption>
       </figure>
     </section>
 
