@@ -16,7 +16,7 @@
 
   --vp-c-text-1: #241b2e;
   --vp-c-text-2: #62566e;
-  --vp-c-text-3: #786987;
+  --vp-c-text-3: #716280;   /* 4.6:1 or more on bg, bg-alt and bg-soft (was 4.4:1 on the sidebar) */
 
   --vp-c-border: #d5c2e2;
   --vp-c-divider: #e2d7eb;
