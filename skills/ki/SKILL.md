@@ -103,7 +103,7 @@ use the tools above. Point the user to it when they want to *see* the architectu
   tools are sub-second; reach for docs only for prose/spec lookups.
 - `graph_affected` / `graph_explain` / `graph_path` reject **ambiguous** symbols, but now return
   the candidate exact labels to choose from — pick one and re-run (no need to guess).
-- The KI is a **snapshot** rsynced from the repos; it is not live. If a result looks stale, the KI
+- The KI is an index built at the last build; it is not live. If a result looks stale, the KI
   may need a rebuild (`make update` in the KI checkout) — verify against the actual source file
   before acting on a surprising result.
 - The graph and docs are read-only artifacts; never write to the KI checkout from a project task.

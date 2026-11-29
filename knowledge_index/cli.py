@@ -46,7 +46,7 @@ def _is_python(path: Path) -> bool:
 
 
 def ki() -> None:
-    """`ki` — build and inspect the index (bash: drives rsync, graphify and qmd)."""
+    """`ki` — build and inspect the index (bash: drives git, graphify and qmd)."""
     _exec("ki")
 
 

@@ -143,7 +143,8 @@ The step runs before the typed-call linker, so that linker does not add an `INFE
 Where the index comes from, in this order:
 
 1. The indexer. When `KI_SCIP_PHP` is set or `scip-php` is on the `PATH`, and the project root has
-   `composer.json`, the indexer runs in the staged copy `repos/<project>`. The step links
+   `composer.json`, the indexer runs in a filtered copy of the code under `<data>/.build-src/`, removed
+   when it ends. The step links
    `composer.json`, `composer.lock` and `vendor/` from the project root into the copy for the run,
    then removes them. The index goes to `<data>/scip/<project>.scip`.
 2. A ready index at `<data>/scip/<project>.scip` (from an earlier run, or put there by CI).
@@ -168,12 +169,12 @@ then looks for its PHP stubs in the indexed project's `vendor/` and stops.
 
 Check the command by hand first: run it in the project root and look for `index.scip`.
 
-The step links `composer.json` and `vendor/` into the staged copy. `scip-php` stops when a path
+The step links `composer.json` and `vendor/` into that copy. `scip-php` stops when a path
 in `autoload` or `autoload-dev` of `composer.json` is missing (`database/factories`, `tests/`), and
-the code-only staging leaves those out. The step creates each missing path empty for the run and
+the code filter leaves those out. The step creates each missing path empty for the run and
 removes it after.
 
-Measured on one Laravel 12 API (2026-11-23, `dev-main`): the index of the staged copy took 17 s
+Measured on one Laravel 12 API (2026-11-23, `dev-main`): the index of the filtered copy took 17 s
 and 13 MB. The step added 1,719 `EXTRACTED` calls in 3 s; 10 of 10 checked edges were real calls.
 
 Known limits:

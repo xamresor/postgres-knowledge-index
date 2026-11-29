@@ -63,28 +63,39 @@ def _removed(diff: str) -> tuple[dict[str, set[str]], list[tuple[str, str]]]:
     return keys, [r for r in routes_out if r not in routes_in]
 
 
-def _frontends(core, allowed) -> list[tuple[str, str]]:
-    """(project, staged code folder) of every project that calls an API (it shows up as a caller)."""
-    repos = {c["repo"] for r in core._visible_routes(allowed) for c in r.get("callers", [])}
-    return [(p, os.path.join(core.KI, "repos", p)) for p in sorted(repos)
-            if os.path.isdir(os.path.join(core.KI, "repos", p))]
+SKIP_DIRS = ("node_modules", "vendor", "dist", "build", "graphify-out", ".git")   # left out of the build too
 
 
-def _uses(root: str, key: str, limit: int) -> list[str]:
+def _frontends(core, allowed) -> tuple[list[tuple[str, str | None, str]], list[str]]:
+    """Every project that calls an API (it shows up as a caller) -> ([(project, folder name, folder)],
+    [callers with no code on disk]). The code is read where it lives: the core's code_roots gives the
+    folders of each project (<data>/cache/sources.json, written by the build). A git project without
+    `keep_repo` has no checkout between builds, so it cannot be searched."""
+    repos = sorted({c["repo"] for r in core._visible_routes(allowed) for c in r.get("callers", [])})
+    roots = core.code_roots(repos)
+    found = [(p, base, folder) for p in repos for base, folder in roots.get(p, [])]
+    return found, [p for p in repos if not roots.get(p)]
+
+
+def _uses(root: str, base: str | None, key: str, limit: int) -> list[str]:
     pat = rf"(\.|\?\.|\[['\"]|['\"]){re.escape(key)}(\b|['\"])"
     p = subprocess.run(["grep", "-RnEI", "--include=*.ts", "--include=*.tsx", "--include=*.js", "--include=*.jsx",
-                        "--include=*.vue", "--exclude-dir=graphify-out", "-m", "5", "-e", pat, "."],
+                        "--include=*.vue", *(f"--exclude-dir={d}" for d in SKIP_DIRS), "-m", "5", "-e", pat, "."],
                        cwd=root, capture_output=True, text=True, errors="replace", timeout=20)
-    return [ln.removeprefix("./")[:200] for ln in p.stdout.splitlines()[:limit]]
+    lead = f"{base}/" if base else ""
+    return [(lead + ln.removeprefix("./"))[:200] for ln in p.stdout.splitlines()[:limit]]
 
 
 def call(name, args, allowed, core) -> str:
     limit = int(args.get("limit") or 8)
     keys, routes_gone = _removed(str(args["diff"]))
-    fronts = _frontends(core, allowed)
+    fronts, missing = _frontends(core, allowed)
+    names = sorted({p for p, _, _ in fronts})
+    gap = (f"\nnot searched (no code on disk; for a git project set `keep_repo = true`): {', '.join(missing)}"
+           if missing else "")
     out = []
     for key, files in sorted(keys.items()):
-        hits = [f"{proj}:{ln}" for proj, root in fronts for ln in _uses(root, key, limit)][:limit]
+        hits = [f"{proj}:{ln}" for proj, base, root in fronts for ln in _uses(root, base, key, limit)][:limit]
         if hits:
             out.append(f"- field `{key}` removed in {', '.join(sorted(f.rsplit('/', 1)[-1] for f in files))}; "
                        f"still read by the frontend:\n" + "\n".join(f"    {h}" for h in hits))
@@ -98,7 +109,7 @@ def call(name, args, allowed, core) -> str:
                           if callers else "no frontend call site found in the index"))
     if not out:
         checked = f"{len(keys)} removed field(s), {len(routes_gone)} removed route(s)"
-        return f"(no breaking use found: {checked}, frontends searched: {', '.join(p for p, _ in fronts) or 'none'})"
-    head = (f"Possible breaking changes for the frontends ({', '.join(p for p, _ in fronts)}). Field names are "
+        return f"(no breaking use found: {checked}, frontends searched: {', '.join(names) or 'none'}){gap}"
+    head = (f"Possible breaking changes for the frontends ({', '.join(names)}). Field names are "
             "matched as text: a field of another object with the same name shows up too.")
-    return head + "\n" + "\n".join(out)
+    return head + "\n" + "\n".join(out) + gap

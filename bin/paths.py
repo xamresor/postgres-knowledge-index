@@ -2,7 +2,7 @@
 """Where things live — the one module that knows the difference between code and data.
 
 Until packaging, everything was the repo root: the scripts, the config, the generated graph, the
-staged copies of indexed repos, the web shell. A tool installed with `uv tool install` / `pipx` has no
+build cache, the web shell. A tool installed with `uv tool install` / `pipx` has no
 repo root — its code sits in a read-only site-packages directory — so the two must be told apart:
 
     PACKAGE_ROOT   read-only, ships with the tool: bin/, web/, VERSION, *.example

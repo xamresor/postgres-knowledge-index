@@ -254,7 +254,7 @@ SCAN_MAX_BYTES = 2_000_000   # one file of the unused scan; a longer file is rea
 
 
 def _read_inside(path: str, real_root: str) -> str | None:
-    """The text of a staged code file, or None. A link that leads out of the project's root, and
+    """The text of a code file, or None. A link that leads out of the project's root, and
     anything that is not a regular file (a FIFO would block the read), is skipped; the read stops at
     SCAN_MAX_BYTES."""
     import os

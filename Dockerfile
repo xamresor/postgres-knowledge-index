@@ -51,7 +51,7 @@ LABEL org.opencontainers.image.title="knowledge-index" \
       org.opencontainers.image.description="Shared Knowledge Index server: ki-http, graphify, qmd" \
       org.opencontainers.image.source="https://github.com/xamresor/postgres-knowledge-index" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later"
-# rsync stages the indexed code, git lets ki-refresh read the HEADs of the read-only checkouts,
+# rsync puts the docs into the temporary folder the doc index reads, git lets ki-refresh read the HEADs of the read-only checkouts,
 # ripgrep makes code_grep fast. EXTRA_PACKAGES adds Debian packages, e.g. the docs extractors:
 #   docker build --build-arg EXTRA_PACKAGES="poppler-utils pandoc tesseract-ocr" .
 ARG EXTRA_PACKAGES=""
@@ -73,7 +73,7 @@ RUN groupadd --gid 10001 ki \
  && mkdir -p /var/lib/knowledge-index /etc/knowledge-index /run/ki-sandbox /routes \
  && chown ki:ki /var/lib/knowledge-index /etc/knowledge-index /run/ki-sandbox
 
-# Data: /var/lib/knowledge-index (graph, staged code, docs index, qmd models, logs, users).
+# Data: /var/lib/knowledge-index (graph, build cache, docs index, qmd models, logs, users).
 # Config: /etc/knowledge-index (ki.projects.toml, ki.hubs.txt). qmd keeps its index and its
 # collection list in the data folder too, so one volume holds everything a build makes.
 ENV PATH=/opt/ki/bin:$PATH \

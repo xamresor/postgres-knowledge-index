@@ -2,7 +2,7 @@
 # Copy to `ki.projects.toml` and edit for your machine; bin/ki reads it. No symlinks: paths are explicit.
 # The real ki.projects.toml is gitignored so each checkout keeps its own local paths.
 #
-#   code  : directories rsynced (code-only) into repos/<name>/ and scanned by graphify
+#   code  : directories scanned by graphify, read where they live (no copy is kept)
 #   docs  : doc folder indexed by qmd into the unified "ki" collection
 #   routes: optional — if set, this project is a Laravel app; bin/ki runs route:list
 #           and links its frontend callers to its controllers

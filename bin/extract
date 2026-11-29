@@ -5,6 +5,7 @@
     ki-extract --into <dir> [--root <docs>] [--prune] [--from0] <file>...
                                        write <dir>/<path>.md instead (bin/ki uses this)
     ki-extract --list                  which formats can be extracted on this machine, and why not
+    ki-extract --extensions            every extension a parser claims, without the dot (bin/ki uses this)
 
 --into writes each file to <dir>/<path relative to --root><suffix>.md, e.g. docs/guide.pdf becomes
 <dir>/docs/guide.pdf.md: the suffix stays, so guide.pdf never overwrites an authored guide.md, and
@@ -18,9 +19,9 @@ over KI_EXTRACT_MAX_MB (default 200) is skipped. --prune removes the
 files written by an earlier run whose source is not in this run. A write never follows a symlink:
 it goes to a temp file and replaces the target, and a target outside <dir> is refused.
 
-Design: one parser per format in bin/parsers/, each a thin wrapper over an external CLI. A missing tool
-means the format is unsupported — reported, never fatal. Every output carries a provenance header, so
-an OCR'd scan can never be mistaken for something a human wrote.
+Design: one parser per format in bin/parsers/, a thin wrapper over an external CLI or the standard
+library. A missing tool means the format is unsupported — reported, never fatal. Every output carries a
+provenance header, so an OCR'd scan can never be mistaken for something a human wrote.
 """
 from __future__ import annotations
 import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
@@ -112,6 +113,10 @@ def main(argv: list[str]) -> int:
     if not args or args[0] in ("-h", "--help"):
         print(__doc__.strip())
         return 0 if args else 2
+
+    if args[0] == "--extensions":
+        print(" ".join(sorted(ext.lstrip(".") for ext in parsers.registry())))
+        return 0
 
     if args[0] == "--list":
         ready = parsers.available()

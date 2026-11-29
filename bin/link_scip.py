@@ -157,7 +157,7 @@ def link(g: dict, repo: str, docs: list[dict]) -> int:
         files.setdefault(f, []).append((label.strip(".").removesuffix("()").lower(), line, n["id"]))
 
     def graph_file(path: str) -> str | None:
-        """The graph's file for a SCIP path. The index may be rooted above or below the staged copy."""
+        """The graph's file for a SCIP path. The index may be rooted above or below the project's code folder."""
         if path in files:
             return path
         parts = path.split("/")
@@ -273,7 +273,7 @@ def _placeholders(staged: str, composer_json: str) -> list[str]:
 
 
 def run_php_indexer(staged: str, root: str, out: str) -> bool:
-    """Run the PHP indexer in the staged copy. scip-php reads composer.json and vendor/, which the
+    """Run the PHP indexer in the filtered copy. scip-php reads composer.json and vendor/, which the
     staging leaves out, so they are linked in from the project root for the run and removed after.
     Autoload paths that the staging leaves out get empty placeholders for the run."""
     cmd = _php_indexer()
@@ -335,7 +335,7 @@ def store_is_derived(store: str) -> bool:
     """True when the store file is the one this step wrote for the key in `<store>.key`.
 
     The key file has two lines: the index key and `<size> <mtime seconds>` of the store. bin/ki
-    leaves a derived store out of its build signature: the staged code already covers it, and the
+    leaves a derived store out of its build signature: the code manifest already covers it, and the
     file is rewritten in the same build. A store the user put there has no matching key file."""
     try:
         with open(store + ".key", encoding="utf-8") as fh:

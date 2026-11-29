@@ -729,7 +729,7 @@ _UNUSED_LOCK = threading.Lock()
 
 def _unused_scan(found: dict[str, list[str]], roots: dict[str, str]) -> tuple[dict[str, list[str]], bool]:
     """repomap.scan_names in a graph job slot, within UNUSED_SCAN_SECONDS. A complete scan is kept
-    per graph build (the staged code changes with it), candidates and roots."""
+    per graph build (the indexed code changes with it), candidates and roots."""
     import repomap
     if pg_backend.on():
         mtime = f"pg build {pg_backend.graph_build()}"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""code_grep: exact text over the staged code, only the caller's projects, bad patterns refused."""
+"""code_grep: exact text over the indexed code, only the caller's projects, bad patterns refused."""
 from __future__ import annotations
 
 import os

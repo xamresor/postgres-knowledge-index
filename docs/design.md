@@ -175,6 +175,7 @@ ki-extract --into docs/ *.pdf           # write <name>.md next to your docs
 | `pdf_text` | `.pdf` with a text layer (`pdftotext -layout`) | poppler | `EXTRACTED` |
 | `pdf_ocr` | scanned `.pdf`, `.png/.jpg/.tif` | tesseract (+poppler for PDFs) | `OCR` |
 | `office` | `.docx .odt .rtf .epub` → markdown incl. tables | pandoc | `EXTRACTED` |
+| `plain_text` | `.txt .rst .adoc .org .html .htm .ipynb` (notebook: markdown cells); `.csv .tsv` (column names and row count only) | nothing (standard library) | `EXTRACTED` |
 
 Four rules the registry enforces:
 
@@ -185,7 +186,7 @@ Four rules the registry enforces:
 - **Every extracted file carries provenance** — source, tool *and its version*, timestamp, and
   `confidence: EXTRACTED | OCR`. OCR output is noisy by nature; it must never pass for authored text.
   A search hit from an `OCR` document is a lead, not a quote.
-- **The corpus is still never modified.** Extraction writes into the staged copy only, and
+- **The corpus is still never modified.** Extraction writes into the temporary build folder only, and
   `KI_EXTRACT=0` turns it off entirely.
 
 ### When this is the better fit
@@ -239,7 +240,7 @@ Not aspirations — these are the properties the code already has, kept explicit
 (or a future agent) does not quietly trade them away.
 
 - **The corpus is never touched; the index is disposable.** Indexed projects are mounted read-only, and
-  everything KI keeps is generated: the database and the staged copy. Drop the database volume and
+  everything KI keeps is generated: the database and the build cache. No copy of the code is kept. Drop the database volume and
   `ki build` reconstructs it. Nothing here is a source of truth, which is also why this
   project has **no write path** — see the changelog entry for 0.4.0.
 - **One artefact, a pipeline of small filters.** Each `bin/*.py` does one transform:
@@ -315,7 +316,7 @@ Not aspirations — these are the properties the code already has, kept explicit
   to Eloquent model methods (`$order->totalDue()`). `scip-typescript` (maintained) is the TS side.
   Done 2026-11-23: the add-on `scip` (`bin/link_scip.py`, [tools](tools.md)). Real run the same day
   (`scip-php` dev-main, the same API, now larger): 1,719 `EXTRACTED` calls, 10 of 10 checked edges real.
-  The run found and fixed one bug: missing autoload paths in the staged copy stopped the indexer.
+  The run found and fixed one bug: missing autoload paths in the copy the indexer reads stopped it.
 - [x] **Docker image for the shared server**: one image (Python, graphify with rustworkx, qmd), the
   indexed code mounted read-only, add-ons switched by `KI_ADDONS`; the Laravel route table taken as a
   file from the app's own container. The `code-mode` sandbox as an optional second container without
@@ -368,10 +369,19 @@ Not aspirations — these are the properties the code already has, kept explicit
   Ten or so questions that developers really asked, each with the expected answer, show where the KI
   misses in daily work. The Questions page that collected them was removed (2026-11-28); a set can be written
   by hand for `bench/search_baseline.py`.
+- [ ] **A folder index: find where something lives, by meaning.** Docs are searched by meaning; code is searched by
+  the words in its names, so "where are late fees calculated" finds nothing when the class is `LateFeeCalculator`.
+  Idea: a vector per folder, made with the embedding model the stack already runs, so a question leads to the
+  folder and the graph takes over from there. Two ways to make the vector: from a card built out of the graph
+  (class and method names, routes, tables, README headings of the folder), or from the code itself (vectors per
+  file, averaged per folder; no code text is kept). Before building: one project, ten "where is X" questions,
+  and three searches side by side (today's `search`, the cards, the code vectors). Open: descriptions written
+  by a language model would be better and need one; whether the folder index lives in the data folder or in
+  the project (as `graph_out` does for the graph).
 
 ## Footprint
 
-The indexed projects are **never modified**. Their code is staged (code only) into a copy for scanning; the index
-lives in Postgres, and the staged copy and logs in the `ki-data` volume.
+The indexed projects are **never modified**. Their code is read where it lives; graphify gets a filtered copy that is removed when it ends. The index
+lives in Postgres, and the build cache and logs in the `ki-data` volume.
 
 See `CLAUDE.md` for the agent query workflow.

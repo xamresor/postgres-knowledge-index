@@ -5,7 +5,7 @@
 # merges them into one cross-repo graph, injects HTTP edges (frontend -> controllers),
 # clusters + renders the full graph.html, and (re)indexes docs into qmd.
 #
-# Usage: bin/ki build | update | graph | docs | label | status | qmd-backend | add <path|url> [name] |
+# Usage: bin/ki build | update | graph | docs | label | status | coverage | qmd-backend | add <path|url> [name] |
 #        remove <name> | clean | --version
 set -euo pipefail
 # The old KB_* names still work: a KB_X that is set, with KI_X not set, becomes KI_X (bin/ki_env.py does the same in Python).
@@ -514,11 +514,14 @@ write_sources() {
 }
 
 # Copy a ready route table: <file> <dest>. Not a regular file or over the limit: the reason on stderr and
-# exit 1. O_NONBLOCK: opening a pipe does not wait for a writer, and the fstat refuses it.
+# exit 1. O_NONBLOCK: opening a pipe does not wait for a writer, and the fstat refuses it. An OpenAPI
+# file (JSON or YAML) becomes a route table on the way (bin/openapi.py).
 read_route_table() {
-  "$PY" - "$1" "$2" <<'PY'
+  "$PY" - "$1" "$2" "$KI/bin" <<'PY'
 import os, stat, sys
 src, dst, limit = sys.argv[1], sys.argv[2], 64 * 2**20
+sys.path.insert(0, sys.argv[3])
+import openapi
 try:
     with os.fdopen(os.open(src, os.O_RDONLY | os.O_NONBLOCK), "rb") as fh:
         st = os.fstat(fh.fileno())
@@ -529,12 +532,32 @@ try:
         data = fh.read(limit + 1)
     if len(data) > limit:
         sys.exit(f"  {src}: over the 64 MB limit of a route table")
+    data = openapi.route_table_bytes(data, src)
     with open(dst, "wb") as out:
         out.write(data)
+except openapi.SpecError as e:
+    sys.exit(f"  {e}")
 except OSError as e:
     sys.exit(f"  {src}: {e}")
 PY
 }
+
+# The coverage report (bin/lang_coverage.py): per project, the languages of its files, how many, and
+# the level the KI gives each one; files no parser takes are named with the reason.
+ki_coverage() {
+  require_cfg
+  local specs=() name code docs routes calls serves git branch gout
+  while IFS='|' read -r name code docs routes calls serves git branch gout; do
+    [ -n "$name" ] || continue
+    [ -n "$code" ] && specs+=("code:$name=$code")
+    [ -n "$docs" ] && specs+=("docs:$name=$docs")
+  done < <(read_projects)
+  [ "${#specs[@]}" -gt 0 ] || { echo "no projects"; return 0; }
+  "$PY" "$KI/bin/lang_coverage.py" "${specs[@]}"
+}
+
+# Does `routes` name a file to read (a route table, an OpenAPI spec) rather than a Laravel app folder?
+is_route_file() { case "$1" in *.json|*.yaml|*.yml) return 0 ;; *) return 1 ;; esac; }
 
 build_graph() {
   require_cfg
@@ -596,10 +619,11 @@ build_graph() {
       # is worth more than one with none (and the linker below needs the file).
       # A ready route table instead of artisan (a server without PHP, e.g. the Docker image): the file
       # $KI_ROUTES_DIR/<name>.json, or `routes` itself when it names a .json file. The app writes it
-      # with `php artisan route:list --json` in its own container (docs/docker.md).
+      # with `php artisan route:list --json` in its own container (docs/docker.md). An OpenAPI file
+      # (.json, .yaml, .yml) is read the same way and gives the route table of a backend of any kind.
       local rfile="" how="php artisan route:list"
       if [ -n "${KI_ROUTES_DIR:-}" ] && [ -f "$KI_ROUTES_DIR/$name.json" ]; then rfile="$KI_ROUTES_DIR/$name.json"
-      elif [ "${routes%.json}" != "$routes" ]; then rfile="$routes"; fi
+      elif is_route_file "$routes"; then rfile="$routes"; fi
       [ -n "$rfile" ] && how="reading the route table $rfile"
       # Both ways must give a JSON list: a PHP notice on stdout must not replace the last good table.
       # A ready table must be a regular file of at most 64 MB: a pipe or a device would hang the build
@@ -620,9 +644,9 @@ build_graph() {
     fi
     # The project root for the SCIP add-on: the Laravel app when it has one, else the parent of the
     # first code folder (where composer.json, vendor/ or a ready index.scip live). A `routes` that
-    # names a ready .json route table is no app folder.
+    # names a ready route table or an OpenAPI file is no app folder.
     sroot="$routes"
-    if [ -z "$sroot" ] || [ "${sroot%.json}" != "$sroot" ]; then sroot="$(dirname "${code%%,*}")"; fi
+    if [ -z "$sroot" ] || is_route_file "$sroot"; then sroot="$(dirname "${code%%,*}")"; fi
     scip_specs+=("$name=$sroot")
   done < <(read_projects)
   if [ "${#merge_inputs[@]}" -eq 0 ]; then
@@ -637,7 +661,7 @@ build_graph() {
     return 0
   fi
 
-  # Everything below is a pure function of these inputs: the per-project manifests (staged code), the
+  # Everything below is a pure function of these inputs: the per-project manifests (the code files), the
   # route tables, the docs, the config and the KI's own code. When none changed, the merged graph from
   # the last run is still exact, and the 40-odd seconds of merging and post-processing are skipped.
   mkdir -p "$OUT"
@@ -679,7 +703,7 @@ build_graph() {
       find "$KI/bin" -type f \( -name '*.py' -o -name ki \) -printf '%P %s %T@\n' | LC_ALL=C sort
       # the add-ons that change the graph (scip) and its ready indexes
       echo "scip=$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import addons; print(addons.on("scip"))' "$KI/bin")"
-      # A store file that bin/link_scip.py wrote comes from the staged code (already above), and this
+      # A store file that bin/link_scip.py wrote comes from the code (already above), and this
       # build writes it again: leave it out, or no build is ever "unchanged". Line 2 of its <file>.key
       # is "<size> <mtime>" of the file (link_scip.store_is_derived). A store file without a matching
       # key is a ready index from the user, and it counts.
@@ -792,7 +816,7 @@ build_graph() {
 }
 
 # Postgres mode (KI_DATABASE_URL set): the finished build goes into the database in one transaction
-# (bin/pg_publish.py): the graph, the contract indexes, the route tables and the staged code. A failed
+# (bin/pg_publish.py): the graph, the contract indexes, the route tables and, with the code-grep add-on, the code text. A failed
 # publish leaves the previous build in the database and fails this build loudly. $1 = the graph
 # ("" = none: a docs-only KI), $2 = the build's input signature (an equal one is not published twice).
 # The interpreter needs psycopg: KI_PG_PYTHON, else the checkout's .venv, else $PY.
@@ -883,19 +907,28 @@ qmd_embed() {
   esac
 }
 
-# rsync protect rules for the extracted docs: "P *.[pP][dD][fF].md" and so on, one per format that
-# the find in build_docs hands to bin/extract. Case-blind, like `find -iname`.
+# rsync protect rules for the extracted docs: "P *.[pP][dD][fF].md" and so on, one per extension a
+# parser claims (bin/extract --extensions), and the find expression that hands those files to
+# bin/extract. Case-blind, like `find -iname`. Set by extract_patterns, at the start of build_docs.
 EXTRACTED_PROTECT=()
-for _ext in pdf docx odt rtf epub png jpg jpeg tif tiff; do
-  _glob=""
-  for (( _i = 0; _i < ${#_ext}; _i++ )); do _c="${_ext:_i:1}"; _glob+="[${_c}${_c^^}]"; done
-  EXTRACTED_PROTECT+=("--filter=P *.${_glob}.md")
-done
-unset _ext _glob _i _c
+EXTRACTED_FIND=()
+extract_patterns() {
+  local exts ext glob i c
+  exts="$("$PY" "$KI/bin/extract" --extensions)" || { echo "error: bin/extract --extensions failed" >&2; return 1; }
+  EXTRACTED_PROTECT=(); EXTRACTED_FIND=()
+  for ext in $exts; do
+    glob=""
+    for (( i = 0; i < ${#ext}; i++ )); do c="${ext:i:1}"; glob+="[${c}${c^^}]"; done
+    EXTRACTED_PROTECT+=("--filter=P *.${glob}.md")
+    [ "${#EXTRACTED_FIND[@]}" -eq 0 ] || EXTRACTED_FIND+=(-o)
+    EXTRACTED_FIND+=(-iname "*.$ext")
+  done
+}
 
 build_docs() {
   require_cfg
   step "Indexing docs into the collections '$COLLECTION-<project>'"
+  extract_patterns
   mkdir -p "$CACHE"
   [ -n "${KI_DATABASE_URL:-}" ] || [ -d "$KI/.qmd" ] || qmd init >/dev/null 2>&1 || true
   # Every project's docs are handed to the doc index from $DOCS_STAGE/<project>/ (one collection each,
@@ -924,7 +957,7 @@ build_docs() {
       --exclude='node_modules/' --exclude='.git/' --exclude='vendor/' \
       --include='*/' --include='*.md' --exclude='*' \
       "$docs/" "$DOCS_STAGE/$name/" 2>/dev/null || true; } | { grep -v '^cannot delete non-empty directory: ' || true; }
-    # Non-markdown documents (PDF, docx, scans) are extracted into the same staged tree, so the doc
+    # Non-markdown documents (PDF, docx, scans, text files) are extracted into the same staged tree, so the doc
     # index sees them too: docs/guide.pdf becomes docs/guide.pdf.md. One parser per format lives in
     # bin/parsers/; a format whose external tool is absent is reported and skipped, never fatal.
     # Extracted files carry a provenance header, so an OCR'd scan is never mistaken for authored
@@ -936,9 +969,7 @@ build_docs() {
       # extracts of the unreadable folder stay until it can be read again.
       local find_rc=0 list prune=--prune
       list="$(mktemp)"
-      find "$docs" -type f \( -iname '*.pdf' -o -iname '*.docx' -o -iname '*.odt' -o -iname '*.rtf' \
-        -o -iname '*.epub' -o -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' \
-        -o -iname '*.tif' -o -iname '*.tiff' \) \
+      find "$docs" -type f \( "${EXTRACTED_FIND[@]}" \) \
         -not -path '*/node_modules/*' -not -path '*/.git/*' -not -path '*/vendor/*' -print0 \
         >"$list" 2>/dev/null || find_rc=$?
       if [ "$find_rc" -ne 0 ]; then
@@ -1264,11 +1295,12 @@ case "${1:-build}" in
             echo "vendored $W/vendor/vis-network.min.js — the dashboard now works offline" ;;
   open)   W="$KI_WEB"; [ -f "$W/index.html" ] || "$PY" -c "import sys;sys.path.insert(0,'$KI/bin');import paths;paths.stage_web()"
           xdg-open "$W/index.html" 2>/dev/null || echo "open $W/index.html" ;;
-  status) graphify diagnose multigraph --graph "$OUT/graph.json" | head -8; echo; qmd status ;;
+  status) graphify diagnose multigraph --graph "$OUT/graph.json" | head -8; echo; qmd status; echo; ki_coverage ;;
+  coverage) ki_coverage ;;
   addon) addon "${2:-list}" "${3:-}" ;;
   add)    take_build_lock; project_add "${2:-}" "${3:-}" ;;
   remove) take_build_lock; project_remove "${2:-}" ;;
   clean)  take_build_lock; ki_clean ;;
   license) shift; "$PG_PY" "$KI/bin/license.py" "$@" ;;   # set <key> | show | clear | personal "<name>"
-  *) echo "usage: ki {build|graph|docs|update|label|status|open|vendor|qmd-backend|addon|license|add|remove|clean|--version}"; exit 1 ;;
+  *) echo "usage: ki {build|graph|docs|update|label|status|coverage|open|vendor|qmd-backend|addon|license|add|remove|clean|--version}"; exit 1 ;;
 esac

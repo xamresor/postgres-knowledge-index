@@ -38,7 +38,7 @@ def publish(db, graph: str | None = None, out: str | None = None, routes: dict[s
             repos: dict[str, str] | None = None, sig: str | None = None) -> dict:
     """Publish what is given; what is not given (None) keeps its published state. `routes`: project
     -> routes.<project>.json (every table; a project left out loses its table). `repos`: project ->
-    staged code folder (every code project; one left out loses its files). -> what was done."""
+    code folders (every code project; one left out loses its files). -> what was done."""
     import addons
     import pg_code
     import pg_graph

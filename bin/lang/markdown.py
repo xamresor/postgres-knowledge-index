@@ -28,11 +28,12 @@ from pathlib import Path
 
 import graph as graph_io
 
-from . import DOCS
+from . import DOCS, Language
 
 NAME = "markdown"
 EXTENSIONS = DOCS
 COMMENT_PREFIXES = ("<!--",)
+LANGUAGES = (Language("Markdown", DOCS, COMMENT_PREFIXES, "docs", ("text", "links")),)
 CONTRIBUTES = {"nodes": ["doc"], "relations": ["links_to", "documents"]}
 PRIORITY = 80          # after the code plugins: it needs their symbols to point at
 

@@ -21,7 +21,7 @@ except ImportError:
     READY = False
 
 ROOT = os.path.dirname(BIN)
-# The built KI of this checkout (graphify-out/, repos/, routes.*.json). KI_TEST_REAL_KI names another one.
+# The built KI of this checkout (graphify-out/, cache/, routes.*.json). KI_TEST_REAL_KI names another one.
 REAL_KI = os.path.abspath(os.environ.get("KI_TEST_REAL_KI") or ROOT)
 # Reference files that this checkout does not build itself (git-ignored): see tests/real/README.md.
 REAL_DATA = os.path.join(ROOT, "tests", "real")

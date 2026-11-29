@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-r"""code_grep over the table `code_files`: the staged code in Postgres, searched like ripgrep searches it.
+r"""code_grep over the table `code_files`: the indexed code in Postgres, searched like ripgrep searches it.
 
 Why this module exists
 ----------------------
-The file backend runs ripgrep in <data>/repos/<project> for every code_grep call, so the server needs
-the staged copies on its disk. This backend stores them at publish time (bin/pg_publish.py, one row per
+The file backend runs ripgrep in each project's own folders for every code_grep call, so the server needs
+the code on its disk. This backend stores the files at publish time (bin/pg_publish.py, one row per
 file) and searches them with a Postgres regular expression, with a trigram index to skip the files that
 cannot match. The answer is the text ki_core.code_grep prints from ripgrep's output.
 

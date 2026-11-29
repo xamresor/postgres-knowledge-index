@@ -4,7 +4,7 @@ This package exists so the tool can be installed with `uv tool install` / `pipx 
 commands onto `PATH`. It deliberately stays a **thin launcher**: the implementation lives in the
 shipped `bin/` scripts, which remain the source of truth and keep working from a plain checkout.
 
-Why a launcher rather than a rewrite: `bin/ki` is bash (it drives rsync, graphify and qmd as
+Why a launcher rather than a rewrite: `bin/ki` is bash (it drives git, graphify and qmd as
 processes), and porting it to Python for the sake of packaging would be a large change with no user
 benefit. Packaging solves distribution, not orchestration.
 """

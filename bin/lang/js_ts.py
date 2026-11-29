@@ -13,11 +13,15 @@ from __future__ import annotations
 
 import re
 
-from . import FRONTEND
+from . import FRONTEND, Language
 
 NAME = "js_ts"
 EXTENSIONS = FRONTEND
 COMMENT_PREFIXES = ("//", "/*", "*")
+LANGUAGES = (
+    Language("JavaScript/TypeScript", (".js", ".ts", ".tsx"), COMMENT_PREFIXES, "frontend", ("ast", "calls")),
+    Language("Vue", (".vue",), COMMENT_PREFIXES + ("<!--",), "frontend", ("ast", "calls")),
+)
 CONTRIBUTES = {
     "relations": ["http_request"],
     "patterns": ["api.<verb>() clients", "axios/$http/http.<verb>() with a path",

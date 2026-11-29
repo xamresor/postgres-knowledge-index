@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Rebuild the bundled demo graph (examples/demo/graphify-out/) from the demo shop in src/.
 #
-# The build runs in a throwaway copy of this checkout, not in the checkout itself: bin/ki stages repos,
+# The build runs in a throwaway copy of this checkout, not in the checkout itself: bin/ki writes its cache,
 # route tables and clustering relative to the checkout root, so building here would overwrite your
 # own graph. Only the dashboard data, the graph and the report are copied back.
 #

@@ -2,7 +2,8 @@
 """Inject cross-repo / frontend->backend HTTP edges into a merged graphify graph.
 
 Links frontend `api.<verb>('<path>')` call sites to the Laravel controller node
-that serves the matching route (from `php artisan route:list --json`).
+that serves the matching route (from `php artisan route:list --json`), or to the function that an
+OpenAPI spec names for it (bin/openapi.py: `x-handler` or `operationId`, found by name).
 
 Usage:
   link_http.py [--from <caller_repo>] <graph.json> <routes.json> <target_repo> <fe_root> [<fe_root> ...]
@@ -92,7 +93,7 @@ def controller_file(ns_path: str, files: list[str]) -> str | None:
 
 def tail_match(rel: str, sf: str) -> int:
     """Overlap of a call-site path and a node path when one ends with the other at a segment
-    boundary (a `calls` root can sit above or below the staged code root); 0 when they differ."""
+    boundary (a `calls` root can sit above or below the code root); 0 when they differ."""
     if rel == sf:
         return len(rel)
     if rel.endswith("/" + sf):
@@ -102,10 +103,22 @@ def tail_match(rel: str, sf: str) -> int:
     return 0
 
 
-def load_routes(path: str) -> dict[tuple[str, str], tuple[str, str | None]]:
-    routes: dict[tuple[str, str], tuple[str, str | None]] = {}
+def handler_parts(action: str) -> tuple[str, str, str] | None:
+    """The handler an OpenAPI row names -> ("", function name, file hint). `app/items.py:create`
+    names the file too; `Items.create`, `Items@create` and `Items::create` keep only the name."""
+    head, sep, name = action.rpartition(":")
+    hint = head.rstrip(":") if sep and ("/" in head or "." in head) else ""
+    for mark in ("@", "#", "."):
+        name = name.rpartition(mark)[2]
+    name = name.strip().strip("()")
+    return ("", name, hint) if name else None
+
+
+def load_routes(path: str) -> dict[tuple[str, str], tuple]:
+    routes: dict[tuple[str, str], tuple] = {}
     for r in graph.read_json(path):  # a route table is a list, not a graph
-        ap = action_parts(r.get("action") or "")
+        action = r.get("action") or ""
+        ap = handler_parts(action) if r.get("source") == "openapi" else action_parts(action)
         if not ap:
             continue
         for verb in (r.get("method") or "").split("|"):
@@ -163,6 +176,7 @@ def main() -> int:
     api_class: dict[str, str] = {}
     api_by_base: dict[str, list[str]] = {}
     api_method: dict[tuple[str, str], str] = {}
+    api_funcs: dict[str, list[tuple[str, str]]] = {}   # function name -> [(file, node id)]
     # Caller side, keyed by (repo, source_file): a call site is looked up in its own repo only.
     fe_funcs: dict[tuple[str, str], list[tuple[int, str]]] = {}
     fe_files: dict[tuple[str, str], str] = {}
@@ -178,6 +192,8 @@ def main() -> int:
         line = int(loc[1:]) if loc.startswith("L") and loc[1:].isdigit() else None
         is_method = label.startswith(".") and label.endswith("()")
         if repo == target_repo:
+            if label.endswith("()"):
+                api_funcs.setdefault(label.lstrip(".")[:-2], []).append((sf, n["id"]))
             if is_method:
                 api_method.setdefault((sf, label.strip(".()").lower()), n["id"])
             elif "." not in label and sf not in api_class:
@@ -202,7 +218,12 @@ def main() -> int:
             continue
         by_base.setdefault(os.path.basename(sf), set()).add(key)
 
-    def api_node_for(ns_path: str, method: str | None):
+    def api_node_for(ns_path: str, method: str | None, hint: str = ""):
+        if not ns_path:  # a handler named by an OpenAPI spec: one function of that name, else none
+            cands = api_funcs.get(method or "", [])
+            if hint:
+                cands = [c for c in cands if tail_match(hint.lstrip("./"), c[0])]
+            return cands[0][1] if len(cands) == 1 else None
         cls_file = controller_file(ns_path, api_by_base.get(os.path.basename(ns_path), []))
         if not cls_file:
             return None
@@ -280,7 +301,7 @@ def main() -> int:
                     if not ap:
                         unmatched += 1
                         continue
-                    tgt = api_node_for(ap[0], ap[1])
+                    tgt = api_node_for(*ap)
                     if not (src_node and tgt):
                         unmatched += 1
                         continue

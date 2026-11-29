@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """code_grep from the table `code_files` answers like ripgrep over <data>/repos.
 
-The file backend runs ripgrep in each staged project. With KI_DATABASE_URL the same search runs as a
+The file backend runs ripgrep in each project's folders. With KI_DATABASE_URL the same search runs as a
 Postgres regular expression over the files bin/pg_publish.py stored. The fixture holds the cases where
 the two could differ: path order, long lines, CRLF, binary and hidden files, the excluded folders,
 globs, the 20-matches-per-file cap and the line limit. Skipped without a database or without ripgrep

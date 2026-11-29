@@ -14,6 +14,23 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+### Added: coverage report, text documents, OpenAPI routes
+- `ki coverage` (also at the end of `ki status`): per project, the extensions of its files, how many, and the level the
+  KI gives each one (`ast`, `routes`, `calls`, `data` for code; `text`, `links` for documents). Files no parser takes
+  are named with the reason: no parser, a tool to install, a document in a code folder, code outside the `code`
+  folders. `bin/lang_coverage.py`.
+- One descriptor shape for languages: `lang.Language` (name, extensions, comment openers, role, levels). Every module
+  in `bin/lang/` declares `LANGUAGES`; `bin/lang/syntax.py` lists the languages graphify parses at syntax level. A new
+  language is one new file. The role sets the enrichers read (`ALL_CODE`, `FRONTEND`) did not change.
+- Text documents in the docs search, on the standard library: `.txt .rst .adoc .org .html .htm .ipynb` (notebook:
+  markdown cells only), and `.csv .tsv` as column names and row count (no row goes into the index).
+  `bin/parsers/plain_text.py`. The docs build takes the list of extensions from the parser registry
+  (`bin/extract --extensions`) instead of a list of its own.
+- An OpenAPI 3 or Swagger 2 file as the route table: `routes = "api/openapi.json"` (or `.yaml`, `.yml`; YAML needs
+  PyYAML for `python3`), or `KI_ROUTES_DIR/<project>.json`. Its paths become rows of the `route:list` shape, with the
+  server base path in front; `x-handler` or `operationId` names the function, which the HTTP linker finds by name in
+  the backend's graph. So `http_request` edges and contracts work for a backend that is not Laravel. `bin/openapi.py`.
+
 ### Changed: no copy of a project in the data folder
 - The code is read where it lives, through one filter: `bin/project_files.py` (the excludes and secret rules of the old
   rsync line, safe links only, no devices). The build, the enrichers (`enrich`, `link_data`, `link_php_calls`,
@@ -26,6 +43,9 @@ The single source of truth for the current version is the `VERSION` file. It is 
   files) that the end of the build removes. PDFs are therefore extracted again on each build that indexes docs.
 - Migration: the old `repos/`, `.docs/` and `.docs-contracts/` are removed after the first build without an error; the
   graphify output in `repos/<name>/graphify-out` moves to the cache first. `code = [...]` works as before.
+- Fixed: the add-on `api-breaking` still searched `<data>/repos/<project>`, which no longer exists, and answered
+  "no breaking use found" with no frontend searched. It reads the frontends where they live now, leaves out
+  `node_modules` and build output, and names a caller it could not search (a git project without `keep_repo`).
 - Fixed: with a listed folder `bootstrap`, `bootstrap/cache/` was copied (the trailing-slash rsync change of the same
   day); the filter matches the folder's own name again.
 

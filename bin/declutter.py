@@ -37,7 +37,7 @@ def main() -> int:
             if line:
                 curated.add(line)
 
-    # Nodes DEFINED in our staged code are never pruned: a node that owns members, a node that a
+    # Nodes DEFINED in the indexed code are never pruned: a node that owns members, a node that a
     # file node contains, and a node with an AST position (source_file + source_location). An
     # external base type has none of these; a project's own memberless `abstract class Controller {}`
     # (the Laravel 11/12 default) has all but the first.

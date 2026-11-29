@@ -74,7 +74,7 @@ else
   bad "qmd not found — install with: npm i -g @tobilu/qmd"; MISSING=1
 fi
 
-command -v rsync >/dev/null 2>&1 && ok "rsync" || { bad "rsync not found (used to stage code read-only)"; MISSING=1; }
+command -v rsync >/dev/null 2>&1 && ok "rsync" || { bad "rsync not found (used to gather the docs for the doc index)"; MISSING=1; }
 
 echo
 echo "Document formats (optional — a missing tool means that format is skipped, never fatal)"
@@ -137,5 +137,5 @@ fi
 if grep -q '/path/to/' "$CFG" 2>/dev/null; then
   echo "Next: edit $CFG (it still holds the example paths), then run 'ki build'."
 else
-  echo "Next: run 'ki build' — it stages the repos read-only, builds the graph and indexes the docs."
+  echo "Next: run 'ki build' — it reads the code where it lives, builds the graph and indexes the docs."
 fi

@@ -67,7 +67,7 @@ def repo_of(nid: str) -> str:
 
 
 def repo_file(path: str, repos_dir: str) -> tuple[str, str]:
-    """A staged file `<repos_dir>/<repo>/<source_file>` -> (repo, source_file), the key that
+    """A file `<repos_dir>/<repo>/<source_file>` (a temporary filtered copy, or an old stage folder) -> (repo, source_file), the key that
     matches a node's `repo` and `source_file` exactly."""
     rel = os.path.relpath(path, repos_dir).replace(os.sep, "/")
     repo, _, sf = rel.partition("/")
@@ -75,7 +75,7 @@ def repo_file(path: str, repos_dir: str) -> tuple[str, str]:
 
 
 def staged_root(path: str, repos_dir: str) -> str:
-    """The staged project folder `<repos_dir>/<repo>` that holds `path`."""
+    """The project folder `<repos_dir>/<repo>` that holds `path`."""
     return os.path.join(repos_dir, repo_file(path, repos_dir)[0])
 
 

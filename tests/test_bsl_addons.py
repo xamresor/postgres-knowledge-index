@@ -62,11 +62,12 @@ class Addons(unittest.TestCase):
             f.write(f'[[project]]\nname = "api"\ncode = ["{self.repo}/api/app"]\n'
                     f'[[project]]\nname = "web"\ncode = ["{self.repo}/web/src"]\n')
         os.makedirs(os.path.join(d, "out"))
-        os.makedirs(os.path.join(d, "repos", "web"))
-        os.symlink(os.path.join(self.repo, "web", "src"), os.path.join(d, "repos", "web", "src"))
+        # no <data>/repos: the code is read where it lives, through the core's code_roots (cache/sources.json)
+        roots = {"web": [("src", os.path.join(self.repo, "web", "src"))]}
         paths = types.SimpleNamespace(config_file=lambda name: cfg)
         self.core = types.SimpleNamespace(
             GRAPH=os.path.join(d, "out", "graph.json"), KI=d, paths=paths, ToolError=ToolError,
+            code_roots=lambda names: {n: roots[n] for n in names if n in roots},
             _visible_routes=lambda allowed: [{"project": "api", "method": "GET", "uri": "api/orders",
                                               "callers": [{"repo": "web", "at": "src/orders.ts:L1"}]}])
 
@@ -99,6 +100,27 @@ class Addons(unittest.TestCase):
         out = ab.call("api_breaking", {"diff": diff}, None, self.core)
         self.assertIn("field `total_cents`", out)
         self.assertIn("web:src/orders.ts", out)
+
+    def test_api_breaking_skips_what_the_build_leaves_out(self):
+        """The frontend is searched in place, so the folders the build leaves out are left out here too."""
+        nm = os.path.join(self.repo, "web", "src", "node_modules", "lib")
+        os.makedirs(nm)
+        with open(os.path.join(nm, "index.js"), "w") as fh:
+            fh.write("x.total_cents;\n")
+        diff = ("+++ b/api/app/Http/Resources/OrderResource.php\n@@ -1,2 +1,1 @@\n"
+                "-            'total_cents' => $this->total_cents,\n")
+        out = load("api-breaking").call("api_breaking", {"diff": diff}, None, self.core)
+        self.assertIn("web:src/orders.ts", out)
+        self.assertNotIn("node_modules", out)
+
+    def test_api_breaking_says_when_a_frontend_has_no_code_to_search(self):
+        """A caller whose code is not on disk (a git project without keep_repo) must not read as 'nothing breaks'."""
+        self.core.code_roots = lambda names: {}
+        diff = ("+++ b/api/app/Http/Resources/OrderResource.php\n@@ -1,2 +1,1 @@\n"
+                "-            'total_cents' => $this->total_cents,\n")
+        out = load("api-breaking").call("api_breaking", {"diff": diff}, None, self.core)
+        self.assertIn("not searched", out)
+        self.assertIn("web", out)
 
 
 if __name__ == "__main__":

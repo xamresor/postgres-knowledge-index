@@ -60,7 +60,7 @@ services:
       KI_EMBED_URL: http://embed:11435/v1
       KI_API_TOKEN: ${KI_API_TOKEN:?set KI_API_TOKEN in .env}
     volumes: &ki-volumes
-      - ki-data:/var/lib/knowledge-index           # staged code, build logs
+      - ki-data:/var/lib/knowledge-index           # build cache, build logs
       - ${KI_CONFIG_DIR:-./config}:/etc/knowledge-index:ro
       - ${KI_CODE_DIR:-./code}:/code:ro            # the indexed code, read-only
     healthcheck:

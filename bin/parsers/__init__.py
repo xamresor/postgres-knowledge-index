@@ -13,8 +13,9 @@ Three rules the registry enforces so this stays honest:
    machine, `tesseract` is not; a scan is then skipped with a loud line, and the build continues.
 2. **Every extracted document carries its provenance** (source file, tool and version, timestamp,
    confidence) as a front-matter block. OCR output must never look like text somebody wrote.
-3. **Zero Python dependencies.** Every parser is a thin wrapper over an external CLI, the same way
-   the rest of this project wraps `graphify` and `qmd`. No PDF libraries, no OCR bindings.
+3. **Zero Python dependencies.** A parser is a thin wrapper over an external CLI, the same way the
+   rest of this project wraps `graphify` and `qmd`, or plain standard library (`plain_text`: text,
+   HTML, notebooks, CSV headers). No PDF libraries, no OCR bindings.
 """
 from __future__ import annotations
 import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
