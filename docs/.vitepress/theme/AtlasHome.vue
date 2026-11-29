@@ -14,9 +14,9 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
           endpoint, what breaks when a method changes, which doc explains it.
         </p>
         <ul class="atlas-pills" aria-label="Stack">
-          <li>Runs on your server</li>
-          <li>Postgres + pgvector</li>
-          <li>No API keys</li>
+          <li>On-prem or local</li>
+          <li>Postgres + pgvector + qmd</li>
+          <li>Scoped API keys per service</li>
         </ul>
       </header>
 
