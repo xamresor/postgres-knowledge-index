@@ -1,0 +1,57 @@
+[
+  {
+    "method": "GET|HEAD",
+    "uri": "api/customers",
+    "action": "App\\Http\\Controllers\\CustomerController@index"
+  },
+  {
+    "method": "POST",
+    "uri": "api/customers",
+    "action": "App\\Http\\Controllers\\CustomerController@store"
+  },
+  {
+    "method": "GET|HEAD",
+    "uri": "api/customers/{customer}",
+    "action": "App\\Http\\Controllers\\CustomerController@show"
+  },
+  {
+    "method": "GET|HEAD",
+    "uri": "api/products",
+    "action": "App\\Http\\Controllers\\ProductController@index"
+  },
+  {
+    "method": "GET|HEAD",
+    "uri": "api/products/{product}",
+    "action": "App\\Http\\Controllers\\ProductController@show"
+  },
+  {
+    "method": "GET|HEAD",
+    "uri": "api/orders",
+    "action": "App\\Http\\Controllers\\OrderController@index"
+  },
+  {
+    "method": "POST",
+    "uri": "api/orders",
+    "action": "App\\Http\\Controllers\\OrderController@store"
+  },
+  {
+    "method": "GET|HEAD",
+    "uri": "api/orders/{order}",
+    "action": "App\\Http\\Controllers\\OrderController@show"
+  },
+  {
+    "method": "POST",
+    "uri": "api/orders/{order}/checkout",
+    "action": "App\\Http\\Controllers\\OrderController@checkout"
+  },
+  {
+    "method": "GET|HEAD",
+    "uri": "api/invoices",
+    "action": "App\\Http\\Controllers\\InvoiceController@index"
+  },
+  {
+    "method": "GET|HEAD",
+    "uri": "api/invoices/{invoice}",
+    "action": "App\\Http\\Controllers\\InvoiceController@show"
+  }
+]

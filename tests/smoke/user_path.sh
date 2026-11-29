@@ -162,7 +162,7 @@ if [ "${n:-0}" -gt 0 ]; then ok "route contracts: $n lines name a controller"; e
 t="$(mcp graph_explain '{"symbol": "OrderController"}')";  expect "graph_explain shows the controller and its neighbours" "$t" "OrderController" "Order"
 t="$(mcp search '{"q": "checkout invoice", "scope": "docs"}')"; expect "search finds the demo docs" "$t" "checkout|invoices"
 t="$(mcp connections '{}' 2>&1 || true)"
-if grep -Eq "OrdersView|/orders" <<<"$t"; then ok "connections lists the route links"; else bad "connections: no route link"; printf '%s\n' "$t" | head -n 15 | sed 's/^/       | /'; fi
+expect "connections lists the web -> api link" "$t" "shop-web -> shop-api .*http .*[1-9][0-9]* endpoints"
 
 # ---------------------------------------------------------------------------------------------------
 STEP="update"

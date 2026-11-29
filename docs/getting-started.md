@@ -40,9 +40,11 @@ Short on time? [Let your agent install it](agent-setup.md): one page, one task.
 
 That is the whole core. Everything else is optional and off until you turn it on.
 
-Try it first without your own code: the repository ships a small made-up shop in `examples/demo/src`; mount it as
-`./code` and build.
-Red edges are routes: a Vue view's `api.get('/orders')` linked to the controller method that serves it.
+Try it first without your own code: the repository ships a small made-up shop. Copy `examples/demo/src` to
+`./code` and `examples/demo/config` to `./config`, start the stack and build. Its config reads the shop's route
+table from `shop-api/routes.json`, so the demo shows 11 route links with no PHP in the image: `contracts_search`
+with `orders` links a Vue view's `api.get('/orders')` to `OrderController@index`. `make smoke` runs this whole
+path and checks each answer.
 
 Next: [all settings](configuration.md), [the shared server](server.md), [pricing](pricing.md).
 

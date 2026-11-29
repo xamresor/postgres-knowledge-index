@@ -296,5 +296,45 @@ class RouteTableFromAFile(unittest.TestCase):
         self.assertEqual(self.table(), [])
 
 
+class DemoInDocker(unittest.TestCase):
+    """The demo the docs point a new user at (examples/demo/config, examples/demo/src mounted as /code).
+    The image has no PHP, so the route table ships as a file: without it the demo had 0 route contracts."""
+
+    DEMO = os.path.join(ROOT, "examples", "demo")
+
+    def config(self) -> list[dict]:
+        import tomllib
+        with open(os.path.join(self.DEMO, "config", "ki.projects.toml"), "rb") as f:
+            return tomllib.load(f)["project"]
+
+    def host_path(self, path: str) -> str:
+        self.assertTrue(path.startswith("/code/"), path)
+        return os.path.join(self.DEMO, "src", path[len("/code/"):])
+
+    def test_every_path_of_the_config_is_in_the_demo(self):
+        for p in self.config():
+            for key in ("code", "calls"):
+                for folder in p.get(key, []):
+                    self.assertTrue(os.path.isdir(self.host_path(folder)), folder)
+            if p.get("docs"):
+                self.assertTrue(os.path.isdir(self.host_path(p["docs"])), p["docs"])
+
+    def test_the_api_reads_a_ready_route_table_equal_to_the_artisan_stub(self):
+        api = next(p for p in self.config() if p["name"] == "shop-api")
+        self.assertTrue(api["routes"].endswith(".json"), "the image has no PHP: routes must name a file")
+        with open(self.host_path(api["routes"])) as f:
+            table = json.load(f)
+        stub = read("examples/demo/src/shop-api/artisan")
+        prefix = re.search(r"\$c = '([^']+)';", stub).group(1).replace("\\\\", "\\")
+        rows = [{"method": m, "uri": u, "action": prefix + a}
+                for m, u, a in re.findall(r"\['([^']+)', '([^']+)', '([^']+)'\]", stub)]
+        self.assertGreaterEqual(len(rows), 10)
+        self.assertEqual(table, rows)
+
+    def test_the_web_project_serves_the_api(self):
+        web = next(p for p in self.config() if p["name"] == "shop-web")
+        self.assertEqual(web.get("serves"), "shop-api")
+
+
 if __name__ == "__main__":
     unittest.main()
