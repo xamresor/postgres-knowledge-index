@@ -39,7 +39,8 @@ server, KI and a refresh service). Everything below this heading up to 0.15.1 is
   run uses its own compose project and a free port, so it does not touch a running stack.
 - `.github/workflows/image.yml` builds and pushes the image to `ghcr.io/xamresor/postgres-knowledge-index` on a
   push to `main` (`:<short sha>`, `:latest`) and on a tag `v1.2.3` that equals `VERSION` (`:<short sha>`,
-  `:1.2.3`). `.github/workflows/tests.yml` runs `tests/run_all.py` against a pgvector service.
+  `:1.2.3`). `.github/workflows/tests.yml` runs `tests/run_all.py --fresh-checkout` against a pgvector service
+  (the flag lets the 8 tests that need a built KI or `tests/real` stay unrun; any other skip fails).
 
 ### Fixed
 - The Docker demo showed 0 route contracts: the image has no PHP to run the artisan stub. The demo now has its
@@ -56,6 +57,9 @@ server, KI and a refresh service). Everything below this heading up to 0.15.1 is
   (`npm . .`), so a reference from another project never reached it. Small config files are now copied into the
   indexer's copy. Checked live: two TypeScript packages, 5 cross-project edges.
 - `php artisan route:list` and the SCIP indexers no longer get the code-host tokens in their environment.
+- In Docker a Laravel app lost its FK edges: the migrations were read only from the `routes` folder, and there
+  `routes` names a route table file. They are now read next to the first code folder.
+- `ki update` with `[[source]]` blocks runs `ki sync` when it is due (see Upgrading).
 - Docs site, light theme: the muted text colour has at least 4.6:1 contrast on every background (was 4.4:1 on
   the sidebar).
 
