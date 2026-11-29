@@ -1,0 +1,64 @@
+# The unit suite in both modes (tests/run_all.py: files, then Postgres), as `make test-all` runs it locally.
+# Postgres with pgvector is a service container; graphify, qmd, ripgrep and the sandbox packages are installed
+# at the versions the Dockerfile pins. The embedding endpoint (bin/embed_server.mjs) downloads its model
+# (about 330 MB) on the first run; the cache keeps it between runs.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-all:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      db:
+        image: pgvector/pgvector:0.8.7-pg17-bookworm
+        env:
+          POSTGRES_USER: ki
+          POSTGRES_PASSWORD: ki-ci-only
+          POSTGRES_DB: ki
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ki -d ki" --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      KI_DATABASE_URL: postgresql://ki:ki-ci-only@127.0.0.1:5432/ki
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: System packages
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep rsync
+
+      - name: Python packages (the versions of the Dockerfile)
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install "graphifyy==0.9.25" "rustworkx==0.18.1" "psycopg[binary]==3.3.9" \
+            "PyYAML==6.0.3" networkx
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: qmd (docs search and the embedding engine)
+        run: npm install -g --no-audit --no-fund "@tobilu/qmd@2.5.3"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cache/qmd/models
+          key: qmd-models-embeddinggemma-300M-Q8_0
+
+      - name: make test-all
+        env:
+          KI_EMBED_RELEASE: "off"
+        run: .venv/bin/python tests/run_all.py

@@ -336,5 +336,35 @@ class DemoInDocker(unittest.TestCase):
         self.assertEqual(web.get("serves"), "shop-api")
 
 
+class Workflows(unittest.TestCase):
+    """CI builds the image the compose file pulls, and the unit suite runs on the Dockerfile's versions."""
+
+    def test_the_image_workflow_pushes_the_image_the_compose_file_pulls(self):
+        wf = read(".github/workflows/image.yml")
+        self.assertIn("images: ghcr.io/xamresor/postgres-knowledge-index", wf)
+        self.assertIn("ghcr.io/xamresor/postgres-knowledge-index:latest", read("docker/compose.postgres.yml"))
+        self.assertIn("packages: write", wf)
+        self.assertIn("password: ${{ secrets.GITHUB_TOKEN }}", wf)
+        self.assertIn("branches: [main]", wf)
+        self.assertIn("type=sha,prefix=,format=short", wf)
+        self.assertIn("type=raw,value=latest,enable={{is_default_branch}}", wf)
+        self.assertIn("type=semver,pattern={{version}}", wf)
+
+    def test_every_action_is_pinned_by_commit(self):
+        for name in ("image.yml", "tests.yml"):
+            for ref in re.findall(r"uses:\s*(\S+)", read(f".github/workflows/{name}")):
+                self.assertRegex(ref, r"@[0-9a-f]{40}$", f"{name}: {ref}")
+
+    def test_the_suite_uses_the_versions_of_the_dockerfile(self):
+        args = dict(re.findall(r"(?m)^ARG\s+(\w+)=(\S*)", read("Dockerfile")))
+        wf = read(".github/workflows/tests.yml")
+        for pkg, key in (("graphifyy", "GRAPHIFY_VERSION"), ("rustworkx", "RUSTWORKX_VERSION"),
+                         ("psycopg[binary]", "PSYCOPG_VERSION"), ("PyYAML", "PYYAML_VERSION")):
+            self.assertIn(f'"{pkg}=={args[key]}"', wf)
+        self.assertIn(f'"@tobilu/qmd@{args["QMD_VERSION"]}"', wf)
+        db = re.search(r"image:\s+(pgvector/pgvector:\S+)", read("docker/compose.postgres.yml")).group(1)
+        self.assertIn(f"image: {db}", wf)
+
+
 if __name__ == "__main__":
     unittest.main()
