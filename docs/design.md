@@ -318,7 +318,7 @@ Not aspirations — these are the properties the code already has, kept explicit
   Limits seen: `scip-php` is stale (v0.0.2, 2023) and wants the project's `vendor/`; its old PHP parser (v4)
   clashes with Laravel's (v5), worked around by giving the indexed copy the same parser; it still missed calls
   to Eloquent model methods (`$order->totalDue()`). `scip-typescript` (maintained) is the TS side.
-  Done 2026-11-23: the add-on `scip` (`bin/link_scip.py`, [tools](tools.md)). Real run the same day
+  Done 2026-11-23: the add-on `scip` (now `addons/scip/link_scip.py`, [tools](tools.md)). Real run the same day
   (`scip-php` dev-main, the same API, now larger): 1,719 `EXTRACTED` calls, 10 of 10 checked edges real.
   The run found and fixed one bug: missing autoload paths in the copy the indexer reads stopped it.
 - [x] **Docker image for the shared server**: one image (Python, graphify with rustworkx, qmd), the

@@ -15,7 +15,8 @@ ki addon install datadict      # or KI_ADDONS=...,datadict
 ```
 
 Restart the KI server after that. With the add-on off, `search`, `graph_explain` and `problems` work
-as before.
+as before. `datadict` is a paid add-on (BSL 1.1, `addons/datadict/`): free for personal use, a license for a
+company's work ([licenses](licenses.md)).
 
 ## Write the file
 
@@ -69,7 +70,7 @@ The grain, the column names and the notes count less.
     dropped table. Tables that only `.sql` files create are not in the graph.
   - `datadict-missing`: a table that the project's code uses has no entry.
 
-`bin/datadict.py check` prints the same problems from the command line.
+`addons/datadict/datadict.py check` prints the same problems from the command line.
 
 A caller of the shared server who may see only some projects sees only the files of those projects.
 

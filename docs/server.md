@@ -190,7 +190,7 @@ An `addons.json` of an older version that still names `admin` keeps working: the
   value goes to `<config>/settings.json` and takes effect without a restart. A value set by its env variable
   (for example `KI_CONTRACTS`) is shown as locked.
 
-Each change goes to the server log and, with the add-on `audit` on, to the Audit tab, with the admin's name.
+Each change goes to the server log and, with the add-on `audit` on, to the Audit tab, with the admin's name. `audit` and `metrics` are paid add-ons for company use ([licenses](licenses.md)).
 
 **What stays on your server.** The call logs (usage) and the `audit` add-on stay on your server and are never sent to us. They hold the arguments of the queries that people and agents sent, so read them as you would read any log of what your team asked.
 

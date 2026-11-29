@@ -95,7 +95,7 @@ export default defineConfig({
       message: '<a href="/terms">Terms</a> · <a href="/privacy">Privacy</a> · <a href="/refunds">Refunds</a> · '
         + '<a href="/licenses">Licenses</a> · <a href="https://github.com/xamresor/postgres-knowledge-index">Source</a>'
         + '<br>Core AGPL-3.0-or-later, paid add-ons BSL 1.1. Payments are not open yet; checkout will be by Paddle.com, Merchant of Record.',
-      copyright: '© 2026 Romans Sereda',
+      copyright: '© 2026 SIA Mariman',
     },
   },
 })

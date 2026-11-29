@@ -138,7 +138,9 @@ Off until you install them; an add-on that is off adds no tool, page or route.
 | `scip` | precise `calls`, `references` and `implements` edges from SCIP indexes at each `ki update`, in any language | a SCIP indexer (`scip-typescript`, `scip-python`, `scip-go`, `scip-php`) or a ready `index.scip` |
 | `datadict` | the meaning of each table (term, grain, columns to sum) in `search`, `graph_explain` and `problems`: [data dictionary](data-dictionary.md) | a `datadict/<project>.toml` file |
 
-The three paid add-ons `co-change`, `api-breaking` and `review` (BSL 1.1, in `addons/`) need a license or a personal-use declaration: [licenses](licenses.md).
+`tool-multicall`, `code-grep`, `docs-text` and `code-mode` are part of the AGPL core: free for anyone. `fast-routes`,
+`metrics`, `audit`, `scip` and `datadict`, and the add-ons `co-change`, `api-breaking` and `review`, are paid for
+company use (BSL 1.1, in `addons/`): they need a license or a personal-use declaration ([licenses](licenses.md)).
 
 `ki addon list` shows what is on, `ki addon remove <name>` switches one off. An admin can also switch
 them on the Settings page of `/admin`. The admin pages themselves are part of the core, not an add-on:

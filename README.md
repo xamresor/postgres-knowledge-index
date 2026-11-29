@@ -74,15 +74,20 @@ Off until you install them; an add-on that is off adds no tool, page or route.
 |---|---|---|
 | `tool-multicall` | `batch`: several tool calls in one request | — |
 | `code-mode` | `run_code`: a small program that calls the tools, in a sandbox | Node 22+ |
-| `fast-routes` | `graph_routes` on a Rust core, 2-3x faster | graphify via uv or pipx |
-| `metrics` | `GET /metrics` for Prometheus, Grafana or PMM | — |
-| `audit` | an Audit tab: sign-ins, admin actions, every tool call with user and argument | the admin pages |
+| `code-grep` | `code_grep`: exact text search over the indexed code | — |
+| `docs-text` | the document text on the server, for snippets and `docs_get` | Postgres |
+| `fast-routes` | `graph_routes` on a Rust core, 2-3x faster (paid for company use) | graphify via uv or pipx |
+| `metrics` | `GET /metrics` for Prometheus, Grafana or PMM (paid for company use) | — |
+| `audit` | an Audit tab: sign-ins, admin actions, every tool call with user and argument (paid for company use) | the admin pages |
+| `scip` | precise edges from SCIP indexes (paid for company use) | a SCIP indexer or a ready `index.scip` |
+| `datadict` | the meaning of each table (paid for company use) | a `datadict/<project>.toml` file |
 
+The first four are part of the AGPL core. The paid ones are free for personal use: see the License section.
 `ki addon list` shows what is on, `ki addon remove <name>` switches one off. The admin pages (`/admin`:
 status, charts, usage, sign-in clients, settings) are part of the core: on a shared server they need
 `KI_ADMINS` or an access plugin with roles. An add-on can also live
 outside this repository, under its own licence: `ki addon install <folder with plugin.py>` (see
-`bin/plugins.py` for the four names a plugin defines). A team server with browser
+`bin/plugins.py` for the names and hooks a plugin defines). A team server with browser
 sign-in and access per project: [docs/server.md](docs/server.md); it asks your own system who may see
 what through two webhooks, [docs/access-protocol.md](docs/access-protocol.md).
 
@@ -101,13 +106,17 @@ what through two webhooks, [docs/access-protocol.md](docs/access-protocol.md).
 
 ## License
 
-[AGPL-3.0-or-later](LICENSE): free software, use, study, share and modify it. Copyright (C) 2026 Romans Sereda.
-Changed versions must stay under the AGPL, and that includes running a changed KI as a service for other people:
-its users can then ask for the source of what they use. Versions up to 0.13.0 were released under GPL-3.0-or-later.
+[AGPL-3.0-or-later](LICENSE): free software, use, study, share and modify it. Copyright (C) 2026 SIA Mariman
+(author and maintainer: Romans Sereda). Changed versions must stay under the AGPL, and that includes running a
+changed KI as a service for other people: its users can then ask for the source of what they use. Versions up to
+0.13.0 were released under GPL-3.0-or-later.
 
-Three add-ons in `addons/` (`co-change`, `api-breaking`, `review`) are under the Business Source License 1.1:
-free for personal and non-commercial use; a company that uses them in its work needs a key for one named holder
-(EUR 20 a year per add-on, EUR 50 for all, excl. VAT). See [docs/licenses.md](docs/licenses.md).
+The core and the add-ons `code-grep`, `docs-text`, `code-mode` and `tool-multicall` are AGPL: free for anyone,
+companies too. Eight optional add-ons in `addons/` (`scip`, `audit`, `metrics`, `datadict`, `fast-routes`,
+`co-change`, `api-breaking`, `review`) are under the Business Source License 1.1: free for personal and
+non-commercial use; a company that uses them in its work needs a license for one named holder: EUR 15 per seat per
+month, billed yearly, excl. VAT, sold by SIA Mariman (registration no. 40203317803, Latgales iela 315-31, Rīga,
+Latvia). A free 30-day trial key covers all of them. See [docs/licenses.md](docs/licenses.md).
 
 Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). A first pull request asks you to sign the
 [CLA](CLA.md) once, by a comment.

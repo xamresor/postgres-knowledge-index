@@ -3,7 +3,8 @@
 This notice covers the records kept when someone signs the [Contributor License Agreement](CLA.md) of Knowledge
 Index on Postgres. It does not cover the Knowledge Index software, which sends nothing to the Project.
 
-**Who is responsible.** Romans Sereda, an individual in Latvia (the "Maintainer"). Contact: open an issue in
+**Who is responsible.** SIA Mariman, registration no. 40203317803, Latgales iela 315-31, Rīga, Latvia (the
+"Maintainer"). Contact person: Romans Sereda. Contact: open an issue in
 https://github.com/xamresor/postgres-knowledge-index, or use the contact details at https://romans.sereda.lv.
 
 **What is recorded.** Your GitHub username and numeric account ID, the time of signing, the ID of your signing

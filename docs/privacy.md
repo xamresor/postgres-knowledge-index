@@ -1,8 +1,8 @@
 # Privacy policy
 
-Version of 2026-11-29.
+Version of 2026-11-30.
 
-The controller for the personal data described here is Romans Sereda, an individual in Latvia ("we"). Contact: see
+The controller for the personal data described here is SIA Mariman, registration no. 40203317803, Latgales iela 315-31, Rīga, Latvia ("we"). Contact: see
 [terms](terms.md#contact).
 
 ## This website

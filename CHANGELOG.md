@@ -14,6 +14,52 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+### Upgrade notes
+- **Five add-ons are paid for company use now:** `scip`, `audit`, `metrics`, `datadict` and `fast-routes`. Their
+  code moved from `bin/` to `addons/<name>/`, under the Business Source License 1.1 (`addons/LICENSE`). They stay
+  free for personal and non-commercial use. An install that has one of them on keeps it on:
+  - with a personal-use declaration (`ki license personal "<name>"`, the Settings page, or the new
+    `KI_LICENSE_PERSONAL`) everything works as before: the same tools, answers and build output;
+  - in a company without a key the add-on does not load, and the server or the command says why and what to do in
+    one line (`ki: add-on scip not loaded: ...`). Take a free 30-day trial key or a license, or switch the add-on off
+    with `ki addon off <name>`.
+- `KI_METRICS=on`, the old switch of `/metrics`, now means "the `metrics` add-on is on", with the same rule.
+- The versions up to 0.16.0 of these five add-ons stay under the AGPL, as they were released.
+- Nothing changes in your config: the names of the add-ons, `addons.json`, `KI_ADDONS` and the `addons` table are the
+  same.
+
+### Changed: one price, per seat, as a yearly subscription
+- The add-ons a company needs to work with the KI stay in the AGPL core, never gated: `code-grep`, `docs-text`,
+  `code-mode`, `tool-multicall`. Eight optional add-ons are paid for company use: `scip`, `audit`, `metrics`,
+  `datadict`, `fast-routes`, `co-change`, `api-breaking`, `review`.
+- One license covers all of them, also add-ons released while it runs: EUR 15 per seat per month, billed once a
+  year (EUR 180 per seat per year), excl. VAT. A seat is one person who uses the KI in the holder's work, directly
+  or through their agent. The price per add-on (EUR 20) and the EUR 50 license are gone. Payment is not open yet.
+- It is a yearly subscription through Paddle that renews until cancelled; after cancelling, the key runs to the end
+  of the paid period. After each payment (the first one, a renewal, a change of seats) a new key comes by email and
+  replaces the old one. A subscription key is valid to the end of the paid period plus 14 days of grace. Seats can
+  be added during the year. The 14-day full refund stays for the first payment.
+- A free trial key covers all paid add-ons for 30 days.
+- The supplier and licensor is SIA Mariman (registration no. 40203317803, Latgales iela 315-31, Rīga, Latvia): the
+  terms, the refund policy, the privacy pages, `addons/LICENSE`, the README and the CLA (version 1.1) say so.
+
+### Added
+- The key payload has `seats` (a positive whole number) and, for a trial key, `trial: true`. A key without `seats`
+  stays valid and counts as unlimited. `ki license show`, `ki addon list` and the License box of `/admin` show the
+  seats, "trial" and the expiry date. The key is still checked offline; the KI makes no call to count seats.
+- Calm notices, nothing switched off: in the last 14 days of a key, `the key ends on <date>: set the new key from the
+  renewal email`; with more active users in the users store than seats, one line that says so. Both show in
+  `/admin` (Status and Settings) and in `ki license show`.
+- `KI_LICENSE_PERSONAL="<name>"`: the personal-use declaration from the environment, for a setup configured only by
+  environment variables (Docker). A stored declaration wins.
+- Generic plugin hooks (`bin/plugins.py`), which the five moved add-ons fill and any plugin may use: a build step
+  on the graph (`link_graph`, `build_inputs`), extra text for an answer (`question`, `answer`, `problems`,
+  `INSTRUCTIONS`), an HTTP route (`ROUTES`, `http`), an audit event listener (`on_event`), an admin tab for any
+  plugin (a fourth field places it after a named tab; `req` has `query` and `usage`), an engine for
+  `graph_routes` (`ROUTE_ENGINE`, given to the graph worker as `KI_ROUTE_ENGINE`) and `missing()`.
+- `bin/scip_index.py`: the core reads which files a SCIP index covers, for `ki coverage`, without the add-on.
+- The wheel ships `addons/` next to `bin/`.
+
 ## [0.16.0] — 2026-11-29
 
 The first release of Knowledge Index on Postgres: one Docker stack (Postgres with pgvector, an embedding

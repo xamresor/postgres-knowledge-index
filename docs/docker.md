@@ -169,10 +169,12 @@ KI_ADDONS: tool-multicall,fast-routes,metrics
 ```
 
 The admin pages need no add-on: they are part of the core. `code-grep` and `docs-text` keep text on the server and are
-off by default ([tools](tools.md)). The BSL add-ons (`co-change`, `api-breaking`, `review`) are in `addons/`; see [pricing](pricing.md).
+off by default ([tools](tools.md)). The BSL add-ons (`fast-routes`, `metrics`, `audit`, `scip`, `datadict`, `co-change`, `api-breaking`, `review`) are in
+`addons/`: free for personal use, a license for a company's work ([licenses](licenses.md)). With only environment
+variables, declare personal use with `KI_LICENSE_PERSONAL: "Your Name"` or set a key with `KI_LICENSE`.
 Call logs and the `audit` add-on stay on your server, and they hold the arguments of the queries.
 
-- `fast-routes` works at once: rustworkx is in the image.
+- `fast-routes` works at once: rustworkx is in the image (a paid add-on: a key or a personal-use declaration).
 - `code-mode` works in the `ki` container (Node and the packages are in the image); the separate sandbox container is below.
 - A plugin needs its folder in the data volume. For KI's own users, the image has the plugin. A `ki-http` that has
   no access plugin and no permission webhook does not start, so `exec` may have no container to enter. Use a

@@ -1,9 +1,15 @@
 # Refund policy
 
-Version of 2026-11-29.
+Version of 2026-11-30.
 
-You may ask for a full refund for any reason within **14 calendar days** after each purchase. This applies to
-individuals and businesses, even if the key has been delivered or used.
+Licences are sold by SIA Mariman, registration no. 40203317803, Latgales iela 315-31, Rīga, Latvia, as a yearly
+subscription (see [terms](terms.md)).
+
+You may ask for a full refund for any reason within **14 calendar days** after the first payment of a
+subscription. This applies to individuals and businesses, even if the key has been delivered or used.
+
+A renewal is not covered by this 14-day promise. To stop the next renewal, cancel the subscription before it
+renews; the key then runs to the end of the period already paid. Your rights under the law stay as they are.
 
 Ask through the link in Paddle's receipt, at [paddle.net](https://paddle.net), or by writing to us (see
 [terms](terms.md#contact)). A clear request sent within the 14 days is enough; no explanation is needed.
