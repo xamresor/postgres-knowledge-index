@@ -61,4 +61,6 @@ jobs:
       - name: make test-all
         env:
           KI_EMBED_RELEASE: "off"
-        run: .venv/bin/python tests/run_all.py
+        # --fresh-checkout: the 8 tests that need a built KI or the reference files of tests/real (not in git)
+        # are listed, not failed. Every other skip still fails the job.
+        run: .venv/bin/python tests/run_all.py --fresh-checkout

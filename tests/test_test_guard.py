@@ -115,5 +115,21 @@ class Guard(unittest.TestCase):
         self.assertEqual(missing, [])
 
 
+class FreshCheckout(unittest.TestCase):
+    """CI runs the suite in a fresh checkout: no built KI and no reference files in tests/real. With
+    --fresh-checkout the tests that need them may run in no mode; every other skip still fails the run."""
+
+    def setUp(self):
+        sys.path.insert(0, HERE)
+        import run_all
+        self.run_all = run_all
+
+    def test_only_the_tests_that_need_a_built_checkout_are_let_through(self):
+        never = [("a", "no built KI in this checkout"), ("b", "no reference qmd index (tests/real)"),
+                 ("c", "no real api graph (tests/real/README.md)"), ("d", "no ripgrep found")]
+        self.assertEqual(self.run_all.fatal_never(never, fresh=False), never)
+        self.assertEqual(self.run_all.fatal_never(never, fresh=True), [("d", "no ripgrep found")])
+
+
 if __name__ == "__main__":
     unittest.main()

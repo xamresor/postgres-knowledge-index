@@ -21,6 +21,8 @@ What the runner prepares, so that nothing skips for a missing tool:
 
   .venv/bin/python tests/run_all.py            # both modes
   .venv/bin/python tests/run_all.py --no-embed
+  .venv/bin/python tests/run_all.py --fresh-checkout   # CI: the tests that need a built KI or tests/real may
+                                                       # run in no mode; they are listed, the run passes
 """
 from __future__ import annotations
 
@@ -184,6 +186,18 @@ def _run(name: str, pattern: str, env: dict[str, str]) -> dict[str, list[str]]:
         os.unlink(out)
 
 
+#: The skip reasons of tests that need what only a working checkout has: its own built KI, or the reference
+#: files of tests/real (not in git). A fresh checkout (CI) cannot run them.
+NEEDS_A_BUILT_CHECKOUT = ("in this checkout", "tests/real", "no real index")
+
+
+def fatal_never(never: list[tuple[str, str]], fresh: bool) -> list[tuple[str, str]]:
+    """The tests that ran in no mode and fail the run. With `fresh`, the ones that need a built checkout pass."""
+    if not fresh:
+        return never
+    return [(i, r) for i, r in never if not any(k in r for k in NEEDS_A_BUILT_CHECKOUT)]
+
+
 def main(argv: list[str]) -> int:
     if argv[:1] == ["--one"]:
         return _one(argv[1], argv[2])
@@ -216,7 +230,10 @@ def main(argv: list[str]) -> int:
         print(f"  FAILED ({mode}) {i}")
     for i, reason in never:
         print(f"  NEVER RAN {i}: {reason}")
-    return 1 if failed or never else 0
+    fatal = fatal_never(never, "--fresh-checkout" in argv)
+    if len(fatal) < len(never):
+        print(f"  ({len(never) - len(fatal)} of them need a built checkout: allowed by --fresh-checkout)")
+    return 1 if failed or fatal else 0
 
 
 if __name__ == "__main__":
