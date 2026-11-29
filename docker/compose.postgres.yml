@@ -81,6 +81,7 @@ services:
       ki: {condition: service_started}
     environment: *ki-env
     volumes: *ki-volumes
+    healthcheck: {disable: true}   # it serves nothing; the image's check (port 8899) is for the ki service
     mem_limit: 2g
 
 volumes:

@@ -525,7 +525,7 @@ build_graph() {
   # folders: the served graph stays in place until the end anyway.
   GRAPHIFY_NO_BACKUP=1 graphify cluster-only "$KI_DATA" --graph "$g" --no-label >/dev/null
   step "Labeling communities by namespace/domain"
-  "$PY" "$KI/bin/label_namespaces.py" "$g" "$work/.graphify_labels.json" | head -1
+  "$PY" "$KI/bin/label_namespaces.py" "$g" "$work/.graphify_labels.json" | sed -n 1p   # not head: see tests/test_ki_pipes.py
   step "Re-rendering report + full visualization with labels"
   # Clustering and labeling are mutually dependent THROUGH FILES: `cluster-only` can renumber
   # community ids, while the labels file is keyed by those ids. So this is a two-step fixpoint, not a

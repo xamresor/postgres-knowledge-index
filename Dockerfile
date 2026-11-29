@@ -33,6 +33,8 @@ RUN python -m venv /opt/ki \
  && /opt/ki/bin/pip install "graphifyy==${GRAPHIFY_VERSION}" "rustworkx==${RUSTWORKX_VERSION}" \
       "psycopg[binary]==${PSYCOPG_VERSION}"
 COPY . /src
+# A checkout on Windows may have CRLF line endings (git autocrlf, a zip download): scripts need LF in Linux.
+RUN find /src -type f \( -path '/src/bin/*' -o -name '*.py' -o -name '*.sh' -o -name '*.mjs' -o -name '*.js' -o -name '*.toml' -o -name '*.sql' -o -name '*.txt' -o -name '*.json' -o -name '*.md' -o -name '*.yml' \) -exec sed -i 's/\r$//' {} +
 RUN /opt/ki/bin/pip install "hatchling==${HATCHLING_VERSION}" \
  && /opt/ki/bin/pip install --no-build-isolation /src \
  && /opt/ki/bin/pip uninstall -y hatchling
@@ -65,6 +67,7 @@ COPY --from=py /opt/ki /opt/ki
 COPY contrib /opt/ki/contrib
 # The BSL add-ons (addons/LICENSE): free for personal use, a license for a company's work
 COPY addons /opt/ki/addons
+RUN find /opt/ki/contrib -type f \( -path '/opt/ki/contrib/bin/*' -o -name '*.py' -o -name '*.sh' -o -name '*.mjs' -o -name '*.js' -o -name '*.toml' -o -name '*.sql' -o -name '*.txt' -o -name '*.json' -o -name '*.md' -o -name '*.yml' \) -exec sed -i 's/\r$//' {} + && find /opt/ki/addons -type f \( -path '/opt/ki/addons/bin/*' -o -name '*.py' -o -name '*.sh' -o -name '*.mjs' -o -name '*.js' -o -name '*.toml' -o -name '*.sql' -o -name '*.txt' -o -name '*.json' -o -name '*.md' -o -name '*.yml' \) -exec sed -i 's/\r$//' {} +
 RUN groupadd --gid 10001 ki \
  && useradd --uid 10001 --gid ki --home-dir /home/ki --create-home --shell /usr/sbin/nologin ki \
  && mkdir -p /var/lib/knowledge-index /etc/knowledge-index /run/ki-sandbox /routes \
