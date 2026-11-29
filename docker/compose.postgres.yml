@@ -1,7 +1,8 @@
 # Knowledge Index on Postgres: the database, the embedding server and the KI in one command.
 # docs/docker.md, "Postgres". Put this file, a .env (docker/postgres.env.example) and a config/ folder
 # with ki.projects.toml (paths under /code) in one folder, then:
-#   docker build -t knowledge-index:local /path/to/knowledge-index
+#   (the image comes from ghcr.io; to run your own build: docker build -t knowledge-index:local . and
+#    KI_IMAGE=knowledge-index:local in .env)
 #   docker compose -f compose.postgres.yml up -d
 #   (the first build runs by itself in the refresh service; to start one now:
 #   docker compose -f compose.postgres.yml exec ki ki build)
@@ -27,7 +28,7 @@ services:
   # Vectors for the docs search, on qmd's engine (bin/embed_server.mjs). The first start downloads
   # the model (about 330 MB) into its own volume. Not published: only the KI talks to it.
   embed:
-    image: knowledge-index:local
+    image: ${KI_IMAGE:-ghcr.io/xamresor/postgres-knowledge-index:latest}
     command: ["node", "/opt/ki/scripts/embed_server.mjs"]
     init: true
     restart: unless-stopped
@@ -44,7 +45,7 @@ services:
     mem_limit: 3g
 
   ki:
-    image: knowledge-index:local
+    image: ${KI_IMAGE:-ghcr.io/xamresor/postgres-knowledge-index:latest}
     # Bring the schema up to date (numbered migrations), then serve.
     command: ["sh", "-c", "python3 /opt/ki/scripts/pg.py migrate && exec ki-api --bind 0.0.0.0 --port 8899"]
     init: true                     # reaps the graphify child processes of a build
@@ -73,7 +74,7 @@ services:
   # of the checkouts under /code with the last build and rebuilds only when one has a new commit.
   # A tick without a change costs a few `git rev-parse`. The first build after `up` happens here too.
   refresh:
-    image: knowledge-index:local
+    image: ${KI_IMAGE:-ghcr.io/xamresor/postgres-knowledge-index:latest}
     command: ["sh", "-c", "while :; do ki-refresh || true; sleep ${KI_REFRESH_EVERY:-60}; done"]
     init: true
     restart: unless-stopped

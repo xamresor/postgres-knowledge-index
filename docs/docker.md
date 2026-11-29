@@ -25,13 +25,16 @@ The `Dockerfile` pins every version. `tests/test_docker.py` fails when a pin is 
 
 The server runs as the user `ki` (uid 10001), not as root.
 
-## Build
+## Image
+
+The image is published: `ghcr.io/xamresor/postgres-knowledge-index:latest`. The compose file uses it; nothing to
+build. To build your own (for example with extra packages), run in the root of the checkout:
 
 ```bash
 docker build -t knowledge-index:local .
 ```
 
-Run it in the root of the checkout. `.dockerignore` is an allow-list: your `ki.projects.toml`, `aliases.toml`,
+and set `KI_IMAGE=knowledge-index:local` in `.env`. `.dockerignore` is an allow-list: your `ki.projects.toml`, `aliases.toml`,
 `users.json`, `smtp.env` and the built index never go into the image.
 
 The image has no text extractors for PDF, DOCX and scans. Add them with a build argument:
@@ -52,10 +55,9 @@ on the Postgres backend). The same image runs `embed` and `ki`; it carries the P
 1. Put three things in one folder: `compose.postgres.yml`, a `.env` made from
    [`docker/postgres.env.example`](../docker/postgres.env.example) (a database password and an API token), and
    `config/ki.projects.toml` with paths under `/code`. The code itself goes in `./code`, or set `KI_CODE_DIR`.
-2. Build the image and start:
+2. Start (the image is pulled from ghcr.io):
 
    ```bash
-   docker build -t knowledge-index:local /path/to/knowledge-index
    docker compose -f compose.postgres.yml up -d
    docker compose -f compose.postgres.yml exec ki ki build     # the first build
    ```
@@ -192,8 +194,8 @@ The server sees the new graph without a restart. One build runs at a time: while
 A new version of the KI, graphify or qmd is a new image:
 
 ```bash
-git pull && docker build -t knowledge-index:local .
-docker compose -f compose.yml up -d                        # recreates the containers
+docker compose -f compose.postgres.yml pull
+docker compose -f compose.postgres.yml up -d               # recreates the containers
 docker compose -f compose.yml exec -T ki ki update
 ```
 

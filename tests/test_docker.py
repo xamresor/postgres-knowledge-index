@@ -72,9 +72,10 @@ class Dockerfile(unittest.TestCase):
     def test_postgres_compose_pins_its_images(self):
         compose = read("docker/compose.postgres.yml")
         images = re.findall(r"(?m)^\s+image:\s+(\S+)", compose)
-        self.assertIn("knowledge-index:local", images)
+        ki_image = "${KI_IMAGE:-ghcr.io/xamresor/postgres-knowledge-index:latest}"
+        self.assertIn(ki_image, images)                # the published image; KI_IMAGE picks a local build
         for image in images:
-            if image != "knowledge-index:local":
+            if image != ki_image:
                 self.assertRegex(image, r":\d+\.\d+\.\d+-[\w.-]+$", f"image without an exact version: {image}")
         self.assertIn("pg.py migrate", compose)       # the schema is brought up to date before serving
         self.assertIn("127.0.0.1:8899:8899", compose) # published on loopback only

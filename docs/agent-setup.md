@@ -27,11 +27,11 @@ frontend that calls one.
 
 ## 3. Install and start
 
-Get the KI source: `git clone https://github.com/xamresor/postgres-knowledge-index` (it holds
-`docker/compose.postgres.yml`), then follow
-[Docker, Postgres](docker.md#postgres-database-embedding-server-and-ki-in-one-command): build the image, make a
-folder with `compose.postgres.yml`, `.env` (two random secrets) and `config/`, then
-`docker compose -f compose.postgres.yml up -d`. The KI answers on `http://127.0.0.1:8899/mcp`.
+Get `docker/compose.postgres.yml` from https://github.com/xamresor/postgres-knowledge-index (or clone it), then
+follow [Docker, Postgres](docker.md#postgres-database-embedding-server-and-ki-in-one-command): make a folder with
+`compose.postgres.yml`, `.env` (two random secrets) and `config/`, then `docker compose -f compose.postgres.yml up -d`.
+The image comes ready from `ghcr.io/xamresor/postgres-knowledge-index`; nothing to build. The first index build runs
+by itself. The KI answers on `http://127.0.0.1:8899/mcp`.
 
 ## 4. Configure and build
 

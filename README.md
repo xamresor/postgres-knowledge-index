@@ -32,9 +32,7 @@ KI is one Docker stack: Postgres with pgvector, an embedding server, the KI serv
 rebuilds the index when a repository gets a new commit. You need Docker with Docker Compose.
 
 ```bash
-git clone https://github.com/xamresor/postgres-knowledge-index
-docker build -t knowledge-index:local postgres-knowledge-index
-# a folder with compose.postgres.yml, .env (two random secrets) and config/ki.projects.toml
+# a folder with docker/compose.postgres.yml, .env (two random secrets) and config/ki.projects.toml
 docker compose -f compose.postgres.yml up -d
 ```
 

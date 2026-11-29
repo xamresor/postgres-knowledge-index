@@ -8,7 +8,6 @@ Short on time? [Let your agent install it](agent-setup.md): one page, one task.
 1. **Start the stack.** Put `compose.postgres.yml`, a `.env` (a database password and an API token) and
    `config/ki.projects.toml` in one folder, mount your code under `./code`, then:
    ```bash
-   docker build -t knowledge-index:local /path/to/knowledge-index
    docker compose -f compose.postgres.yml up -d
    ```
    Details and every file: [Docker, Postgres](docker.md#postgres-database-embedding-server-and-ki-in-one-command).
