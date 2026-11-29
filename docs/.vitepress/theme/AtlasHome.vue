@@ -119,7 +119,7 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
       <figure class="atlas-why-chart">
         <svg viewBox="0 -50 1300 430" role="img" aria-labelledby="atlas-why-t">
           <title id="atlas-why-t">How much of a system an AI keeps in view: a chat sees one problem; KI keeps the context
-            of a company with many services and projects. Illustrative, not measured.</title>
+            of a whole infrastructure. Illustrative, not measured.</title>
           <defs>
             <linearGradient id="atlas-why-g" x1="0" y1="0" x2="1" y2="0">
               <stop offset="0" stop-color="var(--atlas-violet)" /><stop offset="0.6" stop-color="var(--atlas-pink)" />
@@ -129,7 +129,7 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
           <!-- axes -->
           <path class="atlas-why-axis" d="M95 320 H1246 M95 320 V30" />
           <text class="atlas-why-axislabel" x="95" y="360">One problem</text>
-          <text class="atlas-why-axislabel" x="1246" y="360" text-anchor="end">A company: many services and projects</text>
+          <text class="atlas-why-axislabel" x="1246" y="360" text-anchor="end">Infrastructure</text>
           <text class="atlas-why-axislabel" x="-175" y="44" transform="rotate(-90)" text-anchor="middle">Context the AI keeps</text>
           <!-- the curve -->
           <path class="atlas-why-curve" d="M149 300 C 406 290, 569 250, 704 200 S 1029 70, 1178 52" />
