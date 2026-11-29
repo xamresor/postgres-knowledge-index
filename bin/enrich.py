@@ -35,7 +35,24 @@ def node_type(n: dict) -> str:
         return "template"
     if lab.endswith(lang.PHP + js_ts.SCRIPTS):
         return "file"
+    if _is_code_file_label(lab, sf):
+        return "file"
     return php_laravel.class_type(lab, sf) or "symbol"
+
+
+_CODE_EXTS: frozenset[str] | None = None
+
+
+def _is_code_file_label(lab: str, sf: str) -> bool:
+    """graphify names a file node after the file: `update_check.py`, `App.tsx`. A label with the extension
+    of a code language (bin/lang/) that is the source file's own name (or has no source file) is a file."""
+    global _CODE_EXTS
+    if _CODE_EXTS is None:
+        _CODE_EXTS = frozenset(ext for ext, language in lang.languages().items() if language.role != "docs")
+    ext = os.path.splitext(lab)[1].lower()
+    if not ext or ext not in _CODE_EXTS:
+        return False
+    return not sf or os.path.basename(sf) == lab
 
 
 def layer_bucket(sf: str, repo: str) -> str:

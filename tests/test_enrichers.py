@@ -165,6 +165,26 @@ class PhpClassificationTest(unittest.TestCase):
                 self.assertEqual(enrich.node_type({"label": label, "source_file": source_file}),
                                  expected)
 
+    def test_a_file_node_of_any_code_language_is_a_file(self):
+        # graphify labels a file node with the file name. Before, only .php/.js/.ts counted, so a Python or
+        # React project reported "0 files" in repo_map (seen on a Python MCP server).
+        cases = [
+            ("update_check.py", "linkedin_mcp_server/update_check.py", "file"),
+            ("App.tsx", "src/App.tsx", "file"),
+            ("Button.jsx", "src/Button.jsx", "file"),
+            ("main.go", "cmd/main.go", "file"),
+            ("run.sh", "bin/run.sh", "file"),
+            ("server.mjs", "bin/server.mjs", "file"),
+            ("helpers.py", "", "file"),               # a label with a code extension and no source file
+            ("check()", "linkedin_mcp_server/update_check.py", "symbol"),
+            ("UpdateChecker", "linkedin_mcp_server/update_check.py", "class"),
+            ("README.md", "README.md", "symbol"),     # not code: docs get their own type elsewhere
+            ("config.update_check.py", "x/other.py", "symbol"),
+        ]
+        for label, source_file, expected in cases:
+            with self.subTest(label=label):
+                self.assertEqual(enrich.node_type({"label": label, "source_file": source_file}), expected)
+
     def test_entity_strips_layer_suffixes_repeatedly(self):
         self.assertEqual(enrich.entity("BookingController"), "Booking")
         self.assertEqual(enrich.entity("BookingResourceCollection"), "Booking")
