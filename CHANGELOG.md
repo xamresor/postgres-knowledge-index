@@ -14,6 +14,51 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+## [0.16.0] — 2026-11-29
+
+The first release of Knowledge Index on Postgres: one Docker stack (Postgres with pgvector, an embedding
+server, KI and a refresh service). Everything below this heading up to 0.15.1 is new since then.
+
+### Upgrading from 0.15.x
+- **The answer format changed.** An edge line ends with one short trust tag (`scip`, `ext`, `inf`, `der`)
+  instead of `[EXTRACTED]` and the other confidence words. A program that reads the answer text (`run_code`, a
+  script) must look for the tag.
+- **Restart open agent sessions** after the update. A session keeps the MCP server process it started with; the
+  `version` tool now says so with a `restart` line when the process is older than the installed files.
+- **Pull the new image** (`docker compose -f compose.postgres.yml pull && ... up -d`). It now has PyYAML. The
+  schema migrates itself when the `ki` container starts.
+- `ki update` now runs `ki sync` first when the config has `[[source]]` blocks and a sync is due
+  (`KI_SYNC_INTERVAL`, default one hour). Set `KI_SYNC_INTERVAL=off` to keep the old behaviour.
+
+### Added: a check of the new user's path, and CI
+- `make smoke` (`tests/smoke/user_path.sh`) does what the getting-started page tells a new user: a folder with
+  `compose.postgres.yml`, `.env` and `config/`, the demo shop as `./code`, `up -d`, `ki build`, the agent's calls
+  over MCP with the token, a commit in a demo repository, `ki update`, `down -v`. It checks the content of each
+  answer (route contracts, the web -> api connection, the new class after the update) and removes the stack
+  and its volumes also on a failure. `KI_SMOKE_IMAGE` picks the image (default the published `:latest`); the
+  run uses its own compose project and a free port, so it does not touch a running stack.
+- `.github/workflows/image.yml` builds and pushes the image to `ghcr.io/xamresor/postgres-knowledge-index` on a
+  push to `main` (`:<short sha>`, `:latest`) and on a tag `v1.2.3` that equals `VERSION` (`:<short sha>`,
+  `:1.2.3`). `.github/workflows/tests.yml` runs `tests/run_all.py` against a pgvector service.
+
+### Fixed
+- The Docker demo showed 0 route contracts: the image has no PHP to run the artisan stub. The demo now has its
+  own config (`examples/demo/config/ki.projects.toml`, paths under `/code`) and a ready route table
+  (`examples/demo/config/routes/shop-api.json`). It shows 11 route links.
+- A file node of Python, TSX, Go and every other code language was typed `symbol`, so `repo_map` said
+  "0 files" for such a project. Only `.php`, `.js` and `.ts` were files.
+- `compose.postgres.yml`: `KI_PORT` sets the host port of the KI (default 8899).
+- The image has PyYAML: an OpenAPI spec in YAML works as a route table. A route table written as a YAML list
+  becomes JSON instead of being refused.
+- A sync error cut the host's message before masking the token, so a token across the cut left its first
+  characters in the output.
+- SCIP across projects: scip-typescript does not read a symlinked `package.json` and named no package
+  (`npm . .`), so a reference from another project never reached it. Small config files are now copied into the
+  indexer's copy. Checked live: two TypeScript packages, 5 cross-project edges.
+- `php artisan route:list` and the SCIP indexers no longer get the code-host tokens in their environment.
+- Docs site, light theme: the muted text colour has at least 4.6:1 contrast on every background (was 4.4:1 on
+  the sidebar).
+
 ### Changed: one trust tag per edge in the answers
 - An edge line ends with one short tag instead of the confidence word in brackets:
   `--> InvoiceService [references] scip app/Http/...:L12`. `scip` checked by a compiler index (`EXTRACTED` with
