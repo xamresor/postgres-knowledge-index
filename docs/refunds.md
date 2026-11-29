@@ -2,7 +2,7 @@
 
 Version of 2026-11-30.
 
-Licences are sold by SIA Mariman, registration no. 40203317803, Latgales iela 315-31, Rīga, Latvia, as a yearly
+Licences are sold by SIA Mariman, registration no. 40203317803, Latgales iela 315-31, Rīga, Latvia, as a monthly or yearly
 subscription (see [terms](terms.md)).
 
 You may ask for a full refund for any reason within **14 calendar days** after the first payment of a

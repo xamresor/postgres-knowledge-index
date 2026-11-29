@@ -18,14 +18,14 @@ from Paddle. These terms govern your software licence from us. We provide the so
 
 - A commercial licence lets the named holder (a company or a person) use all paid add-ons in production, in company
   work or paid work, while the subscription runs. It also covers add-ons released while it runs.
-- **The price is per seat:** EUR 15 per seat per month, billed once a year (EUR 180 per seat per year). A seat is
+- **The price is per seat:** EUR 15 per seat per month, or EUR 150 per seat per year when you pay for a year. A seat is
   one person who uses KI in the holder's work, directly or through their agent. Prices exclude VAT; Paddle shows
   the total with the tax that applies to you before you pay.
-- **It is a yearly subscription.** It renews by itself each year, at the price and for the number of seats then in
+- **It is a subscription, paid by the month or by the year.** It renews by itself each month or each year, at the price and for the number of seats then in
   force, until you cancel it. You may cancel any time, through the link in Paddle's receipt or at
   [paddle.net](https://paddle.net); the licence and the key then run to the end of the period already paid, and
   nothing more is charged.
-- **Seats.** You may add seats during the year; Paddle charges the difference for the rest of the period. When a
+- **Seats.** You may add seats during the paid period; Paddle charges the difference for the rest of the period. When a
   person leaves or stops using KI, the holder may give that seat to another person. The licence names the number
   of seats; it does not name the people.
 - **The key.** The key is issued to the one named holder. The holder may use the licensed add-ons on servers it

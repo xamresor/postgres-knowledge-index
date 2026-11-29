@@ -24,12 +24,12 @@ is not open yet.
 - **Personal and non-commercial use is free.** Say so once: `ki license personal "Your Name"`, or the button on the
   Settings page, or `KI_LICENSE_PERSONAL="Your Name"` in the environment (for a setup configured only by
   environment, such as Docker). This is a statement by you; nothing checks it.
-- **Work in a company needs a key** for one named holder (a company or a person). The price is EUR 15 per seat per
-  month, billed once a year (EUR 180 per seat per year), VAT not included. A seat is one person who uses the KI in
+- **Work in a company needs a key** for one named holder (a company or a person). The price is EUR 15 per seat per month, or EUR 150 per seat per year when you pay for a year,
+  VAT not included. A seat is one person who uses the KI in
   the holder's work, directly or through their agent. One license covers all paid add-ons, also the ones released
   while it runs. Keys and prices: [pricing](pricing.md).
-- **It is a yearly subscription.** It renews by itself each year until you cancel. You can cancel any time; the key
-  then works to the end of the paid period. You can add seats during the year: Paddle charges the difference.
+- **It is a subscription, monthly or yearly.** It renews by itself each month or each year until you cancel. You can cancel any time; the key
+  then works to the end of the paid period. You can add seats during the paid period: Paddle charges the difference.
 - **A free trial key** covers all paid add-ons for 30 days, to try them in a company.
 - **What you buy is a permission** to use the paid add-ons in that holder's work while the subscription runs. A full
   refund of the first payment is possible within 14 days. [Terms](terms.md), [refund policy](refunds.md),

@@ -28,14 +28,14 @@ The single source of truth for the current version is the `VERSION` file. It is 
 - Nothing changes in your config: the names of the add-ons, `addons.json`, `KI_ADDONS` and the `addons` table are the
   same.
 
-### Changed: one price, per seat, as a yearly subscription
+### Changed: one price, per seat, as a monthly or yearly subscription
 - The add-ons a company needs to work with the KI stay in the AGPL core, never gated: `code-grep`, `docs-text`,
   `code-mode`, `tool-multicall`. Eight optional add-ons are paid for company use: `scip`, `audit`, `metrics`,
   `datadict`, `fast-routes`, `co-change`, `api-breaking`, `review`.
-- One license covers all of them, also add-ons released while it runs: EUR 15 per seat per month, billed once a
-  year (EUR 180 per seat per year), excl. VAT. A seat is one person who uses the KI in the holder's work, directly
+- One license covers all of them, also add-ons released while it runs: EUR 15 per seat per month, or
+  EUR 150 per seat per year, excl. VAT. A seat is one person who uses the KI in the holder's work, directly
   or through their agent. The price per add-on (EUR 20) and the EUR 50 license are gone. Payment is not open yet.
-- It is a yearly subscription through Paddle that renews until cancelled; after cancelling, the key runs to the end
+- It is a monthly or yearly subscription through Paddle that renews until cancelled; after cancelling, the key runs to the end
   of the paid period. After each payment (the first one, a renewal, a change of seats) a new key comes by email and
   replaces the old one. A subscription key is valid to the end of the paid period plus 14 days of grace. Seats can
   be added during the year. The 14-day full refund stays for the first payment.

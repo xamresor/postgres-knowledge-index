@@ -331,8 +331,10 @@ class Texts(unittest.TestCase):
     def test_the_seat_price_is_named(self):
         for rel in ("docs/licenses.md", "docs/terms.md", "README.md"):
             self.assertIn("EUR 15", self.read(rel), rel)
+            self.assertIn("EUR 150", self.read(rel), rel)
+            self.assertNotIn("EUR 180", self.read(rel), rel)
         vue = self.read("docs/.vitepress/theme/AtlasPricing.vue")
-        for word in ("Core", "Personal", "Enterprise", "15", "per seat", "30-day"):
+        for word in ("Core", "Personal", "Enterprise", "15", "150", "per seat", "30-day"):
             self.assertIn(word, vue)
 
     def test_the_seller_is_the_company(self):

@@ -29,5 +29,5 @@ either, `ki addon on` and the Settings switch refuse and say what to do, and an 
 the server or the command says why in one line. An expired key keeps the add-ons that are on running, shows a red
 notice in `/admin` and refuses to switch on a new one. The key is checked offline (Ed25519), nothing is sent
 anywhere. `review` is a command-line tool, not a plugin, and is not switched by the server. Keys and prices
-(EUR 15 per seat per month, billed yearly; a free 30-day trial key): https://knowledge-index.sereda.lv/pricing.
+(EUR 15 per seat per month, or EUR 150 per seat per year; a free 30-day trial key): https://knowledge-index.sereda.lv/pricing.
 Details: `docs/licenses.md`.

@@ -46,7 +46,7 @@ import AtlasContactForm from './AtlasContactForm.vue'
       <article class="atlas-price-card atlas-price-card--hot">
         <h2>Enterprise</h2>
         <p class="atlas-price">&euro;15</p>
-        <p class="atlas-unit">per seat per month, billed yearly, excl. VAT</p>
+        <p class="atlas-unit">per seat per month, excl. VAT<br>or &euro;150 per seat per year</p>
         <ul>
           <li><svg viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m16 4 12 6-12 6-12-6z"/><path d="m4 16 12 6 12-6M4 22l12 6 12-6"/></g></svg>All 8 paid add-ons: SCIP, audit, metrics, data dictionary, fast routes, review context, co-change, API-breaking checks</li>
           <li><svg viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 16c-3-4-5.5-6-8.5-6a6 6 0 0 0 0 12c3 0 5.5-2 8.5-6s5.5-6 8.5-6a6 6 0 0 1 0 12c-3 0-5.5-2-8.5-6z"/></g></svg>Future add-ons</li>
@@ -59,7 +59,7 @@ import AtlasContactForm from './AtlasContactForm.vue'
 
     <p class="atlas-pricing-note">
       A license is for one company or person, named on it, for use in their work. A seat is one person who uses the
-      KI in that work, directly or through an agent. It is a yearly subscription (&euro;180 per seat per year) that
+      KI in that work, directly or through an agent. It is a subscription, paid by the month or by the year, that
       renews until you cancel; after each payment a new key comes by email. Prices exclude VAT. Full refund of the
       first payment within 14 days. Sold by SIA Mariman through Paddle. Payment is not open yet.
     </p>

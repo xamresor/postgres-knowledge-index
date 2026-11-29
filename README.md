@@ -115,7 +115,7 @@ The core and the add-ons `code-grep`, `docs-text`, `code-mode` and `tool-multica
 companies too. Eight optional add-ons in `addons/` (`scip`, `audit`, `metrics`, `datadict`, `fast-routes`,
 `co-change`, `api-breaking`, `review`) are under the Business Source License 1.1: free for personal and
 non-commercial use; a company that uses them in its work needs a license for one named holder: EUR 15 per seat per
-month, billed yearly, excl. VAT, sold by SIA Mariman (registration no. 40203317803, Latgales iela 315-31, Rīga,
+month, or EUR 150 per seat per year, excl. VAT, sold by SIA Mariman (registration no. 40203317803, Latgales iela 315-31, Rīga,
 Latvia). A free 30-day trial key covers all of them. See [docs/licenses.md](docs/licenses.md).
 
 Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). A first pull request asks you to sign the
