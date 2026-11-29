@@ -757,5 +757,18 @@ class PythonProjectName(unittest.TestCase):
                          ["--project-name", "acme-tool", "--project-version", "0.0.0"])
 
 
+class BuildInterpreter(unittest.TestCase):
+    """With Postgres the add-on switches live in a table, and only the interpreter with the Postgres driver
+    reads it (bin/ki: PG_PY). The plain one reads an empty list without an error, so the SCIP step called
+    with it never ran on a checkout install: nothing failed, the edges were just missing."""
+
+    def test_the_steps_that_ask_which_add_ons_are_on_use_the_postgres_interpreter(self):
+        with open(os.path.join(BIN, "ki"), encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn('"$PG_PY" "$KI/bin/link_scip.py"', text)
+        self.assertNotIn('"$PY" "$KI/bin/link_scip.py"', text)
+        self.assertIn("""echo "scip=$("$PG_PY" -c""", text)
+
+
 if __name__ == "__main__":
     unittest.main()

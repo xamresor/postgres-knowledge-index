@@ -751,7 +751,7 @@ build_graph() {
       done < <(read_projects)
       find "$KI/bin" -type f \( -name '*.py' -o -name ki \) -printf '%P %s %T@\n' | LC_ALL=C sort
       # the add-ons that change the graph (scip) and its ready indexes
-      echo "scip=$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import addons; print(addons.on("scip"))' "$KI/bin")"
+      echo "scip=$("$PG_PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import addons; print(addons.on("scip"))' "$KI/bin")"
       # A store file that bin/link_scip.py wrote comes from the code (already above), and this
       # build writes it again: leave it out, or no build is ever "unchanged". Line 2 of its <file>.key
       # is "<size> <mtime>" of the file (link_scip.store_is_derived). A store file without a matching
@@ -835,7 +835,7 @@ build_graph() {
   "$PY" "$KI/bin/link_data.py" "$g" "$SOURCES" "${mig_args[@]}"
   # Add-on `scip` (off by default): precise calls from a SCIP index. Before the typed-call linker,
   # so that one does not add an INFERRED copy of an edge the index proves.
-  "$PY" "$KI/bin/link_scip.py" "$g" "$SOURCES" "${scip_specs[@]}"
+  "$PG_PY" "$KI/bin/link_scip.py" "$g" "$SOURCES" "${scip_specs[@]}"
   step "Linking PHP calls through typed variables and properties"
   "$PY" "$KI/bin/link_php_calls.py" "$g" "$SOURCES"
   # Docs as graph nodes (bin/lang/markdown.py): [[wikilink]] and relative links are EXTRACTED edges,
