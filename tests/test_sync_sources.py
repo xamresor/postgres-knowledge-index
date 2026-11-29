@@ -22,6 +22,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from _kitest import BIN
 
+import sync_sources
+
 HAS_GRAPHIFY = shutil.which("graphify") is not None
 TOKEN = "tok-Zq9-SECRET-4711"
 
@@ -390,6 +392,16 @@ class Secrets(Case):
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("401", p.stderr)
         self.assert_token_nowhere(p.stdout, p.stderr)
+
+    def test_a_token_cut_by_the_length_limit_of_an_error_does_not_leak_its_start(self):
+        # The message is cut to 200 characters. Cut first and masked after, a token across the cut left its
+        # first characters in the output.
+        self.gh_pages((401, {}, {"message": "x" * 190 + TOKEN}))
+        self.config(self.source())
+        p = self.ki("sync", KI_GITHUB_TOKEN=TOKEN)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertNotIn(TOKEN[:8], p.stdout + p.stderr)
+        self.assertEqual(sync_sources._scrub("y" * 195 + TOKEN, TOKEN), "y" * 195 + "***")
 
     def test_a_redirect_to_another_host_gets_no_token(self):
         other = FakeHost()

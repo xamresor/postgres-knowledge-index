@@ -187,8 +187,10 @@ _OPENER = urllib.request.build_opener(_SameHostRedirect)
 
 
 def _scrub(text: str, token: str) -> str:
-    text = text.replace("\n", " ")[:200]
-    return text.replace(token, "***") if token else text
+    """One line of at most 200 characters without the token. Masked before the cut: a token across the cut
+    would leave its first characters."""
+    text = text.replace(token, "***") if token else text
+    return text.replace("\n", " ")[:200]
 
 
 def get_json(url: str, headers: dict, token: str, timeout: float) -> tuple[object, dict]:
