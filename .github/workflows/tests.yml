@@ -31,6 +31,8 @@ jobs:
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0          # tests/test_cla.py reads an old commit
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
@@ -41,7 +43,7 @@ jobs:
           node-version: "24"
 
       - name: System packages
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep rsync
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep rsync poppler-utils
 
       - name: Python packages (the versions of the Dockerfile)
         run: |
