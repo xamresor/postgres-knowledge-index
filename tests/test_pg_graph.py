@@ -139,6 +139,24 @@ class PgGraph(unittest.TestCase):
                          routes.neighbors(limited, "api::OrderController"))
         self.assertEqual(pg_graph.neighbors(self.db, "admin::Secret", {"web"}, True), "")
 
+    def test_neighbors_print_the_trust_tag(self):
+        import routes
+        g = fixture()
+        g["links"] += [
+            {"source": "api::Mailer", "target": "api::Order", "relation": "references", "confidence": "EXTRACTED",
+             "_origin": "ki-scip", "source_file": "app/M.php", "source_location": "L3"},
+            {"source": "api::Mailer", "target": "api::OrderController", "relation": "calls",
+             "confidence": "EXTRACTED", "_confirmed_by": "ki-scip"},
+            {"source": "api::Mailer", "target": "web::cart", "relation": "documents", "confidence": "INFERRED"}]
+        self.load(g)
+        out = pg_graph.neighbors(self.db, "api::Mailer")
+        self.assertEqual(out, routes.neighbors(g, "api::Mailer"))
+        self.assertIn("  --> Order [references] scip app/M.php:L3", out)
+        self.assertIn("  --> OrderController [calls] scip", out)
+        self.assertIn("  --> cart [documents] inf", out)
+        self.assertIn("  --> Billing [in_domain] ext", out)
+        self.assertNotIn("[EXTRACTED]", out)
+
     @unittest.skipUnless(os.path.isfile(REAL_GRAPH), "no built graph in this checkout")
     def test_real_graph_round_trip_and_views(self):
         import routes

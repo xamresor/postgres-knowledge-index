@@ -47,6 +47,7 @@ import addons
 import contracts
 import datadict
 import docs_grade
+import graph as graph_io
 import paths
 import pg_backend
 import pg_docs
@@ -207,6 +208,29 @@ def _no_match(out: str) -> bool:
     return "no node matching" in low or "no matching nodes" in low or "no unique node match" in low
 
 
+# graphify prints an edge's confidence word in brackets; the answers show the short tag instead
+# (bin/graph.py `confidence_tag`). Only edge lines are touched, never labels or paths elsewhere:
+#   explain  `  --> Label [relation] [EXTRACTED] file:L3`
+#   query    `EDGE A --relation [EXTRACTED context=call]--> B at=file:L3`
+#   path     `  A --relation [EXTRACTED]--> B <--relation [INFERRED]-- C` (the line after the header)
+# graphify knows nothing of SCIP, so an edge from a SCIP index shows as `ext` in these lines.
+_CONF = r"[A-Z][A-Z_]*"
+_EXPLAIN_EDGE = re.compile(rf"(?m)^(  (?:-->|<--) .*?\[[^\[\]\n]*\]) \[({_CONF}|)\](?= |$)")
+_QUERY_EDGE = re.compile(rf"(?m)^(EDGE .*? --[^\s\[\]]*) \[({_CONF}|)((?: context=[^\]\n]*)?)\]-->")
+_PATH_LINE = re.compile(r"(?m)^(Shortest path \(\d+ hops\):\n)(.*)$")
+_PATH_HOP = re.compile(rf"(--[^\s\[\]]+) \[({_CONF}(?:/{_CONF})*)\](?=--)")
+
+
+def graphify_tags(text: str) -> str:
+    """graphify's answer text with the trust tag in place of each edge's `[CONFIDENCE]`."""
+    def tag(word: str) -> str:
+        return "/".join(graph_io.confidence_tag(w) for w in word.split("/")) if word else ""
+
+    text = _EXPLAIN_EDGE.sub(lambda m: f"{m[1]} {tag(m[2])}" if m[2] else m[1], text)
+    text = _QUERY_EDGE.sub(lambda m: " ".join(p for p in (m[1], (tag(m[2]) + m[3]).strip()) if p) + "-->", text)
+    return _PATH_LINE.sub(lambda m: m[1] + _PATH_HOP.sub(lambda h: f"{h[1]} {tag(h[2])}", m[2]), text)
+
+
 # What `graph_affected` walks backwards. graphify's own default list stops at the repo boundary and
 # knows nothing of the relations this project adds, so a controller showed no frontend callers and a
 # table no models. Never `in_domain`: sharing a domain is not a dependency.
@@ -260,13 +284,13 @@ def graph_call(cmd: list[str], args: dict, allowed: set[str] | None, *terms: str
                 if out is None:
                     raise ToolError("the graph tools need graphify's Python environment; it was not found")
             if out is not None:
-                out = out.strip()
+                out = graphify_tags(out.strip())
                 return (out[:MAX_OUT] or "(no results)"), {
                     "graph": _graph_arg(), "repos": None if full else set(projects),
                     "no_domain": view["routes"]}
             warm_ok[0] = False
         graph = graph_of(projects)
-        return run([*c, "--graph", graph, *extra], warm_ok=False), {"graph": graph}
+        return graphify_tags(run([*c, "--graph", graph, *extra], warm_ok=False)), {"graph": graph}
 
     def answer_picked(projects: set[str] | None, label: str) -> str | None:
         """The answer for a name that the picks below resolve (a member, a class, a name defined
@@ -820,8 +844,8 @@ def instructions(projects: list[str] | None = None) -> str:
         "a diff or a pull request to review -> review_context (pass the git diff); "
         + ("an exact string, config key, SQL or error text -> code_grep; " if addons.on("code-grep") else "") +
         "a free question -> search (domain docs, code or both). "
-        "Trust: edges marked EXTRACTED come from the syntax; INFERRED ones (http_request, eloquent, "
-        "doc mentions) are matched by name and can be wrong. in_domain only groups a symbol with its "
+        "Trust tag after each edge: scip checked by a compiler index, ext from the syntax, inf matched by "
+        "name and can be wrong, der derived by KI. in_domain only groups a symbol with its "
         "domain, it is not a dependency. The index is rebuilt after each deploy and can lag the "
         "code: check a claim against the file before you rely on it.")
 

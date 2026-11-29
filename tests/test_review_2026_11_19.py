@@ -110,7 +110,7 @@ class SearchHint(unittest.TestCase):
 
     def test_instructions_name_the_tools(self):
         text = ki_core.instructions(["api", "shop-web"])
-        for word in ("contracts_search", "graph_affected", "in_domain", "INFERRED", "api, shop-web"):
+        for word in ("contracts_search", "graph_affected", "in_domain", "inf matched by name", "api, shop-web"):
             self.assertIn(word, text)
 
 

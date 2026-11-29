@@ -317,8 +317,8 @@ def analyze(graph: dict, changes: dict[str, set[int]], routes: list[dict] | None
         out.extend(f"- {p}" for p in missing[:LIST_MAX])
     if not ch and not missing:
         out.append("\n(no changed lines found in the diff)")
-    out.append("\nTrust: symbols come from the graph's start lines; edges marked INFERRED by the graph "
-               "(http_request, eloquent, doc mentions) are matched by name.")
+    out.append("\nTrust: symbols come from the graph's start lines; inf edges (http_request, eloquent, "
+               "doc mentions) are matched by name.")
     return "\n".join(out)
 
 

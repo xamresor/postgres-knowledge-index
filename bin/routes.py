@@ -32,6 +32,8 @@ from collections import OrderedDict
 
 import networkx as nx
 
+import graph as graph_io
+
 rx = None
 if os.environ.get("KI_FAST_ROUTES", "0") == "1":  # the fast-routes add-on (bin/addons.py)
     try:  # the same Dijkstra with a Rust core: 2-3x faster here (measured 2026-11-19)
@@ -301,13 +303,14 @@ def find(data: dict, src: str, dst: str, k: int = 3) -> str:
             out.append(f"  {_describe(nodes[b])}")
         out.append("")
     out.append("Cost: calls, methods and frontend->API requests are cheap; imports and type references cost "
-               "more; busy hub nodes and framework classes cost extra. INFERRED edges (http_request, "
-               "eloquent) are matched by name: check them in the file.")
+               "more; busy hub nodes and framework classes cost extra. http_request and eloquent edges "
+               "are matched by name: check them in the file.")
     return "\n".join(out).rstrip()
 
 
 def neighbors(data: dict, node_id: str) -> str:
-    """Every connection of one node, in graphify's `explain` line format (it prints the first 20)."""
+    """Every connection of one node, in graphify's `explain` line format (it prints the first 20) with
+    the trust tag in place of the confidence word."""
     nodes = {n["id"]: n for n in data.get("nodes", [])}
     if node_id not in nodes:
         return ""
@@ -323,6 +326,5 @@ def neighbors(data: dict, node_id: str) -> str:
         where = e.get("source_file") or ""
         if where and e.get("source_location"):
             where += f":{e['source_location']}"
-        out.append(f"  {arrow} {other.get('label', other['id'])} [{e.get('relation', '?')}] "
-                   f"[{e.get('confidence', '')}] {where}".rstrip())
+        out.append(graph_io.edge_line(arrow, other.get("label", other["id"]), e, where))
     return f"All connections ({len(out)}):\n" + "\n".join(out)

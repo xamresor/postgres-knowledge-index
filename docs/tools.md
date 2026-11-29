@@ -20,6 +20,26 @@ without a snippet, and `docs_get` asks the agent to read the file in its own che
 
 Long answers come in pages with a cursor; `connections` and `problems` show the service map and its gaps.
 
+**Trust tags.** Each edge in an answer ends with one short tag that says how far to trust it:
+
+```
+  --> InvoiceService [references] scip app/Http/Controllers/OrderController.php:L12
+  <-- OrdersView.vue [http_request] inf src/views/OrdersView.vue:L9
+```
+
+| Tag | Meaning | Stored as |
+|---|---|---|
+| `scip` | checked by a compiler index (the `scip` add-on) | `EXTRACTED` with `_origin` or `_confirmed_by` `ki-scip` |
+| `ext` | read from the syntax | `EXTRACTED` |
+| `inf` | matched by name (`http_request`, `eloquent`, doc mentions): can be wrong | `INFERRED` |
+| `der` | derived by KI (`in_domain`) | `DERIVED` |
+
+Any other confidence shows in lower case (`ambiguous`). The graph keeps `confidence` as it was; only the text of
+the answers changes. `scip` shows where KI prints the line itself: `graph_explain` with more than 20 connections
+or for a name it picks by ID (a class, `Class.method`, a name defined twice). Where graphify prints the line
+(`graph_explain` up to 20 connections, the `EDGE` lines of `search`), it knows only the confidence word, so a
+SCIP edge shows as `ext` there, in file mode and in Postgres mode alike.
+
 A few rules that hold for every tool:
 
 - **Pages.** A long answer ends with a `cursor`; the cursor alone gives the next page. `page: 2`

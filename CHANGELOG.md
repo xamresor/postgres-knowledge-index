@@ -14,6 +14,20 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+### Changed: one trust tag per edge in the answers
+- An edge line ends with one short tag instead of the confidence word in brackets:
+  `--> InvoiceService [references] scip app/Http/...:L12`. `scip` checked by a compiler index (`EXTRACTED` with
+  `_origin` or `_confirmed_by` `ki-scip`), `ext` from the syntax (`EXTRACTED`), `inf` matched by name
+  (`INFERRED`), `der` derived by KI (`DERIVED`); any other value in lower case. Fewer characters per line
+  (graph_explain on the demo graph: 7-10% shorter) and one answer to "how far can I trust this edge".
+- The stored graph does not change: `confidence` and `_origin` stay as they were. `bin/graph.py` `trust_tag`
+  holds the mapping; `bin/ki_core.py` `graphify_tags` rewrites the lines that graphify prints.
+- graphify knows nothing of SCIP: in the lines it prints (`graph_explain` up to 20 connections, the `EDGE` lines
+  of `search`) a SCIP edge shows as `ext`, in both modes. KI's own list (`graph_explain` with more connections, or
+  a name picked by ID) shows `scip`.
+- Breaking for a program that reads the answer text (`run_code`, a script): look for the tag, not `[EXTRACTED]`.
+  The server instructions carry a one-line legend; `skills/ki/SKILL.md` and docs/tools.md explain the tags.
+
 ### Added: projects from a code host
 - `[[source]]` in `ki.projects.toml` names a GitHub organisation or user, or a GitLab group (also GitHub Enterprise
   and a self-hosted GitLab, `url`), with `include` / `exclude` patterns, and `archived`, `forks`, `prefix`, `docs`,

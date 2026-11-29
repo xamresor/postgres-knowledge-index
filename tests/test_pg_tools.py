@@ -64,10 +64,10 @@ def fixture() -> dict:
         "links": [
             e("api::LoginController", "api::LoginController::login", "method"),
             e("api::AuthService", "api::AuthService::check", "method"),
-            e("api::LoginController::login", "api::AuthService::check"),
+            e("api::LoginController::login", "api::AuthService::check", _confirmed_by="ki-scip"),
             e("api::LoginController", "api::AuthService"),
             e("api::AuthService", "api::UserRepo"),
-            e("api::UserRepo", "api::User", "references"),
+            e("api::UserRepo", "api::User", "references", _origin="ki-scip"),
             e("api::User", "db::users", "defines_table"),
             e("api::user_helper", "api::User", "calls"),
             e("web::LoginPage", "api::LoginController", "http_request", http_method="POST", http_uri="login"),
@@ -208,6 +208,23 @@ class _Tools(PgCase):
             return want, call()
 
 
+def _check_trust_tags(case: _Tools) -> None:
+    """Both modes print the same trust tags. A SCIP edge says `scip` where KI prints the list (a class
+    picked by ID: bin/routes.py `neighbors`) and `ext` where graphify prints it (it knows only the
+    confidence word), in both modes alike."""
+    want, got = case.both("graph_explain", {"symbol": "User"})
+    case.assertEqual(got, want)
+    case.assertIn("  <-- UserRepo [references] scip f.x", got)
+    want, got = case.both("graph_explain", {"symbol": "UserRepo"})
+    case.assertEqual(got, want)
+    case.assertIn("  --> User [references] ext\n", got)   # graphify prints a file only with a line
+    want, got = case.both("graph_explain", {"symbol": "AuthService.check"})
+    case.assertEqual(got, want)
+    case.assertIn("  <-- .login() [calls] scip f.x", got)
+    for out in (want, got):
+        case.assertNotIn("[EXTRACTED]", out)
+
+
 class GraphToolsOnce(_Tools):
     """Without the warm worker: the file backend runs graphify on a filtered copy, Postgres runs one
     worker process per call on the view."""
@@ -220,6 +237,9 @@ class GraphToolsOnce(_Tools):
                     want, got = self.both(tool, args, allowed)
                     self.assertEqual(got, want)
                     self.assertNotIn("graph worker error", got)
+
+    def test_trust_tags(self):
+        _check_trust_tags(self)
 
     def test_no_filtered_file_is_written_in_postgres_mode(self):
         ki_core.call_tool("graph_explain", {"symbol": "LoginPage"}, {"web"})
@@ -272,6 +292,9 @@ class GraphToolsWarm(_Tools):
                 with self.subTest(tool=tool, args=args, allowed=allowed):
                     want, got = self.both(tool, args, allowed)
                     self.assertEqual(got, want)
+
+    def test_trust_tags(self):
+        _check_trust_tags(self)
 
     def test_build_done_is_the_published_build(self):
         import pg_backend

@@ -65,6 +65,9 @@ because it follows real edges (calls, eloquent, fk, sql, http_request) rather th
    about one symbol rather than re-running the same question.
 4. **Docs vs code.** Connection/architecture/impact → graph tools. "Where did we write about X" →
    `search` with `domain: docs` → `docs_get` the most relevant path, then answer **with the citation**.
+   **Trust tags.** Each edge line ends with one tag: `scip` checked by a compiler index, `ext` from the
+   syntax, `inf` matched by name and can be wrong (check it in the file), `der` derived by KI
+   (`in_domain` only groups a symbol with its domain). Example: `--> InvoiceService [references] scip app/Http/OrderController.php:L12`.
 5. **Reach for the graph BEFORE grep — and before delegating.** Every search where you do not know
    the file yet starts here, also a search for one word (`code_grep` takes exact text, but only when the `code-grep` add-on is on; it is off by default, then use `grep` or `rg` in your own checkout for exact text). A project can
    enforce it: the `ki-guard.py` hook refuses Grep, Glob and search sub-agents until the session calls

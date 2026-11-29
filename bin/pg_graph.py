@@ -21,6 +21,7 @@ import sys
 
 from psycopg.types.json import Jsonb
 
+import graph as graph_io
 import pg
 
 PSEUDO = ("domain", "db")
@@ -154,8 +155,7 @@ def neighbors(db, node_id: str, allowed: set[str] | None = None, keep_contracts:
         where = e.get("source_file") or ""
         if where and e.get("source_location"):
             where += f":{e['source_location']}"
-        out.append(f"  {arrow} {other.get('label', other_id)} [{e.get('relation', '?')}] "
-                   f"[{e.get('confidence', '')}] {where}".rstrip())
+        out.append(graph_io.edge_line(arrow, other.get("label", other_id), e, where))
     return f"All connections ({len(out)}):\n" + "\n".join(out)
 
 

@@ -6,7 +6,7 @@ becomes a node of the code graph, next to the classes and files. Three kinds of 
 - **`links_to`**: a relative Markdown link (`[refunds](refunds.md)`) or a `[[wikilink]]` to
   another doc. Exact, taken from the text.
 - **`documents`**: a class, method or file named in backticks (`` `InvoiceController` ``) that exists
-  in the code. Matched by name, so it is marked INFERRED.
+  in the code. Matched by name, so it is marked INFERRED (`inf` in the answers).
 - **contracts**: a file in `docs/contracts/` with `from`/`to` front matter becomes one line of the
   service map (`connections`) and is checked by `problems`.
 

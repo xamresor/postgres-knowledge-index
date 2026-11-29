@@ -55,6 +55,30 @@ class Confidence:
     DERIVED = "DERIVED"        # computed from other edges, not observed directly
 
 
+SCIP_ORIGIN = "ki-scip"   # `_origin` of an edge from a SCIP index, `_confirmed_by` of a guess it confirmed
+_TAGS = {Confidence.EXTRACTED: "ext", Confidence.INFERRED: "inf", Confidence.DERIVED: "der"}
+
+
+def confidence_tag(confidence: str) -> str:
+    """The short word an answer prints for a confidence: ext, inf, der; any other value in lower case."""
+    return _TAGS.get(confidence, str(confidence).lower())
+
+
+def trust_tag(edge: dict) -> str:
+    """How far an answer's reader can trust an edge, in one short word. `scip`: an EXTRACTED edge that a
+    SCIP index gave or confirmed (a compiler checked it); else `confidence_tag`. Empty without a confidence."""
+    conf = edge.get("confidence") or ""
+    if conf == Confidence.EXTRACTED and SCIP_ORIGIN in (edge.get("_origin"), edge.get("_confirmed_by")):
+        return "scip"
+    return confidence_tag(conf)
+
+
+def edge_line(arrow: str, label: str, edge: dict, where: str) -> str:
+    """One connection in an answer: `  --> Label [relation] tag file:Lnn`."""
+    parts = [f"  {arrow} {label} [{edge.get('relation', '?')}]", trust_tag(edge), where]
+    return " ".join(p for p in parts if p)
+
+
 def node_id(repo: str, path: str, symbol: str | None = None) -> str:
     """Build the id of a node this project adds itself (a doc node): `repo::path[::symbol]`."""
     parts = [repo, path] + ([symbol] if symbol else [])
