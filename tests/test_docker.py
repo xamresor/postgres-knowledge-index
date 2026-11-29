@@ -78,7 +78,12 @@ class Dockerfile(unittest.TestCase):
             if image != ki_image:
                 self.assertRegex(image, r":\d+\.\d+\.\d+-[\w.-]+$", f"image without an exact version: {image}")
         self.assertIn("pg.py migrate", compose)       # the schema is brought up to date before serving
-        self.assertIn("127.0.0.1:8899:8899", compose) # published on loopback only
+        # published on loopback only; KI_PORT moves the host port (a second stack on one machine)
+        self.assertIn('"127.0.0.1:${KI_PORT:-8899}:8899"', compose)
+        self.assertNotIn('"127.0.0.1:8899:8899"', compose)
+
+    def test_the_port_variable_is_in_the_env_example(self):
+        self.assertRegex(read("docker/postgres.env.example"), r"(?m)^# KI_PORT=8899")
 
     def test_runtime_is_not_root_and_serves_ki_http(self):
         final = self.text.split("\nFROM ")[-1]

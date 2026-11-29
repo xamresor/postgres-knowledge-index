@@ -69,7 +69,8 @@ brings the schema up to date (`pg.py migrate`) each time it starts. All data liv
 `docker compose exec db pg_dump -U ki ki > ki.sql` (user and database are `ki`; an install that started before the rename may still use `kb`: check `KI_DB_USER` and
 `KI_DB_NAME` in `.env`).
 
-The port is published on `127.0.0.1` of the host only. To serve a team, put a TLS proxy in front of it.
+The port is published on `127.0.0.1` of the host only. `KI_PORT` in `.env` moves it to another host port (the
+default is 8899; inside the container it stays 8899). To serve a team, put a TLS proxy in front of it.
 For sign-in per person instead of one shared token, run `ki-http` as in [shared server](server.md).
 
 ## One token, or sign-in per person

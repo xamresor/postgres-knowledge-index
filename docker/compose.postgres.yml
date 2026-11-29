@@ -6,7 +6,7 @@
 #   docker compose -f compose.postgres.yml up -d
 #   (the first build runs by itself in the refresh service; to start one now:
 #   docker compose -f compose.postgres.yml exec ki ki build)
-# The KI answers on http://127.0.0.1:8899 (MCP at /mcp) with the token from .env.
+# The KI answers on http://127.0.0.1:8899 (MCP at /mcp; KI_PORT in .env moves it) with the token from .env.
 
 services:
   db:
@@ -54,7 +54,7 @@ services:
       db: {condition: service_healthy}
       embed: {condition: service_started}
     ports:
-      - "127.0.0.1:8899:8899"      # loopback only: put a TLS proxy in front to serve a team
+      - "127.0.0.1:${KI_PORT:-8899}:8899"   # loopback only: put a TLS proxy in front to serve a team
     environment: &ki-env
       KI_DATABASE_URL: postgresql://${KI_DB_USER:-ki}:${KI_DB_PASSWORD}@db:5432/${KI_DB_NAME:-ki}
       KI_EMBED_URL: http://embed:11435/v1
