@@ -11,7 +11,7 @@ Thank you for helping. A short guide:
 4. **Sign the CLA once.** On your first pull request a check asks you to read the [Contributor License
    Agreement](CLA.md) and to sign it with a comment:
 
-   > I have read and agree to the Knowledge Index on Postgres CLA version 1.0 dated 2026-11-29.
+   > I have read and agree to the Knowledge Index on Postgres CLA version 1.1 dated 2026-11-30.
 
    Why: the core is AGPL and eight add-ons in `addons/` are licensed for company use under the Business Source License; the CLA lets the project keep
    doing both with your code. You keep the copyright. If you contribute as part of your job, check that your

@@ -1,5 +1,5 @@
-# Asks the author of a pull request to accept CLA.md (version 1.0) once, by a comment. Signatures are kept in the
-# branch cla-signatures (signatures/v1.0/cla.json). pull_request_target runs this file from main and never checks
+# Asks the author of a pull request to accept CLA.md (version 1.1) once, by a comment. Signatures are kept in the
+# branch cla-signatures (signatures/v1.1/cla.json). pull_request_target runs this file from main and never checks
 # out the code of the pull request; keep builds and scripts out of this workflow.
 # A new CLA version changes three things together: the commit in path-to-document, the sign sentence (here, in
 # CONTRIBUTING.md and in CLA.md) and the signatures file. Old signatures are not copied into the new file.
@@ -25,14 +25,14 @@ jobs:
       github.event_name == 'pull_request_target' ||
       (github.event.issue.pull_request &&
        (github.event.comment.body == 'recheck' ||
-        github.event.comment.body == 'I have read and agree to the Knowledge Index on Postgres CLA version 1.0 dated 2026-11-29.'))
+        github.event.comment.body == 'I have read and agree to the Knowledge Index on Postgres CLA version 1.1 dated 2026-11-30.'))
     steps:
       - uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08  # v2.6.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          path-to-document: https://github.com/xamresor/postgres-knowledge-index/blob/45b2ca082f021cb6473d48b047fd35a2b715c7c2/CLA.md
-          path-to-signatures: signatures/v1.0/cla.json
+          path-to-document: https://github.com/xamresor/postgres-knowledge-index/blob/40ff67dec7c6f583913c2eb59da3547f6217964e/CLA.md
+          path-to-signatures: signatures/v1.1/cla.json
           branch: cla-signatures
           allowlist: xamresor,dependabot[bot],github-actions[bot]
-          custom-pr-sign-comment: I have read and agree to the Knowledge Index on Postgres CLA version 1.0 dated 2026-11-29.
+          custom-pr-sign-comment: I have read and agree to the Knowledge Index on Postgres CLA version 1.1 dated 2026-11-30.
