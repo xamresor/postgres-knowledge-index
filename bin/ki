@@ -1336,8 +1336,19 @@ project_sync() {
     done <"$gone"
     rm -f -- "$gone"
   fi
-  [ "$rc" -ne 0 ] || echo "synced $SYNCED; run \`ki update\` to index the changes"
+  [ "$rc" -ne 0 ] || [ "${SYNC_IN_UPDATE:-0}" = 1 ] || echo "synced $SYNCED; run \`ki update\` to index the changes"
   exit "$rc"
+}
+
+# `ki update` with [[source]] blocks: run `ki sync` first when it is due, on the interval ki-refresh uses
+# (KI_SYNC_INTERVAL seconds since the last try, default 3600; 0 = every time, off = never). A ki-refresh tick
+# syncs and then runs `ki update`, which then finds the sync not due: the host is asked once. A failed sync
+# keeps the previous list, as in ki-refresh, and the update goes on.
+sync_if_due() {
+  [ -f "$CFG" ] || return 0
+  "$PY" "$KI/bin/sync_sources.py" due "$CFG" "$KI_DATA/logs/sync.stamp" "${KI_SYNC_INTERVAL:-3600}" 2>/dev/null || return 0
+  step "Listing the repositories of the [[source]] blocks (ki sync)"
+  ( SYNC_IN_UPDATE=1 project_sync ) || echo "  WARNING: ki sync failed — the update goes on with the previous project list" >&2
 }
 
 # `ki clean`: everything the KI generated in its data folder: the graph and its indexes, the build cache,
@@ -1376,7 +1387,7 @@ case "${1:-build}" in
   build)  require_tools graph docs; take_build_lock; BUILD_START=$(date +%s); BUILD_KIND=build; prepare; build_graph; build_docs; "$PG_PY" "$KI/bin/plugins.py" build; finish_migration; fail_loud ;;
   graph)  require_tools graph; take_build_lock; BUILD_START=$(date +%s); BUILD_KIND=graph; prepare; build_graph; finish_migration graph; fail_loud ;;
   docs)   require_tools docs; take_build_lock; prepare; build_docs; finish_migration docs ;;
-  update) require_tools graph docs; take_build_lock; BUILD_START=$(date +%s); BUILD_KIND=update; prepare; build_graph; build_docs >/dev/null; "$PG_PY" "$KI/bin/plugins.py" build
+  update) require_tools graph docs; take_build_lock; sync_if_due; BUILD_START=$(date +%s); BUILD_KIND=update; prepare; build_graph; build_docs >/dev/null; "$PG_PY" "$KI/bin/plugins.py" build
           finish_migration; fail_loud; echo "refreshed" ;;
   qmd-backend) rm -f "$LOCAL_CFG"; unset QMD_BACKEND; echo "qmd backend set to: $(resolve_qmd_backend)" ;;
   # `graphify cluster-only` on the finished graph would merge its parallel edges (enrich and the

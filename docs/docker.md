@@ -146,7 +146,8 @@ Only the `refresh` service gets them (`compose.postgres.yml` passes `KI_GITHUB_T
 `KI_BITBUCKET_TOKEN`, `KI_BITBUCKET_USER` and `KI_GITEA_TOKEN` from `.env`); the serving `ki` service has
 none. A variable named by `token_env` must be added to the
 `refresh` service's `environment` the same way. `refresh` runs `ki sync` once an hour (`KI_SYNC_INTERVAL`)
-and builds when the list changed. To sync or build by hand, run the command in that service:
+and builds when the list changed. `ki update` also syncs first when a sync is due. To sync or build by hand,
+run the command in that service (the `ki` service has no tokens, so a private repository fails there):
 
 ```bash
 docker compose -f compose.postgres.yml exec refresh ki sync

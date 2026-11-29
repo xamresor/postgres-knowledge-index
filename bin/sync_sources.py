@@ -24,6 +24,7 @@ too many repositories, an empty answer where the last one had repositories) keep
   sync_sources.py run <config> <synced.json> <stamp> <gone-file>   list the hosts, write the list
   sync_sources.py git-env <config>                                  shell lines: the credential helper
   sync_sources.py tick <config> <stamp> <interval>                  ki-refresh: git-env + KI_SYNC_DUE=0|1
+  sync_sources.py due <config> <stamp> <interval>                   ki update: exit 0 when a sync is due
   sync_sources.py names <config> <synced.json>                      the synced projects the build uses
 """
 from __future__ import annotations
@@ -622,6 +623,8 @@ def main(argv: list[str]) -> int:
             sys.stdout.write(_exports(git_env(data, dict(os.environ))))
             print(f"KI_SYNC_DUE={1 if sync_due(data, args[1], args[2]) else 0}")
             return 0
+        if cmd == "due" and len(args) == 3:
+            return 0 if sync_due(data, args[1], args[2]) else 1
         if cmd == "names" and len(args) == 2:
             for p in synced_projects(data, args[1]):
                 print(p["name"])

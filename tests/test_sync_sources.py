@@ -651,6 +651,39 @@ class Build(Case):
         self.assertEqual(self.names(), ["one", "two"])
         self.assertIn("two/app/Two.php", self.graph_files("two"))
 
+    def test_ki_update_syncs_when_the_sync_is_due(self):
+        # A new user with [[source]] blocks runs `ki update` and expects the repositories of the host. The
+        # update syncs on the same interval as ki-refresh (KI_SYNC_INTERVAL since the last try), so a
+        # ki-refresh tick, which syncs and then runs `ki update`, does not ask the host twice.
+        a = self.repo("one", {"app/One.php": "<?php\nclass One {}\n"})
+        b = self.repo("two", {"app/Two.php": "<?php\nclass Two {}\n"})
+        self.gh_pages([gh("one", clone=f"file://{a}")])
+        self.config(self.source())
+        p = self.ok(self.ki("update"))                            # never synced: due
+        self.assertEqual(self.names(), ["one"])
+        self.assertIn("one/app/One.php", self.graph_files("one"))
+        self.assertNotIn("run `ki update`", p.stdout)             # no advice to run what is running
+        asked = len(self.host.requests)
+        self.gh_pages([gh("one", clone=f"file://{a}"), gh("two", clone=f"file://{b}")])
+        self.ok(self.ki("update"))                                # synced a moment ago: not due
+        self.assertEqual(len(self.host.requests), asked)
+        self.ok(self.ki("update", KI_SYNC_INTERVAL="off"))       # off: never
+        self.assertEqual(len(self.host.requests), asked)
+        self.ok(self.ki("update", KI_SYNC_INTERVAL="0"))         # 0: every time
+        self.assertEqual(self.names(), ["one", "two"])
+        self.assertIn("two/app/Two.php", self.graph_files("two"))
+
+    def test_a_failed_sync_in_ki_update_keeps_the_list_and_builds(self):
+        a = self.repo("one", {"app/One.php": "<?php\nclass One {}\n"})
+        self.gh_pages([gh("one", clone=f"file://{a}")])
+        self.config(self.source())
+        self.ok(self.ki("sync"))
+        self.gh_pages((500, {}, {"message": "boom"}))
+        p = self.ok(self.ki("update", KI_SYNC_INTERVAL="0"))
+        self.assertIn("previous project list", p.stderr)
+        self.assertEqual(self.names(), ["one"])
+        self.assertIn("one/app/One.php", self.graph_files("one"))
+
 
 # --- Bitbucket (Cloud and Data Center) and Gitea / Forgejo ---------------------------------------------
 def bb_cloud(name: str, private: bool = False, fork: bool = False, empty: bool = False) -> dict:

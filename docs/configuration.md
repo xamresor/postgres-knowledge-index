@@ -135,6 +135,11 @@ its graph, mirror and checkouts. A hand-written project is never touched. A sour
 takes its projects out at the next build, and its build data at the next `ki sync`. Then run `ki update`,
 or let `ki-refresh` do both.
 
+**`ki update` syncs when a sync is due.** With `[[source]]` blocks, `ki update` runs `ki sync` first when
+`KI_SYNC_INTERVAL` seconds have passed since the last try (or there was none). A `ki-refresh` tick syncs and
+then runs `ki update`, so the host is asked once. A failed sync prints a warning, and the update goes on with
+the previous list. `ki sync` by hand always asks the host.
+
 **A failed sync never empties the list.** A source whose listing fails keeps its previous projects, and
 `ki sync` exits 1 with the reason: a rate limit (with the time to try again), a timeout, an HTTP error,
 more than `max_repos` repositories, more than 200 pages, or an empty answer where the last sync had
@@ -171,7 +176,7 @@ repository path, `acme/api`) and `visibility` (`public`, `private`, `internal`).
 |---|---|---|
 | `KI_GITHUB_TOKEN` / `KI_GITLAB_TOKEN` / `KI_BITBUCKET_TOKEN` / `KI_GITEA_TOKEN` | — | The token of a source (or the variable its `token_env` names). Give it read access only: it must list the repositories and read their code. GitHub: a fine-grained token with Contents and Metadata read. GitLab: `read_api` and `read_repository`. Bitbucket and Gitea: read access to the repositories (the names of the permissions differ between versions; see the host's own page). |
 | `KI_BITBUCKET_USER` | — | The git user name for a Bitbucket personal token (or the variable a source's `user_env` names). Not a secret, but it lives in the environment next to the token, not in the config. |
-| `KI_SYNC_INTERVAL` | `3600` | Seconds between two syncs that `ki-refresh` runs (`logs/sync.stamp` holds the time of the last try). `0` = every tick, `off` = never; `ki sync` by hand works always. The output of the last one is in `logs/sync.log`. |
+| `KI_SYNC_INTERVAL` | `3600` | Seconds between two syncs that `ki-refresh` and `ki update` run (`logs/sync.stamp` holds the time of the last try). `0` = every tick, `off` = never; `ki sync` by hand works always. The output of the last one is in `logs/sync.log`. |
 | `KI_SYNC_TIMEOUT` | `30` | Seconds one API request may take. |
 
 ## Where files live
