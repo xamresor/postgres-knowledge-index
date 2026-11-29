@@ -1059,7 +1059,7 @@ button.atlas-secondary:disabled { opacity: 0.75; }
 @media (max-width: 639px) { .atlas-why { width: calc(100% - 40px); } }
 
 /* "Yes, it is RAG+" line under the hero lead, in the site gradient */
-.atlas-intro p.atlas-rag { margin-top: 10px; font-size: 22px; font-weight: 700; line-height: 1.3; }
+.atlas-intro p.atlas-rag { margin-top: 10px; font-size: 20px; font-weight: 700; line-height: 1.3; }
 .atlas-rag span {
   background: var(--atlas-cta-gradient); -webkit-background-clip: text; background-clip: text; color: transparent;
 }

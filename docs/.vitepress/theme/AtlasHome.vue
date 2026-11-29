@@ -13,7 +13,8 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
           Across all your repos, over MCP. It sees which Vue screen calls which Laravel
           endpoint, what breaks when a method changes, which doc explains it.
         </p>
-        <p class="atlas-rag"><span>Yes, it is RAG+: extended and polished for enterprise.</span></p>
+        <p class="atlas-rag"><span>Call it RAG+, GraphRAG, agentic RAG or a context engine.</span><br>
+          <span>We build it as a Knowledge Index: minimum of your data stored, maximum search quality.</span></p>
         <ul class="atlas-pills" aria-label="Stack">
           <li>On-prem or local</li>
           <li>Postgres + pgvector + qmd</li>
