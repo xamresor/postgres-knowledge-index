@@ -38,7 +38,15 @@ The single source of truth for the current version is the `VERSION` file. It is 
 - A git project whose repository has no commit yet is skipped with one line (`skipped: the repository is empty`)
   and is not a build error. Bitbucket Data Center: `org = "~name"` lists a user's personal repositories.
 
+- Fixed: text files in test data and build output (`test/fixtures/page.html`, `out/report.html`, `dist/`) entered
+  the docs index when the docs folder is the repository root. The plain-text formats now skip those folders
+  (`bin/extract`, `NOT_DOCS`); Markdown, PDF and office files are as before.
+
 ### Added: SCIP for any language
+- An `INFERRED` edge that a SCIP index confirms (same pair, same relation) becomes `EXTRACTED` with
+  `_confirmed_by: ki-scip`, instead of staying a guess.
+- Fixed: `api-breaking` searched framework build folders (`.next`, `.nuxt`, `coverage`).
+- Docs site: one whole header, the sidebar starts under it.
 - `docker/compose.scip.yml` and docs/tools.md: `scip-typescript` and `scip-python` installed into a volume and
   mounted into the stack. Fixed: `scip-python` stopped on a project without git; the step names the project and
   its version (from `pyproject.toml`, else the KI project name and `0.0.0`).

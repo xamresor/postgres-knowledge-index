@@ -103,15 +103,17 @@ class Addons(unittest.TestCase):
 
     def test_api_breaking_skips_what_the_build_leaves_out(self):
         """The frontend is searched in place, so the folders the build leaves out are left out here too."""
-        nm = os.path.join(self.repo, "web", "src", "node_modules", "lib")
-        os.makedirs(nm)
-        with open(os.path.join(nm, "index.js"), "w") as fh:
-            fh.write("x.total_cents;\n")
+        for skipped in ("node_modules/lib", ".next/standalone/.next/server", ".nuxt/dist", "coverage/lcov"):
+            nm = os.path.join(self.repo, "web", "src", *skipped.split("/"))
+            os.makedirs(nm)
+            with open(os.path.join(nm, "index.js"), "w") as fh:
+                fh.write("x.total_cents;\n")
         diff = ("+++ b/api/app/Http/Resources/OrderResource.php\n@@ -1,2 +1,1 @@\n"
                 "-            'total_cents' => $this->total_cents,\n")
         out = load("api-breaking").call("api_breaking", {"diff": diff}, None, self.core)
         self.assertIn("web:src/orders.ts", out)
-        self.assertNotIn("node_modules", out)
+        for name in ("node_modules", ".next", ".nuxt", "coverage"):
+            self.assertNotIn(name, out)
 
     def test_api_breaking_says_when_a_frontend_has_no_code_to_search(self):
         """A caller whose code is not on disk (a git project without keep_repo) must not read as 'nothing breaks'."""

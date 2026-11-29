@@ -435,7 +435,16 @@ class Linker:
         return None, False
 
     def _edge(self, relation, src, tgt, exact, f, line, existing) -> bool:
-        if not src or not tgt or src == tgt or frozenset((src, tgt)) in existing:
+        if not src or not tgt or src == tgt:
+            return False
+        if frozenset((src, tgt)) in existing:
+            # No second edge. An edge of the same relation that was only guessed (INFERRED) is now
+            # confirmed by the index: it becomes EXTRACTED and says who confirmed it.
+            guessed = self.guessed.get((frozenset((src, tgt)), relation)) if exact else None
+            if guessed is not None and (not self.g.get("directed") or guessed.get("source") == src):
+                guessed.update({"confidence": graph.Confidence.EXTRACTED, "confidence_score": 1.0,
+                                "_confirmed_by": "ki-scip", "source_file": f, "source_location": f"L{line + 1}"})
+                del self.guessed[(frozenset((src, tgt)), relation)]
             return False
         existing.add(frozenset((src, tgt)))
         graph.links(self.g).append({
@@ -447,6 +456,8 @@ class Linker:
     def link(self) -> dict[str, Counter]:
         """Add the edges of every added project. -> project -> counts by relation, plus `cross`."""
         existing = {frozenset((e.get("source"), e.get("target"))) for e in graph.links(self.g)}
+        self.guessed = {(frozenset((e.get("source"), e.get("target"))), e.get("relation")): e
+                        for e in graph.links(self.g) if e.get("confidence") == graph.Confidence.INFERRED}
         counts: dict[str, Counter] = {}
         for repo, files, prepared in self.projects:
             c = counts.setdefault(repo, Counter())

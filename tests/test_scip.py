@@ -153,6 +153,25 @@ class Link(unittest.TestCase):
         # charge() -> amount() and other() -> charge() are skipped: the graph has an edge between them
         # already (the first one in the other direction), and the graph is undirected
 
+    def test_a_guessed_edge_that_the_index_confirms_becomes_extracted(self):
+        """graphify guessed r.amount -- e.charge (INFERRED calls); the index has the call. No second edge:
+        the guessed one is marked as confirmed."""
+        g = sample_graph()
+        self.assertEqual(link_scip.link(g, "api", link_scip.decode(fixture())), 2)   # the count is of new edges
+        (edge,) = [e for e in g["links"] if {e["source"], e["target"]} == {"r.amount", "e.charge"}]
+        self.assertEqual((edge["relation"], edge["confidence"], edge["confidence_score"]), ("calls", "EXTRACTED", 1.0))
+        self.assertEqual(edge["_confirmed_by"], "ki-scip")
+        self.assertNotIn("_origin", edge)                    # it is still graphify's edge
+        self.assertEqual(edge["source_location"], "L13")     # where the index saw the call
+
+    def test_an_edge_of_another_relation_is_not_touched(self):
+        g = sample_graph()
+        g["links"].append({"relation": "in_domain", "confidence": "INFERRED", "source": "e.other", "target": "p.book"})
+        link_scip.link(g, "api", link_scip.decode(fixture()))
+        (edge,) = [e for e in g["links"] if {e["source"], e["target"]} == {"e.other", "p.book"}]
+        self.assertEqual((edge["relation"], edge["confidence"]), ("in_domain", "INFERRED"))
+        self.assertNotIn("_confirmed_by", edge)
+
     def test_second_run_adds_nothing(self):
         g = sample_graph()
         docs = link_scip.decode(fixture())

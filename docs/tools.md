@@ -144,7 +144,7 @@ project and adds edges between nodes the graph already has:
 - `implements`: the index says a class or method implements another (`SymbolInformation.relationships`).
 
 The edges are `EXTRACTED`, with `_origin: ki-scip`. A symbol that does not map to a graph node is
-skipped. A pair of nodes that already has an edge gets no second one. The step runs before the
+skipped. A pair of nodes that already has an edge gets no second one. When that edge has the same relation and was only guessed (`INFERRED`), the index confirms it: it becomes `EXTRACTED` and gets `_confirmed_by: ki-scip`. The step runs before the
 typed-call linker, so that linker does not add an `INFERRED` copy. Only symbol names, files and line
 numbers are read; the text of a file is never read from the index, even when the indexer put it there.
 

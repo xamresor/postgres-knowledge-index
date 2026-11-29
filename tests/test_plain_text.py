@@ -128,6 +128,47 @@ class ExtensionsList(unittest.TestCase):
         self.assertTrue({"txt", "rst", "pdf", "docx"} <= listed)
 
 
+class TestDataIsNotDocs(unittest.TestCase):
+    """A docs folder is often the repository root. Text formats in test data, fixtures and build output
+    (a scraped page saved for a test, a generated report) are not documentation: they stay out. Markdown
+    and the tool formats (PDF, DOCX) are not touched by this rule."""
+
+    def run_extract(self, root: Path, into: Path, files: list[Path]) -> None:
+        subprocess.run([os.path.join(BIN, "extract"), "--into", str(into), "--root", str(root), "--prune", "--from0"],
+                       input="\0".join(map(str, files)).encode(), check=True, capture_output=True)
+
+    def test_text_files_in_test_and_output_folders_are_left_out(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, into = Path(d, "repo"), Path(d, "stage")
+            into.mkdir()
+            keep = ["docs/guide.txt", "notes.html", "demo/site/index.html"]
+            drop = ["genome/x/test/fixtures/page.html", "tests/data/sample.txt", "out/cells/report.html",
+                    "dist/index.html", "node_modules/pkg/readme.txt", "app/__fixtures__/a.csv", "build/log.txt"]
+            files = []
+            for rel in keep + drop:
+                f = root / rel
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text("<h1>Title</h1><p>words here</p>" if rel.endswith("html") else "a,b\n1,2\n")
+                files.append(f)
+            self.run_extract(root, into, files)
+            staged = sorted(str(p.relative_to(into)) for p in into.rglob("*.md"))
+            self.assertEqual(staged, sorted(k + ".md" for k in keep))
+
+    def test_a_file_that_moved_into_such_a_folder_loses_its_extract(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, into = Path(d, "repo"), Path(d, "stage")
+            into.mkdir()
+            (root / "tests").mkdir(parents=True)
+            old = into / "tests" / "sample.txt.md"
+            old.parent.mkdir()
+            old.write_text("---\nsource: tests/sample.txt\n---\nold\n")
+            (into / ".ki-extracted.json").write_text(json.dumps({"tests/sample.txt.md": {"size": 1, "mtime_ns": 1}}))
+            f = root / "tests" / "sample.txt"
+            f.write_text("words\n")
+            self.run_extract(root, into, [f])
+            self.assertFalse(old.exists())
+
+
 class BuildStagesTextDocs(unittest.TestCase):
     def test_a_txt_and_an_rst_reach_the_docs_index(self):
         with tempfile.TemporaryDirectory() as d:

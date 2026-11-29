@@ -760,6 +760,19 @@ button.atlas-secondary:disabled { opacity: 0.75; }
 .vp-doc div[class*="language-"] { border-color: var(--vp-c-border); }
 .vp-doc .custom-block { border-radius: 12px; }
 .VPSidebar { padding-top: 12px; }
+/* Docs pages: one whole header across the page, and the sidebar starts under it, so the sidebar's
+   scrollbar no longer runs up beside the title. */
+@media (min-width: 960px) {
+  .VPSidebar {
+    top: calc(var(--vp-nav-height) + var(--vp-layout-top-height, 0px)) !important;
+    padding-top: 12px !important;
+  }
+  .VPSidebar .curtain { display: none; }
+  .VPNavBar.has-sidebar { background-color: var(--vp-nav-bg-color); }
+  .VPNavBar.has-sidebar .divider { padding-left: 0 !important; }
+  .VPNavBar.has-sidebar .title { border-bottom: 0; background-color: transparent; }
+  .VPNavBar.has-sidebar .content-body { background-color: transparent; }
+}
 .VPSidebarItem.level-0 > .item .text { font-size: 18px; font-weight: 800; color: var(--vp-c-text-1); }
 .VPSidebarItem.level-1 .text { font-size: 16px; font-weight: 500; }
 .VPSidebarItem.level-1.is-active > .item .text { font-weight: 800; }

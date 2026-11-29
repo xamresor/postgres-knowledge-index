@@ -108,6 +108,20 @@ def _target(path: Path, root: Path | None, into: Path) -> Path | None:
     return into / (str(rel) + ".md")
 
 
+#: Folders whose text files are test data or build output, not documentation. Only the plain-text formats
+#: (bin/parsers/plain_text.py) follow this rule: a docs folder is often the repository root, and a saved
+#: page in `test/fixtures/` or a report in `out/` would fill the docs search. PDF and office files stay.
+NOT_DOCS = frozenset({"test", "tests", "__tests__", "fixtures", "__fixtures__", "testdata", "out", "target",
+                      "tmp", "logs", "node_modules", "vendor", "dist", "build", "coverage", "storage",
+                      ".next", ".nuxt", ".output", ".cache", ".turbo", "graphify-out"})
+
+
+def _test_data(path: Path, key: str) -> bool:
+    from parsers import plain_text  # noqa: PLC0415
+    return (path.suffix.lower() in plain_text.EXTENSIONS
+            and any(part in NOT_DOCS for part in Path(key).parts[:-1]))
+
+
 def main(argv: list[str]) -> int:
     args = list(argv)
     if not args or args[0] in ("-h", "--help"):
@@ -170,6 +184,9 @@ def main(argv: list[str]) -> int:
             print(f"skip {name}: outside {root}", file=sys.stderr)
             continue
         key = str(target.relative_to(into))
+        if _test_data(path, key):
+            _remove(target, into)           # quiet: a repository can hold hundreds of fixtures
+            continue
         if root is not None and (root / key).exists():
             print(f"skip {path.name}: the authored {key} has the same name", file=sys.stderr)
             continue

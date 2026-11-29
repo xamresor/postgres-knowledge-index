@@ -63,7 +63,9 @@ def _removed(diff: str) -> tuple[dict[str, set[str]], list[tuple[str, str]]]:
     return keys, [r for r in routes_out if r not in routes_in]
 
 
-SKIP_DIRS = ("node_modules", "vendor", "dist", "build", "graphify-out", ".git")   # left out of the build too
+# The folders the build leaves out (bin/project_files.py EXCLUDE_NAMES): dependencies and build output.
+SKIP_DIRS = ("node_modules", "vendor", "dist", "build", "graphify-out", ".git", ".next", ".nuxt", ".output",
+             "coverage", ".turbo", ".cache", "storage")
 
 
 def _frontends(core, allowed) -> tuple[list[tuple[str, str | None, str]], list[str]]:
