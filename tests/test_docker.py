@@ -308,8 +308,11 @@ class DemoInDocker(unittest.TestCase):
             return tomllib.load(f)["project"]
 
     def host_path(self, path: str) -> str:
-        self.assertTrue(path.startswith("/code/"), path)
-        return os.path.join(self.DEMO, "src", path[len("/code/"):])
+        """/code is examples/demo/src, /etc/knowledge-index is examples/demo/config (the two mounts)."""
+        for mount, folder in (("/code/", "src"), ("/etc/knowledge-index/", "config")):
+            if path.startswith(mount):
+                return os.path.join(self.DEMO, folder, path[len(mount):])
+        self.fail(f"not under a mount of the stack: {path}")
 
     def test_every_path_of_the_config_is_in_the_demo(self):
         for p in self.config():
@@ -322,6 +325,8 @@ class DemoInDocker(unittest.TestCase):
     def test_the_api_reads_a_ready_route_table_equal_to_the_artisan_stub(self):
         api = next(p for p in self.config() if p["name"] == "shop-api")
         self.assertTrue(api["routes"].endswith(".json"), "the image has no PHP: routes must name a file")
+        # not under src/: the table is an index of the routes, and the code folder is what the index describes
+        self.assertTrue(api["routes"].startswith("/etc/knowledge-index/"), api["routes"])
         with open(self.host_path(api["routes"])) as f:
             table = json.load(f)
         stub = read("examples/demo/src/shop-api/artisan")

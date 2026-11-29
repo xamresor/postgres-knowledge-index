@@ -1,13 +1,13 @@
 # The demo shop in Docker: mount examples/demo/src as ./code and this folder as ./config
 # (docs/getting-started.md). Paths are the ones inside the container.
-# routes.json is what `php artisan route:list --json` prints for the demo (src/shop-api/artisan is a stub
-# that prints it); a real Laravel app writes it in its own container (docs/docker.md, "Route tables").
+# routes/shop-api.json is what `php artisan route:list --json` prints for the demo (src/shop-api/artisan is a
+# stub that prints it); a real Laravel app writes it in its own container (docs/docker.md, "Route tables").
 
 [[project]]
 name   = "shop-api"
 code   = ["/code/shop-api/app", "/code/shop-api/database"]
 docs   = "/code/shop-api/docs"
-routes = "/code/shop-api/routes.json"   # the route table, ready: the image has no PHP to run artisan
+routes = "/etc/knowledge-index/routes/shop-api.json"   # a ready route table: the image has no PHP
 
 [[project]]
 name   = "shop-web"

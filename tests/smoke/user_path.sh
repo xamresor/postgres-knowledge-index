@@ -76,7 +76,7 @@ umask 022
 # demo's own config. The container runs as uid 10001: the folders must be readable by others.
 mkdir -p "$WORK/code" "$WORK/config"
 cp -r "$ROOT/examples/demo/src/." "$WORK/code/"
-cp "$ROOT/examples/demo/config/ki.projects.toml" "$WORK/config/"
+cp -r "$ROOT/examples/demo/config/." "$WORK/config/"
 for app in shop-api shop-web; do
   git -C "$WORK/code/$app" init -q -b main
   git -C "$WORK/code/$app" -c user.name=smoke -c user.email=smoke@example.invalid add -A
@@ -84,7 +84,7 @@ for app in shop-api shop-web; do
 done
 chmod -R a+rX "$WORK/code" "$WORK/config"
 chmod a+rx "$WORK"
-ok "compose file, .env, config/ki.projects.toml, code/shop-api, code/shop-web"
+ok "compose file, .env, config/ (ki.projects.toml, routes/shop-api.json), code/shop-api, code/shop-web"
 
 # ---------------------------------------------------------------------------------------------------
 STEP="up"

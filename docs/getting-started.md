@@ -42,7 +42,7 @@ That is the whole core. Everything else is optional and off until you turn it on
 
 Try it first without your own code: the repository ships a small made-up shop. Copy `examples/demo/src` to
 `./code` and `examples/demo/config` to `./config`, start the stack and build. Its config reads the shop's route
-table from `shop-api/routes.json`, so the demo shows 11 route links with no PHP in the image: `contracts_search`
+table from `config/routes/shop-api.json`, so the demo shows 11 route links with no PHP in the image: `contracts_search`
 with `orders` links a Vue view's `api.get('/orders')` to `OrderController@index`. `make smoke` runs this whole
 path and checks each answer.
 
