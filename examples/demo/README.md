@@ -9,7 +9,7 @@ everything the graph knows about.
 | `src/shop-api/` | Laravel-style API: 4 controllers, 5 models, 2 services, a migration, 2 docs |
 | `src/shop-api/artisan` | **A stub, not Laravel.** It prints the route table `php artisan route:list --json` would |
 | `src/shop-web/` | Vue frontend: 4 views and a cart store that call the API through `api.get/post` |
-| `graphify-out/` | The built result: dashboard data (`kb-manifest.js`, `kb-status.js`, `kb-graph-data/`), `graph.json`, `GRAPH_REPORT.md` |
+| `graphify-out/` | The built result: dashboard data (`ki-manifest.js`, `ki-status.js`, `ki-graph-data/`), `graph.json`, `GRAPH_REPORT.md` |
 | `build.sh` | Rebuilds `graphify-out/` from `src/` |
 | `web/` | Not in git: `make demo` copies the shell here, next to the data |
 

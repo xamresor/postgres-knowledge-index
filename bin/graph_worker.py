@@ -17,7 +17,7 @@ dicts are shared, only the lists are new — so a new project set costs a filter
 build, not a filtered file written by a subprocess and parsed again (3-5 s). The access rules are the
 same: it is the same `filter_graph`.
 
-Memory is bounded: at most KB_GRAPH_CACHE_FILES files and KB_GRAPH_VIEWS views are kept; the least
+Memory is bounded: at most KI_GRAPH_CACHE_FILES files and KI_GRAPH_VIEWS views are kept; the least
 recently used goes first, together with the networkx graphs built from it.
 
 The output is byte-for-byte what the CLI prints for the same graph — only the parse is skipped.
@@ -28,6 +28,7 @@ Protocol: one JSON object per line on stdin,
 `{"out": "<stdout+stderr>", "code": <exit code>}`.
 """
 from __future__ import annotations
+import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import contextlib
 import io
@@ -44,8 +45,8 @@ from graphify.__main__ import _run_cli
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import access  # noqa: E402  (pure stdlib: filter_graph, strip_domains)
 
-MAX_FILES = int(os.environ.get("KB_GRAPH_CACHE_FILES", "2"))
-MAX_VIEWS = int(os.environ.get("KB_GRAPH_VIEWS", "8"))  # a project set takes 2: with and without domains
+MAX_FILES = int(os.environ.get("KI_GRAPH_CACHE_FILES", "2"))
+MAX_VIEWS = int(os.environ.get("KI_GRAPH_VIEWS", "8"))  # a project set takes 2: with and without domains
 
 _texts: "OrderedDict[str, tuple[tuple[float, int], str]]" = OrderedDict()  # path -> (ident, text)
 _parsed: dict[int, tuple[str, dict]] = {}                  # id(text) -> (text, parsed)
@@ -73,6 +74,8 @@ def read_text(self: Path, *args, **kwargs):
     if self.suffix != ".json":
         return _read_text(self, *args, **kwargs)
     path = str(self.resolve())
+    if _pg_file is not None and path == _pg_file:
+        return _pg_text()
     st = os.stat(path)
     ident = (st.st_mtime, st.st_size)
     hit = _texts.get(path)
@@ -103,7 +106,7 @@ def _view_of(data: dict) -> dict:
     routes = bool(_view.get("routes"))
     if allowed is None and not routes:
         return data
-    # The contract view (bin/settings.py `contracts`, KB_CONTRACT_EDGES) is part of the key: a change of
+    # The contract view (bin/settings.py `contracts`, KI_CONTRACT_EDGES) is part of the key: a change of
     # the setting cuts a new view instead of serving the old one.
     keep = access.KEEP_CONTRACTS and access.contracts_open() if allowed is not None else None
     key = (id(data), tuple(sorted(allowed)) if allowed is not None else None, routes, keep)
@@ -159,6 +162,103 @@ Path.read_text = read_text
 json.loads = loads
 json_graph.node_link_graph = node_link_graph
 
+
+# --- Postgres mode ---------------------------------------------------------------------------------
+# `--graph @pg` names the build published in Postgres (bin/pg_backend.py). graphify wants a .json file
+# that exists, so the worker makes a tiny stand-in file of its own and passes its path on; reading
+# that path gives a text that stands for the published build, and json.loads of that text gives the
+# graph from bin/pg_graph.py `view()`. From there the caches above work as for a file: the views, the
+# networkx graphs, the reload when the build number changes. psycopg comes from KI_PG_SITE (this
+# interpreter is graphify's and has no psycopg of its own).
+PG_GRAPH = "@pg"
+_pg_file: str | None = None
+_pg_db = None
+
+
+def _pg_path() -> str:
+    global _pg_file
+    if _pg_file is None:
+        import atexit
+        import shutil
+        import tempfile
+        d = tempfile.mkdtemp(prefix="ki-pg-graph-")
+        atexit.register(shutil.rmtree, d, True)
+        path = os.path.join(d, "graph.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("{}")
+        _pg_file = str(Path(path).resolve())
+    return _pg_file
+
+
+def _pg_site() -> None:
+    site = os.environ.get("KI_PG_SITE")
+    if site and site not in sys.path:
+        sys.path.append(site)   # last: graphify's own packages win
+
+
+def _pg_connect():
+    global _pg_db
+    if _pg_db is None or _pg_db.closed:
+        _pg_site()
+        import pg
+        import psycopg
+        _pg_db = pg.connect()
+        _pg_db.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+    return _pg_db
+
+
+def _pg_read():
+    """-> (build, view or None when that build is cached already), in one snapshot."""
+    global _pg_db
+    _pg_site()
+    import pg_graph
+    for attempt in (1, 2):
+        db = _pg_connect()
+        try:
+            build = pg_graph.current(db)
+            hit = _texts.get(_pg_path())
+            if build is None or (hit and hit[0] == ("pg", build)):
+                db.rollback()
+                return build, None
+            return build, pg_graph.view(db)    # same transaction: the build it reads is `build`
+        except Exception:  # noqa: BLE001 — one reconnect, then the error goes to the caller
+            try:
+                db.close()
+            except Exception:  # noqa: BLE001
+                pass
+            _pg_db = None
+            if attempt == 2:
+                raise
+    raise AssertionError("unreachable")
+
+
+def _pg_text() -> str:
+    """The text that stands for the published build (see above); loads the build when it is new."""
+    path = _pg_path()
+    build, data = _pg_read()
+    if build is None:
+        raise LookupError("no graph is published yet: run the build")
+    if data is None:
+        _texts.move_to_end(path)
+        return _texts[path][1]
+    if path in _texts:
+        _forget(path)
+    while len(_texts) >= MAX_FILES:
+        _forget(next(iter(_texts)))
+    text = "".join(("@pg build ", str(build)))    # a new str object: the parse cache keys on its id
+    _texts[path] = (("pg", build), text)
+    _parsed[id(text)] = (text, data)
+    return text
+
+
+def _pg_argv(argv: list[str]) -> list[str]:
+    """`--graph @pg` -> `--graph <stand-in file>`, after checking that a build is published."""
+    if "--graph" not in argv or argv[argv.index("--graph") + 1:][:1] != [PG_GRAPH]:
+        return argv
+    i = argv.index("--graph") + 1
+    _pg_text()
+    return [*argv[:i], _pg_path(), *argv[i + 1:]]
+
 ALLOWED = {"query", "path", "explain", "affected", "routes", "neighbors", "review", "map"}
 
 
@@ -179,6 +279,12 @@ def handle(argv: list[str], view: dict | None = None) -> dict:
         return {"out": "(graph worker: bad view)", "code": 2}
     buf = io.StringIO()
     code = 0
+    try:
+        argv = _pg_argv(argv)
+    except LookupError as e:
+        return {"out": f"({e})", "code": 1}
+    except Exception as e:  # noqa: BLE001 — the database is down or psycopg is missing
+        return {"out": f"(graph worker: Postgres: {type(e).__name__}: {e})", "code": 1}
     old_argv = sys.argv
     sys.argv = ["graphify", *argv]
     _view = view or None

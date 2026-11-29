@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+"""Executable wrapper: the logic lives in ki_api.py so it can be imported by tests."""
+import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
+import sys
+
+import ki_api
+
+if __name__ == "__main__":
+    raise SystemExit(ki_api.main(sys.argv[1:]))

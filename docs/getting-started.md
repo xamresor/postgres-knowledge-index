@@ -1,37 +1,49 @@
 # Getting started
 
-1. **Two tools** the KB drives: `graphify` (`uv tool install graphifyy`) and `qmd`
-   (`npm i -g @tobilu/qmd`), plus Python 3.11+.
-2. **Install:**
+Knowledge Index (KI) is one Docker stack: Postgres with pgvector, an embedding server and the KI itself. It runs on
+your machine or your server, with no API keys. You need Docker with Docker Compose.
+
+Short on time? [Let your agent install it](agent-setup.md): one page, one task.
+
+1. **Start the stack.** Put `compose.postgres.yml`, a `.env` (a database password and an API token) and
+   `config/ki.projects.toml` in one folder, mount your code under `./code`, then:
    ```bash
-   uv tool install knowledge-index     # or: pipx install knowledge-index
-   kb-install                          # checks the tools, writes a config to fill in
+   docker build -t knowledge-index:local /path/to/knowledge-index
+   docker compose -f compose.postgres.yml up -d
    ```
-3. **Name your projects** in `kb.projects.toml` (`kb --version` shows where it is): the code folders, the
-   docs folder, and for a Laravel API the app folder (its routes become graph edges).
+   Details and every file: [Docker, Postgres](docker.md#postgres-database-embedding-server-and-ki-in-one-command).
+2. **Name your projects** in `config/ki.projects.toml`: the code folders, the docs folder, and for a Laravel API
+   the app folder (its routes become graph edges). Paths are the ones inside the container.
    ```toml
    [[project]]
    name   = "api"
-   code   = ["/srv/shop/api/app"]
-   docs   = "/srv/shop/api/docs"
-   routes = "/srv/shop/api"
+   code   = ["/code/api/app"]
+   docs   = "/code/api/docs"
+   routes = "/code/api"
 
    [[project]]
    name   = "web"
-   code   = ["/srv/shop/web/src"]
-   calls  = ["/srv/shop/web/src"]      # its API calls are linked to ...
-   serves = "api"                      # ... the controllers of this project
+   code   = ["/code/web/src"]
+   calls  = ["/code/web/src"]      # its API calls are linked to ...
+   serves = "api"                  # ... the controllers of this project
    ```
-4. **Build:** `kb build` (a few minutes the first time; `kb update` after that).
-5. **Connect your agent:** `claude mcp add kb -- kb-mcp` (or the `.mcp.json` entry in
-   [Install](install.md#_1-mcp-server-config)), then restart the session.
-6. **Make kb the first search tool:** install the `kb` skill, the two hooks and the `CLAUDE.md` rule
-   ([Install, step 3](install.md#_3-make-kb-the-first-search-tool-required)). Do not stop at step 5: an agent with the tools only
+3. **Build:** `docker compose -f compose.postgres.yml exec ki ki build` (a few minutes the first time).
+4. **Connect your agent** to `http://127.0.0.1:8899/mcp` with the header `Authorization: Bearer <KI_API_TOKEN>`,
+   for example `claude mcp add --transport http ki http://127.0.0.1:8899/mcp --header "Authorization: Bearer $KI_TOKEN"`,
+   then restart the session.
+5. **Make ki the first search tool:** install the `ki` skill, the two hooks and the `CLAUDE.md` rule
+   ([Install, step 3](install.md#_3-make-ki-the-first-search-tool-required)). Do not stop at step 4: an agent with the tools only
    connected keeps to grep and never asks the knowledge base.
 
 That is the whole core. Everything else is optional and off until you turn it on.
 
+Try it first without your own code: the repository ships a small made-up shop in `examples/demo/src`; mount it as
+`./code` and build.
+Red edges are routes: a Vue view's `api.get('/orders')` linked to the controller method that serves it.
 
-Try it first without your own code: `make demo` opens the dashboard of a small made-up shop that ships with the repository. Red edges are routes: a Vue view's `api.get('/orders')` linked to the controller method that serves it.
+Next: [all settings](configuration.md), [the shared server](server.md), [pricing](pricing.md).
 
-Next: [all settings](configuration.md), [the shared server](server.md).
+::: tip The earlier prototype
+A file-based version for one developer, with no Docker, lives in its own repository:
+[github.com/xamresor/knowledge-index](https://github.com/xamresor/knowledge-index). It still works.
+:::

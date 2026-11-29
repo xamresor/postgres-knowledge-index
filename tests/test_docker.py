@@ -3,8 +3,8 @@
 
 Checks the files, not a built image (no Docker needed): pinned versions, a non-root user, a build
 context without private files, a sandbox container without network. Also the two code paths the
-image depends on: run_code over a Unix socket (KB_SANDBOX_SOCKET) and a ready route table instead of
-`php artisan route:list` (KB_ROUTES_DIR, or `routes = "<file>.json"`).
+image depends on: run_code over a Unix socket (KI_SANDBOX_SOCKET) and a ready route table instead of
+`php artisan route:list` (KI_ROUTES_DIR, or `routes = "<file>.json"`).
 """
 from __future__ import annotations
 
@@ -20,9 +20,9 @@ import threading
 import unittest
 from unittest import mock
 
-from _kbtest import BIN
+from _kitest import BIN
 
-import kb_core
+import ki_core
 
 ROOT = os.path.dirname(BIN)
 
@@ -59,21 +59,32 @@ class Dockerfile(unittest.TestCase):
 
     def test_tools_are_pinned(self):
         args = dict(re.findall(r"(?m)^ARG\s+(\w+)=(\S*)", self.text))
-        for key in ("QMD_VERSION", "GRAPHIFY_VERSION", "RUSTWORKX_VERSION", "HATCHLING_VERSION"):
+        for key in ("QMD_VERSION", "GRAPHIFY_VERSION", "RUSTWORKX_VERSION", "HATCHLING_VERSION", "PSYCOPG_VERSION"):
             self.assertRegex(args.get(key, ""), r"^\d+\.\d+\.\d+$", key)
         self.assertIn('"graphifyy==${GRAPHIFY_VERSION}"', self.text)
         self.assertIn('"rustworkx==${RUSTWORKX_VERSION}"', self.text)
         self.assertIn('"@tobilu/qmd@${QMD_VERSION}"', self.text)
+        self.assertIn('"psycopg[binary]==${PSYCOPG_VERSION}"', self.text)
         # The floor that bin/install checks (fields the enrichers expect).
         graphify = tuple(map(int, args["GRAPHIFY_VERSION"].split(".")))
         self.assertGreaterEqual(graphify, (0, 9, 25))
 
-    def test_runtime_is_not_root_and_serves_kb_http(self):
+    def test_postgres_compose_pins_its_images(self):
+        compose = read("docker/compose.postgres.yml")
+        images = re.findall(r"(?m)^\s+image:\s+(\S+)", compose)
+        self.assertIn("knowledge-index:local", images)
+        for image in images:
+            if image != "knowledge-index:local":
+                self.assertRegex(image, r":\d+\.\d+\.\d+-[\w.-]+$", f"image without an exact version: {image}")
+        self.assertIn("pg.py migrate", compose)       # the schema is brought up to date before serving
+        self.assertIn("127.0.0.1:8899:8899", compose) # published on loopback only
+
+    def test_runtime_is_not_root_and_serves_ki_http(self):
         final = self.text.split("\nFROM ")[-1]
         users = re.findall(r"(?m)^USER\s+(\S+)", final)
         self.assertTrue(users, "the runtime stage sets no USER")
         self.assertNotIn(users[-1], ("root", "0", "0:0"))
-        self.assertRegex(final, r'(?m)^CMD \["kb-http"\]')
+        self.assertRegex(final, r'(?m)^CMD \["ki-http"\]')
         self.assertIn("/var/lib/knowledge-index", final)
 
     def test_context_files_the_dockerfile_copies_pass_the_dockerignore(self):
@@ -92,7 +103,7 @@ class DockerIgnore(unittest.TestCase):
         lines = [x.strip() for x in read(".dockerignore").splitlines() if x.strip() and not x.startswith("#")]
         self.assertEqual(lines[0], "*", "start with '*' and allow what the image needs")
         allowed = [x[1:].rstrip("/") for x in lines if x.startswith("!")]
-        for private in ("kb.projects.toml", "aliases.toml", "users.json", "smtp.env", "admins.txt",
+        for private in ("ki.projects.toml", "aliases.toml", "users.json", "smtp.env", "admins.txt",
                         "graphify-out", "repos", ".qmd", ".docs", "addons.json", "plugins", ".git"):
             self.assertFalse(any(fnmatch.fnmatch(private, a) for a in allowed), private)
 
@@ -116,33 +127,33 @@ class Compose(unittest.TestCase):
     def setUp(self):
         self.svc = services(read("docker/compose.example.yml"))
 
-    def test_the_sandbox_has_no_network_and_no_kb_data(self):
+    def test_the_sandbox_has_no_network_and_no_ki_data(self):
         sb = self.svc["sandbox"]
         self.assertRegex(sb, r"(?m)^\s+network_mode:\s*none\s*$")
         self.assertRegex(sb, r"(?m)^\s+read_only:\s*true\s*$")
         self.assertRegex(sb, r"cap_drop:\s*\[ALL\]")
         self.assertNotIn("ports:", sb)
-        self.assertNotIn("kb-data", sb)
+        self.assertNotIn("ki-data", sb)
         self.assertNotIn("/code", sb)
         self.assertIn("socket-server.mjs", sb)
 
     def test_the_two_share_only_the_socket(self):
-        kb, sb = self.svc["kb"], self.svc["sandbox"]
-        sock = re.search(r"KB_SANDBOX_SOCKET:\s*(\S+)", kb).group(1)
-        self.assertIn(f"KB_SANDBOX_SOCKET: {sock}", sb)
-        volume = re.search(r"-\s*([\w-]+):" + re.escape(os.path.dirname(sock)) + r"\s*$", kb, re.M).group(1)
+        ki, sb = self.svc["ki"], self.svc["sandbox"]
+        sock = re.search(r"KI_SANDBOX_SOCKET:\s*(\S+)", ki).group(1)
+        self.assertIn(f"KI_SANDBOX_SOCKET: {sock}", sb)
+        volume = re.search(r"-\s*([\w-]+):" + re.escape(os.path.dirname(sock)) + r"\s*$", ki, re.M).group(1)
         self.assertIn(f"- {volume}:{os.path.dirname(sock)}", sb)
 
     def test_code_and_config_are_read_only(self):
-        kb = self.svc["kb"]
-        for line in re.findall(r"(?m)^\s+- (/\S+:\S+)$", kb):
+        ki = self.svc["ki"]
+        for line in re.findall(r"(?m)^\s+- (/\S+:\S+)$", ki):
             self.assertTrue(line.endswith(":ro"), f"host folder mounted writable: {line}")
-        self.assertIn("KB_SERVER", kb)
-        self.assertIn("127.0.0.1:8790:8790", kb)
+        self.assertIn("KI_SERVER", ki)
+        self.assertIn("127.0.0.1:8790:8790", ki)
 
 
 class RunCodeOverSocket(unittest.TestCase):
-    """run_code with KB_SANDBOX_SOCKET: the same line protocol, spoken to a service instead of a child."""
+    """run_code with KI_SANDBOX_SOCKET: the same line protocol, spoken to a service instead of a child."""
 
     def serve(self, script):
         d = tempfile.mkdtemp()
@@ -162,7 +173,7 @@ class RunCodeOverSocket(unittest.TestCase):
         t = threading.Thread(target=run, daemon=True)
         t.start()
         self.addCleanup(t.join, 5)
-        p = mock.patch.object(kb_core, "SANDBOX_SOCKET", path)
+        p = mock.patch.object(ki_core, "SANDBOX_SOCKET", path)
         p.start()
         self.addCleanup(p.stop)
         return path
@@ -176,24 +187,24 @@ class RunCodeOverSocket(unittest.TestCase):
             wr.flush()
         self.serve(script)
         calls = []
-        with mock.patch.object(kb_core, "call_tool", lambda n, a, al=None, c=None, nested=False: calls.append((n, al, c)) or "v1"):
-            out = kb_core.run_code("return 1", {"api"}, "ann")
+        with mock.patch.object(ki_core, "call_tool", lambda n, a, al=None, c=None, nested=False: calls.append((n, al, c)) or "v1"):
+            out = ki_core.run_code("return 1", {"api"}, "ann")
         self.assertIn("hi", out)
         self.assertIn('"n": 1', out)
-        self.assertIn("[run_code: 1 kb() call(s)]", out)
+        self.assertIn("[run_code: 1 ki() call(s)]", out)
         self.assertEqual(self.seen[0]["code"], "return 1")
         self.assertEqual(self.seen[1], {"result": "v1"})
         self.assertEqual(calls, [("version", {"api"}, "ann")])
 
     def test_a_service_that_hangs_up_is_an_error(self):
         self.serve(lambda rd, wr, seen: None)
-        with self.assertRaisesRegex(kb_core.ToolError, "sandbox stopped"):
-            kb_core.run_code("return 1", None, None)
+        with self.assertRaisesRegex(ki_core.ToolError, "sandbox stopped"):
+            ki_core.run_code("return 1", None, None)
 
     def test_no_service_is_an_error_not_a_hang(self):
-        with mock.patch.object(kb_core, "SANDBOX_SOCKET", "/nonexistent/kb-sandbox.sock"):
-            with self.assertRaisesRegex(kb_core.ToolError, "does not answer"):
-                kb_core.run_code("return 1", None, None)
+        with mock.patch.object(ki_core, "SANDBOX_SOCKET", "/nonexistent/ki-sandbox.sock"):
+            with self.assertRaisesRegex(ki_core.ToolError, "does not answer"):
+                ki_core.run_code("return 1", None, None)
 
 
 FAKE_GRAPHIFY = r"""#!/bin/sh
@@ -207,13 +218,13 @@ FAKE_PHP = "#!/bin/sh\necho called >> \"$FAKE_PHP_LOG\"\nexit 1\n"
 
 
 class RouteTableFromAFile(unittest.TestCase):
-    """bin/kb takes a ready route table when PHP is not there (the image has none)."""
+    """bin/ki takes a ready route table when PHP is not there (the image has none)."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         d = self.d = tmp.name
-        self.home, fake, self.src = (os.path.join(d, x) for x in ("kb", "fakebin", "src"))
+        self.home, fake, self.src = (os.path.join(d, x) for x in ("ki", "fakebin", "src"))
         for p in (self.home, fake, self.src):
             os.makedirs(p)
         with open(os.path.join(self.src, "a.py"), "w") as f:
@@ -224,13 +235,13 @@ class RouteTableFromAFile(unittest.TestCase):
                 f.write(body)
             os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
         self.php_log = os.path.join(d, "php.log")
-        self.env = {**os.environ, "KB_HOME": self.home, "FAKE_PHP_LOG": self.php_log,
+        self.env = {**os.environ, "KI_HOME": self.home, "FAKE_PHP_LOG": self.php_log,
                     "PATH": fake + os.pathsep + os.environ["PATH"]}
-        self.env.pop("KB_ROUTES_DIR", None)
+        self.env.pop("KI_ROUTES_DIR", None)
         self.rows = [{"method": "GET|HEAD", "uri": "api/orders", "action": "App\\OrderController@index"}]
 
     def config(self, routes: str):
-        with open(os.path.join(self.home, "kb.projects.toml"), "w") as f:
+        with open(os.path.join(self.home, "ki.projects.toml"), "w") as f:
             f.write(f'[[project]]\nname = "one"\ncode = ["{self.src}"]\nroutes = "{routes}"\n')
 
     def write(self, path: str, data) -> str:
@@ -240,18 +251,18 @@ class RouteTableFromAFile(unittest.TestCase):
         return path
 
     def build(self, **env) -> subprocess.CompletedProcess:
-        return subprocess.run(["bash", os.path.join(BIN, "kb"), "graph"], env={**self.env, **env},
+        return subprocess.run(["bash", os.path.join(BIN, "ki"), "graph"], env={**self.env, **env},
                               capture_output=True, text=True, timeout=120)
 
     def table(self):
         with open(os.path.join(self.home, "routes.one.json")) as f:
             return json.load(f)
 
-    def test_kb_routes_dir(self):
+    def test_ki_routes_dir(self):
         self.config(self.src)
         rdir = os.path.join(self.d, "routes")
         self.write(os.path.join(rdir, "one.json"), self.rows)
-        self.build(KB_ROUTES_DIR=rdir)
+        self.build(KI_ROUTES_DIR=rdir)
         self.assertEqual(self.table(), self.rows)
         self.assertFalse(os.path.exists(self.php_log), "php ran although a route table was given")
 

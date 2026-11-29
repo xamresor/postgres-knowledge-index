@@ -1,5 +1,5 @@
-"""The KB's own users, rights and tokens (the access plugin contrib/users): the store, the two webhooks that
-kb-http answers from the plugin, the Users tab of an admin and the "My tokens" page of every person."""
+"""The KI's own users, rights and tokens (the access plugin contrib/users): the store, the two webhooks that
+ki-http answers from the plugin, the Users tab of an admin and the "My tokens" page of every person."""
 from __future__ import annotations
 
 import http.cookiejar
@@ -15,16 +15,16 @@ import urllib.parse
 import urllib.request
 from unittest import mock
 
-from _kbtest import BIN  # noqa: F401
+from _kitest import BIN  # noqa: F401
 
 import importlib.util
 
-import kb_core
+import ki_core
 import plugins
-from test_oauth import kb_http
+from test_oauth import ki_http
 
 _spec = importlib.util.spec_from_file_location(
-    "kb_plugin_users", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "ki_plugin_users", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                     "contrib", "users", "plugin.py"))
 users = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(users)
@@ -198,6 +198,28 @@ class StoreTest(unittest.TestCase):
             self.clock[0] += 30 * 86400 + users.TOUCH_SECONDS + 1
             self.assertEqual(self.store.permissions(tokens[-1], ["api"])[0], 401)
 
+    def test_a_page_session_ends_its_own_token_and_never_the_token_of_an_agent(self):
+        self.store.add("ann@example.com", ["api"], key=False)
+        self.store.set_password("ann@example.com", "correct horse battery")
+        page = self.store.login("ann@example.com", "correct horse battery", purpose="page")
+        agent = self.store.login("ann@example.com", "correct horse battery")
+        self.assertEqual(self.store.login("ann@example.com", agent, purpose="page"), agent)   # typed as the password
+        self.assertFalse(self.store.end_signin(agent, page_only=True))     # that session ends: the agent goes on
+        self.assertEqual(self.store.permissions(agent, ["api"])[0], 200)
+        self.assertTrue(self.store.end_signin(page, page_only=True))
+        self.assertEqual(self.store.permissions(page, ["api"])[0], 401)
+        self.assertTrue(self.store.end_signin(agent))                      # a revoked client still ends it
+
+    def test_a_sign_in_token_ends_by_its_hash_and_a_key_does_not(self):
+        key = self.store.add("ann@example.com", ["api"])
+        self.store.set_password("ann@example.com", "correct horse battery")
+        agent = self.store.login("ann@example.com", "correct horse battery")
+        self.assertFalse(self.store.end_signin_hash(users._hash(key)))
+        self.assertFalse(self.store.end_signin_hash("0" * 64))
+        self.assertTrue(self.store.end_signin_hash(users._hash(agent)))
+        self.assertEqual(self.store.permissions(agent, ["api"])[0], 401)
+        self.assertEqual(self.store.permissions(key, ["api"])[0], 200)
+
     def test_a_page_sign_in_token_that_no_session_ended_goes_when_idle(self):
         self.store.add("ann@example.com", ["api"], key=False)
         self.store.set_password("ann@example.com", "correct horse battery")
@@ -299,16 +321,16 @@ class StoreTest(unittest.TestCase):
 
 
 class HttpTest(unittest.TestCase):
-    """kb-http answers both webhooks itself and shows the Users tab to an admin of the store."""
+    """ki-http answers both webhooks itself and shows the Users tab to an admin of the store."""
 
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.patches = [mock.patch.object(kb_core, "KB", cls.tmp.name),
-                       mock.patch.object(kb_core, "GRAPH", os.path.join(cls.tmp.name, "graph.json")),
-                       mock.patch.object(kb_core, "PROJECTS", {"api": [], "web": []}),
-                       mock.patch.object(kb_core, "warm_qmd", lambda: None),
-                       mock.patch.dict(os.environ, {"KB_ADDONS": "none"}),
+        cls.patches = [mock.patch.object(ki_core, "KI", cls.tmp.name),
+                       mock.patch.object(ki_core, "GRAPH", os.path.join(cls.tmp.name, "graph.json")),
+                       mock.patch.object(ki_core, "PROJECTS", {"api": [], "web": []}),
+                       mock.patch.object(ki_core, "warm_qmd", lambda: None),
+                       mock.patch.dict(os.environ, {"KI_ADDONS": "none"}),
                        mock.patch.object(plugins, "access", lambda enabled: users),   # the plugin is installed and on
                        mock.patch.object(users, "STORE", users.Store(os.path.join(cls.tmp.name, "users.json"))),
                        mock.patch.object(users, "mail_config", lambda core=None: dict(cls.cfg)),
@@ -322,12 +344,12 @@ class HttpTest(unittest.TestCase):
         cls.boss = cls.store.add("boss", "*", admin=True)
         cls.ann = cls.store.add("ann", ["api"])
         # The server asks itself: bind first, then point the two webhooks at the bound port.
-        auth = kb_http.Authenticator(url="http://127.0.0.1:1/unset", ttl=60)
-        env = {"KB_LOGIN_URL": "http://127.0.0.1:1/unset"}
-        cls.srv = kb_http.make_server("127.0.0.1", 0, auth, None, oauth_env=env, admins=set())
+        auth = ki_http.Authenticator(url="http://127.0.0.1:1/unset", ttl=60)
+        env = {"KI_LOGIN_URL": "http://127.0.0.1:1/unset"}
+        cls.srv = ki_http.make_server("127.0.0.1", 0, auth, None, oauth_env=env, admins=set())
         cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
         auth.url = f"{cls.base}/local/permissions"
-        env["KB_LOGIN_URL"] = f"{cls.base}/local/login"
+        env["KI_LOGIN_URL"] = f"{cls.base}/local/login"
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
 
     @classmethod
@@ -340,7 +362,7 @@ class HttpTest(unittest.TestCase):
 
     def setUp(self):
         # Requests of this machine count against the password limit: a fresh limit per test.
-        self.srv.RequestHandlerClass.login_limit = kb_http.admin.login_throttle()
+        self.srv.RequestHandlerClass.login_limit = ki_http.admin.login_throttle()
 
     def post_json(self, path, body, token=None):
         r = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), method="POST",
@@ -377,7 +399,7 @@ class HttpTest(unittest.TestCase):
         return re.search(r'name="csrf" value="([^"]+)"', page).group(1)
 
     def with_mail(self):
-        cfg = {"KB_SMTP_HOST": "smtp.test", "KB_SMTP_FROM": "kb@test", "KB_PUBLIC_URL": "https://kb.public.test/kb"}
+        cfg = {"KI_SMTP_HOST": "smtp.test", "KI_SMTP_FROM": "ki@test", "KI_PUBLIC_URL": "https://ki.public.test/ki"}
         type(self).cfg = cfg
         self.addCleanup(lambda: setattr(type(self), "cfg", {}))
         del self.mails[:]
@@ -391,7 +413,7 @@ class HttpTest(unittest.TestCase):
         self.wait_for_mail()
         (text,) = [t for name, t in self.mails if name == to][-1:]
         # The value is in the fragment: a browser never sends it, the page script puts it into the form.
-        url = re.search(r"https://kb\.public\.test/kb(/admin/reset#t=[A-Za-z0-9_-]+)", text).group(1)
+        url = re.search(r"https://ki\.public\.test/ki(/admin/reset#t=[A-Za-z0-9_-]+)", text).group(1)
         value = url.split("t=")[1]
         return f"/admin/reset?t={value}", value    # the form of an older link: the server still reads it
 
@@ -443,7 +465,7 @@ class HttpTest(unittest.TestCase):
         self.wait_for_mail()
         self.assertEqual([to for to, _ in self.mails], ["lena@example.com"])
         self.assertNotIn("evil.test", self.mails[0][1])
-        self.assertIn("https://kb.public.test/kb/admin/reset#t=", self.mails[0][1])
+        self.assertIn("https://ki.public.test/ki/admin/reset#t=", self.mails[0][1])
         self.assertNotIn("reset?t=", self.mails[0][1])      # nothing in a query that an access log keeps
 
     def test_without_mail_there_is_no_forgot_and_an_admin_gives_a_key(self):
@@ -452,7 +474,7 @@ class HttpTest(unittest.TestCase):
         _, _, page = self.req(anon, "POST", "/admin/forgot", {"username": "ann"})
         self.assertIn("sends no mail", page)
         self.assertEqual(self.mails, [])
-        type(self).cfg = {"KB_SMTP_HOST": "smtp.test", "KB_SMTP_FROM": "kb@test"}       # mail, but no public address
+        type(self).cfg = {"KI_SMTP_HOST": "smtp.test", "KI_SMTP_FROM": "ki@test"}       # mail, but no public address
         self.addCleanup(lambda: setattr(type(self), "cfg", {}))
         _, _, page = self.req(anon, "POST", "/admin/forgot", {"username": "ann"})
         self.assertIn("sends no mail", page)
@@ -479,7 +501,7 @@ class HttpTest(unittest.TestCase):
             self.assertEqual(self.post_json("/local/login", {"username": "nina@example.com", "password": "nope nope nope"})[0], 401)
         self.assertEqual(self.post_json("/local/login", {"username": "nina@example.com", "password": "one long password"})[0], 429)
         lines = []
-        with mock.patch.object(kb_http, "log", lines.append):
+        with mock.patch.object(ki_http, "log", lines.append):
             self.req(self.client(), "GET", "/admin/reset?t=SECRETVALUE123")
         self.assertTrue(lines)
         self.assertNotIn("SECRETVALUE123", " ".join(lines))
@@ -495,7 +517,7 @@ class HttpTest(unittest.TestCase):
         # The permission webhook answers this server only (in-process); from the network it is closed.
         self.assertEqual(self.post_json("/local/permissions", {"protocol": 1, "projects": ["api", "web"]}, self.ann)[0],
                          403)
-        self.assertEqual(users.permissions(self.ann, ["api", "web"], kb_core),
+        self.assertEqual(users.permissions(self.ann, ["api", "web"], ki_core),
                          (200, {"user": {"name": "ann"}, "projects": ["api"]}))
         init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
         self.assertEqual(self.post_json("/mcp", init, self.ann)[0], 200)
@@ -535,8 +557,8 @@ class HttpTest(unittest.TestCase):
         self.assertNotIn(">Users<", page)                       # the tabs of a member: no admin tab
         self.assertNotIn(">Usage<", page)
         self.assertIn(">My tokens<", page)
-        self.assertIn("/local/login", page)                     # kb-login gets the address of this server
-        status, _, _ = self.req(c, "GET", "/admin/howto/kb.md")
+        self.assertIn("/local/login", page)                     # ki-login gets the address of this server
+        status, _, _ = self.req(c, "GET", "/admin/howto/ki.md")
         self.assertEqual(status, 200)                           # a member downloads the skills too
 
     def test_a_person_makes_and_removes_the_own_tokens(self):
@@ -666,6 +688,58 @@ class ProjectsFromForm(unittest.TestCase):
         self.assertEqual(users.projects_from_form({"pick": "1", "p:*": "on"}, known), "*")
         self.assertEqual(users.projects_from_form({"pick": "1"}, known), [])
         self.assertEqual(users.projects_from_form({"projects": "api, web"}, known), ["api", "web"])
+
+
+
+class LogoutErrors(unittest.TestCase):
+    """bin/oauth.py keeps a pending upstream logout until the callback returns without an error. With
+    `raise_errors` the plugin lets a failure of its store reach the caller; without it, as before, it only
+    warns."""
+
+    def broken_store(self):
+        class Broken:
+            def end_signin(self, *a, **kw):
+                raise OSError("disk full")
+            end_signin_hash = end_signin
+        return mock.patch.object(users, "store", lambda core=None: Broken())
+
+    def test_a_failure_reaches_the_caller_only_when_asked(self):
+        with self.broken_store(), mock.patch.object(users, "_warn_once"):
+            users.logout("t", None)
+            users.logout_hash("d", None)
+            with self.assertRaises(OSError):
+                users.logout("t", None, raise_errors=True)
+            with self.assertRaises(OSError):
+                users.logout_hash("d", None, raise_errors=True)
+
+
+
+class DroppedTokenForgets(unittest.TestCase):
+    """Round 3, item J: when the users store cannot end a dropped token, ki-http still forgets its cached
+    permission answers: the error goes on to bin/oauth.py, the cache never outlives the logout attempt."""
+
+    def test_forget_runs_also_when_the_logout_fails(self):
+        class Broken:
+            @staticmethod
+            def logout(token, core, raise_errors=False):
+                raise OSError("disk full")
+            logout_hash = logout
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(ki_core, "KI", d):
+            auth = ki_http.Authenticator(url="http://127.0.0.1:1/unset", ttl=60)
+            env = {"KI_LOGIN_URL": "http://127.0.0.1:1/unset"}
+            srv = ki_http.make_server("127.0.0.1", 0, auth, None, oauth_env=env, admins=set(), access=Broken)
+            try:
+                env["KI_LOGIN_URL"] = f"http://127.0.0.1:{srv.server_address[1]}/local/login"
+                forgot = []
+                with mock.patch.object(auth, "forget", lambda: forgot.append(1)):
+                    oauth = srv.RequestHandlerClass.oauth
+                    with self.assertRaises(OSError):
+                        oauth.on_drop("tok")
+                    with self.assertRaises(OSError):
+                        oauth.on_drop_tid("digest")
+                self.assertEqual(forgot, [1, 1])
+            finally:
+                srv.server_close()
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ import os
 import tempfile
 import unittest
 
-from _kbtest import BIN  # noqa: F401
+from _kitest import BIN  # noqa: F401
 
 from usage import Usage
 
@@ -19,8 +19,8 @@ class Counters(unittest.TestCase):
         self.path = os.path.join(self.tmp.name, "logs", "usage-local.json")
 
     def test_two_processes_add_up(self):
-        a = Usage(self.path)    # kb-api
-        b = Usage(self.path)    # a Claude session's kb-mcp, open at the same time
+        a = Usage(self.path)    # ki-api
+        b = Usage(self.path)    # a Claude session's ki-mcp, open at the same time
         for _ in range(3):
             a.record("search", "local", {"q": "x"}, True, 0.5)
         for _ in range(2):

@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
-"""MCP JSON-RPC over HTTP, shared by bin/kb-http (the team server) and bin/kb_api.py (the local API).
+"""MCP JSON-RPC over HTTP, shared by bin/ki-http (the team server) and bin/ki_api.py (the local API).
 
 One place decides what a message gets: a notification (no `id`) runs nothing and gets no answer, a
 message without `"jsonrpc": "2.0"` is an invalid request, a fault inside a tool is an error answer of
 that message, and a fault outside a tool is an internal error of that message. A batch has at most
 MAX_BATCH messages, checked before anything runs, and its answers stop at MAX_RESPONSE bytes: the
 messages after that get an error answer and do not run. So one request cannot make the server build a
-reply of hundreds of megabytes (16 000 `tools/list` fit into a 750 KB body).
+reply of hundreds of megabytes (16 000 `tools/list` fit into a 750 KI body).
 """
 from __future__ import annotations
+import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import json
 import sys
 import time
 from http.server import ThreadingHTTPServer
 
-import kb_core
+import ki_core
 
 SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 MAX_BATCH = 50                      # messages in one batch
@@ -25,7 +26,7 @@ CLIENT_GONE = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 
 
 class QuietServer(ThreadingHTTPServer):
-    """The HTTP server of kb-http and kb-api. A client that closes its connection before the answer is
+    """The HTTP server of ki-http and ki-api. A client that closes its connection before the answer is
     written (an agent that stopped, a browser tab that went away) is not a fault of the server: it gets
     one log line. Every other exception keeps the traceback of the standard library."""
 
@@ -85,12 +86,12 @@ def _handle(msg, call, instructions, extra_tools, extra_calls, on_call, on_initi
         return rpc_result(mid, {
             "protocolVersion": proto,
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "kb", "version": kb_core.VERSION, "apiContract": kb_core.API_CONTRACT},
+            "serverInfo": {"name": "ki", "version": ki_core.VERSION, "apiContract": ki_core.API_CONTRACT},
             "instructions": instructions()})
     if method == "ping":
         return rpc_result(mid, {})
     if method == "tools/list":
-        return rpc_result(mid, {"tools": [*kb_core.tools(), *extra_tools]})
+        return rpc_result(mid, {"tools": [*ki_core.tools(), *extra_tools]})
     if method == "tools/call":
         if not isinstance(params, dict):
             return rpc_error(mid, -32602, "params must be an object")
@@ -99,14 +100,14 @@ def _handle(msg, call, instructions, extra_tools, extra_calls, on_call, on_initi
             return rpc_error(mid, -32602, "name must be a string")
         if name in extra_calls:
             return rpc_result(mid, {"content": [{"type": "text", "text": extra_calls[name](args)}], "isError": False})
-        if name not in kb_core.TOOLS_BY_NAME:
+        if name not in ki_core.TOOLS_BY_NAME:
             return rpc_error(mid, -32602, f"unknown tool: {name}")
         if not isinstance(args, dict):
             return rpc_error(mid, -32602, "arguments must be an object")
-        t0 = time.monotonic()  # kb_core limits the processes at once (KB_MAX_*_JOBS, bounded wait)
+        t0 = time.monotonic()  # ki_core limits the processes at once (KI_MAX_*_JOBS, bounded wait)
         try:
             text, err = call(name, args), False
-        except kb_core.ToolError as e:
+        except ki_core.ToolError as e:
             text, err = f"(error: {e})", True
         except Exception as e:  # noqa: BLE001 — a fault in a tool is an error answer, not a dropped socket
             log(f"call tool={name} failed: {type(e).__name__}: {str(e)[:200]}")

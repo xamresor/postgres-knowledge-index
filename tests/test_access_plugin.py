@@ -1,5 +1,5 @@
-"""An access plugin: a plugin that answers the two webhooks of the access protocol itself, so kb-http
-needs no separate webhook service. Covers the slot in the core (bin/plugins.py, bin/kb-http)."""
+"""An access plugin: a plugin that answers the two webhooks of the access protocol itself, so ki-http
+needs no separate webhook service. Covers the slot in the core (bin/plugins.py, bin/ki-http)."""
 from __future__ import annotations
 
 import importlib.util
@@ -12,11 +12,11 @@ import urllib.error
 import urllib.request
 from unittest import mock
 
-from _kbtest import BIN  # noqa: F401
+from _kitest import BIN  # noqa: F401
 
-import kb_core
+import ki_core
 import plugins
-from test_oauth import kb_http
+from test_oauth import ki_http
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -58,19 +58,19 @@ class Slot(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.patches = [mock.patch.object(kb_core, "KB", cls.tmp.name),
-                       mock.patch.object(kb_core, "PROJECTS", {"api": [], "web": []}),
-                       mock.patch.object(kb_core, "warm_qmd", lambda: None),
-                       mock.patch.dict(os.environ, {"KB_ADDONS": "none"})]
+        cls.patches = [mock.patch.object(ki_core, "KI", cls.tmp.name),
+                       mock.patch.object(ki_core, "PROJECTS", {"api": [], "web": []}),
+                       mock.patch.object(ki_core, "warm_qmd", lambda: None),
+                       mock.patch.dict(os.environ, {"KI_ADDONS": "none"})]
         for p in cls.patches:
             p.start()
-        auth = kb_http.Authenticator(url="http://127.0.0.1:1/unset", ttl=0)
-        env = {"KB_LOGIN_URL": "http://127.0.0.1:1/unset"}
-        cls.srv = kb_http.make_server("127.0.0.1", 0, auth, None, oauth_env=env, admins=set(), access=FakeAccess)
+        auth = ki_http.Authenticator(url="http://127.0.0.1:1/unset", ttl=0)
+        env = {"KI_LOGIN_URL": "http://127.0.0.1:1/unset"}
+        cls.srv = ki_http.make_server("127.0.0.1", 0, auth, None, oauth_env=env, admins=set(), access=FakeAccess)
         cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
         auth.url = f"{cls.base}/local/permissions"
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
-        cls.plain = kb_http.make_server("127.0.0.1", 0, kb_http.Authenticator(url="http://127.0.0.1:1/x", ttl=0),
+        cls.plain = ki_http.make_server("127.0.0.1", 0, ki_http.Authenticator(url="http://127.0.0.1:1/x", ttl=0),
                                         None, oauth_env=env, admins=set(), access=False)
         cls.plain_base = f"http://127.0.0.1:{cls.plain.server_address[1]}"
         threading.Thread(target=cls.plain.serve_forever, daemon=True).start()

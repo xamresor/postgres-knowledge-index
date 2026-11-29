@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""bin/warm.py and its use in kb_core: long-lived graphify and qmd, with the old path as fallback."""
+"""bin/warm.py and its use in ki_core: long-lived graphify and qmd, with the old path as fallback."""
 from __future__ import annotations
 
 import json
@@ -9,23 +9,23 @@ import tempfile
 import unittest
 from unittest import mock
 
-from _kbtest import BIN
+from _kitest import BIN
 
-import kb_core
+import ki_core
 import warm
 
 
 class Formatting(unittest.TestCase):
     def test_hits_in_the_cli_layout_that_the_access_filter_reads(self):
-        text = warm.format_hits([{"file": "kb-web/a.md", "line": 46, "docid": "#ab12", "title": "A",
+        text = warm.format_hits([{"file": "ki-web/a.md", "line": 46, "docid": "#ab12", "title": "A",
                                   "score": 0.5, "snippet": "46: @@ -45,4 @@\n47: | x |"}])
-        self.assertTrue(text.startswith("qmd://kb-web/a.md:46 #ab12\nTitle: A\nScore:  50%"))
+        self.assertTrue(text.startswith("qmd://ki-web/a.md:46 #ab12\nTitle: A\nScore:  50%"))
         self.assertIn("\n| x |", text)                     # line numbers dropped
         self.assertEqual(warm.format_hits([]), "No results found.")
 
     def test_searches_follow_the_mode(self):
-        self.assertEqual(kb_core._searches({"mode": "lex"}, "a b")[0], [{"type": "lex", "query": "a b"}])
-        searches, intent = kb_core._searches({}, "order status buttons")
+        self.assertEqual(ki_core._searches({"mode": "lex"}, "a b")[0], [{"type": "lex", "query": "a b"}])
+        searches, intent = ki_core._searches({}, "order status buttons")
         self.assertIn({"type": "vec", "query": "order status buttons"}, searches)
         self.assertIn({"type": "lex", "query": "order"}, searches)
         self.assertEqual(intent, "order status buttons")
@@ -38,41 +38,41 @@ class Fallback(unittest.TestCase):
             self.assertIsNone(warm.qmd())
 
     def test_no_qmd_worker_before_the_first_build(self):
-        # `qmd mcp` picks its index at start: started before `<kb>/.qmd` exists, it keeps the empty
-        # global index (the Docker order: the server is up before `kb build`).
-        with tempfile.TemporaryDirectory() as kb, mock.patch.object(warm, "ENABLED", True), \
+        # `qmd mcp` picks its index at start: started before `<ki>/.qmd` exists, it keeps the empty
+        # global index (the Docker order: the server is up before `ki build`).
+        with tempfile.TemporaryDirectory() as ki, mock.patch.object(warm, "ENABLED", True), \
                 mock.patch.object(warm, "_qmd", None), mock.patch.object(warm, "QmdWorker") as worker:
-            self.assertIsNone(warm.qmd(kb))
+            self.assertIsNone(warm.qmd(ki))
             worker.assert_not_called()
-            os.makedirs(os.path.join(kb, ".qmd"))
-            open(os.path.join(kb, ".qmd", "index.yml"), "w").close()
-            self.assertIs(warm.qmd(kb), worker.return_value)
+            os.makedirs(os.path.join(ki, ".qmd"))
+            open(os.path.join(ki, ".qmd", "index.yml"), "w").close()
+            self.assertIs(warm.qmd(ki), worker.return_value)
 
     def test_graph_worker_failure_falls_back_to_a_process(self):
         dead = mock.Mock(run=mock.Mock(return_value=None))
         with mock.patch.object(warm, "graph", return_value=dead), \
-                mock.patch.object(kb_core.warm, "run_capped", return_value=(0, "from cli", "", False)) as sp:
-            self.assertEqual(kb_core.run(["graphify", "explain", "X", "--graph", "/g.json"]), "from cli")
+                mock.patch.object(ki_core.warm, "run_capped", return_value=(0, "from cli", "", False)) as sp:
+            self.assertEqual(ki_core.run(["graphify", "explain", "X", "--graph", "/g.json"]), "from cli")
             sp.assert_called_once()
 
     def test_graph_worker_answer_skips_the_process(self):
         alive = mock.Mock(run=mock.Mock(return_value="  warm answer \n"))
         with mock.patch.object(warm, "graph", return_value=alive), \
-                mock.patch.object(kb_core.warm, "run_capped") as sp:
-            self.assertEqual(kb_core.run(["graphify", "path", "A", "B", "--graph", "/g.json"]), "warm answer")
+                mock.patch.object(ki_core.warm, "run_capped") as sp:
+            self.assertEqual(ki_core.run(["graphify", "path", "A", "B", "--graph", "/g.json"]), "warm answer")
             sp.assert_not_called()
 
     def test_other_commands_never_use_the_worker(self):
         alive = mock.Mock(run=mock.Mock(return_value="warm"))
         with mock.patch.object(warm, "graph", return_value=alive), \
-                mock.patch.object(kb_core.warm, "run_capped", return_value=(0, "cli", "", False)):
-            self.assertEqual(kb_core.run(["graphify", "merge-graphs", "a", "b"]), "cli")
+                mock.patch.object(ki_core.warm, "run_capped", return_value=(0, "cli", "", False)):
+            self.assertEqual(ki_core.run(["graphify", "merge-graphs", "a", "b"]), "cli")
             alive.run.assert_not_called()
 
     def test_docs_explain_stays_on_the_cli(self):
         worker = mock.Mock()
         with mock.patch.object(warm, "qmd", return_value=worker):
-            self.assertIsNone(kb_core._docs_warm({"explain": True}, "x"))
+            self.assertIsNone(ki_core._docs_warm({"explain": True}, "x"))
             worker.query.assert_not_called()
 
 
@@ -157,7 +157,7 @@ class RewarmAfterRebuild(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.graph = os.path.join(self.tmp.name, "graph.json")
-        self.mark = os.path.join(self.tmp.name, ".kb-post-manifest")
+        self.mark = os.path.join(self.tmp.name, ".ki-post-manifest")
         for p in (self.graph, self.mark):
             with open(p, "w") as f:
                 f.write("{}")
@@ -232,24 +232,24 @@ class KeepLoaded(unittest.TestCase):
         self.assertGreater(w.used, warm.time.monotonic() - 5)
 
     def test_the_interval_comes_from_the_environment(self):
-        with mock.patch.dict(os.environ, {"KB_WARM_KEEPALIVE": "0"}):
+        with mock.patch.dict(os.environ, {"KI_WARM_KEEPALIVE": "0"}):
             self.assertEqual(warm.keepalive_seconds(), 0)
-        with mock.patch.dict(os.environ, {"KB_WARM_KEEPALIVE": "junk"}):
+        with mock.patch.dict(os.environ, {"KI_WARM_KEEPALIVE": "junk"}):
             self.assertEqual(warm.keepalive_seconds(), 240)
-        with mock.patch.dict(os.environ, {"KB_WARM_KEEPALIVE": "90"}):
+        with mock.patch.dict(os.environ, {"KI_WARM_KEEPALIVE": "90"}):
             self.assertEqual(warm.keepalive_seconds(), 90)
 
     def test_off_means_no_thread(self):
-        with mock.patch.dict(os.environ, {"KB_WARM_KEEPALIVE": "0"}), mock.patch.object(warm, "ENABLED", True), \
+        with mock.patch.dict(os.environ, {"KI_WARM_KEEPALIVE": "0"}), mock.patch.object(warm, "ENABLED", True), \
                 mock.patch.object(warm, "_keepalive_on", False), \
                 mock.patch.object(warm.threading, "Thread") as thread:
-            warm.start_keepalive("/kb")
+            warm.start_keepalive("/ki")
             thread.assert_not_called()
 
     def test_one_thread_however_often_it_is_asked(self):
-        with mock.patch.dict(os.environ, {"KB_WARM_KEEPALIVE": "240"}), mock.patch.object(warm, "ENABLED", True), \
+        with mock.patch.dict(os.environ, {"KI_WARM_KEEPALIVE": "240"}), mock.patch.object(warm, "ENABLED", True), \
                 mock.patch.object(warm, "_keepalive_on", False), \
                 mock.patch.object(warm.threading, "Thread") as thread:
-            warm.start_keepalive("/kb")
-            warm.start_keepalive("/kb")
+            warm.start_keepalive("/ki")
+            warm.start_keepalive("/ki")
             thread.assert_called_once()

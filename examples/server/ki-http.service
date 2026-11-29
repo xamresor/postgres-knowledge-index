@@ -1,0 +1,37 @@
+# systemd unit for the shared KI MCP server (bin/ki-http). A template: replace /srv/ki, the user,
+# and the auth endpoint with yours.
+# Install: sudo cp ki-http.service /etc/systemd/system/
+#          sudo systemctl daemon-reload && sudo systemctl enable --now ki-http
+[Unit]
+Description=Code knowledge base MCP server over HTTP (ki-http)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ki
+Group=ki
+WorkingDirectory=/srv/ki
+Environment=PATH=/srv/ki/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HOME=/srv/ki
+Environment=KI_SERVER=on
+Environment=KI_PERMISSION_URL=https://api.example.com/ki/permissions
+Environment=KI_LOGIN_URL=https://api.example.com/ki/login
+Environment=KI_HTTP_HOST=127.0.0.1
+Environment=KI_HTTP_PORT=8790
+Environment=KI_DOCS_MODE=light
+Environment=KI_MAX_GRAPH_JOBS=3
+Environment=KI_MAX_DOCS_JOBS=1
+ExecStart=/usr/bin/python3 /srv/ki/bin/ki-http
+Restart=on-failure
+RestartSec=5
+# The limits cover the server and its graphify/qmd child processes.
+MemoryHigh=1536M
+MemoryMax=2G
+TasksMax=128
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

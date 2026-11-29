@@ -19,7 +19,7 @@ import unittest
 from collections import Counter
 from unittest import mock
 
-from _kbtest import BIN, load_script
+from _kitest import BIN, load_script
 
 import parsers  # noqa: E402
 from parsers import office  # noqa: E402
@@ -54,7 +54,7 @@ case "$1" in
   update) mkdir -p "$2/graphify-out"
           echo '{"directed": true, "multigraph": false, "graph": {}, "nodes": [{"id": "new::n", "label": "n"}], "links": []}' > "$2/graphify-out/graph.json" ;;
   merge-graphs) first="$2"; while [ "$#" -gt 0 ] && [ "$1" != --out ]; do shift; done; cp "$first" "$2" ;;
-  cluster-only) [ -f "$KB_HOME/graphify-out/graph.json" ] && cp "$KB_HOME/graphify-out/graph.json" "$FAKE_SEEN"
+  cluster-only) [ -f "$KI_HOME/graphify-out/graph.json" ] && cp "$KI_HOME/graphify-out/graph.json" "$FAKE_SEEN"
                 [ -n "$FAKE_FAIL" ] && exit 1
                 out="$2/graphify-out"
                 while [ "$#" -gt 0 ]; do [ "$1" = --graph ] && out=$(dirname "$2"); shift; done
@@ -64,14 +64,14 @@ exit 0
 """
 
 
-class KbCase(unittest.TestCase):
-    """bin/kb in a temp KB_HOME with a fake graphify and qmd."""
+class KiCase(unittest.TestCase):
+    """bin/ki in a temp KI_HOME with a fake graphify and qmd."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.d = d = self._tmp.name
-        self.home, self.fake = os.path.join(d, "kb"), os.path.join(d, "fakebin")
+        self.home, self.fake = os.path.join(d, "ki"), os.path.join(d, "fakebin")
         self.src = os.path.join(d, "app", "src")
         write(os.path.join(self.src, "a.py"), "x = 1\n")
         os.makedirs(self.home)
@@ -80,19 +80,19 @@ class KbCase(unittest.TestCase):
         self.log = os.path.join(d, "calls.log")
         self.seen = os.path.join(d, "seen.json")
         open(self.log, "w").close()
-        self.env = {**os.environ, "KB_HOME": self.home, "FAKE_LOG": self.log, "FAKE_SEEN": self.seen,
-                    "KB_ADDONS": "none", "PATH": self.fake + os.pathsep + os.environ["PATH"]}
-        self.env.pop("KB_ROUTES_DIR", None)
+        self.env = {**os.environ, "KI_HOME": self.home, "FAKE_LOG": self.log, "FAKE_SEEN": self.seen,
+                    "KI_ADDONS": "none", "PATH": self.fake + os.pathsep + os.environ["PATH"]}
+        self.env.pop("KI_ROUTES_DIR", None)
         self.config(f'[[project]]\nname = "one"\ncode = ["{self.src}"]\n')
         self.out = os.path.join(self.home, "graphify-out")
         self.lock = os.path.join(self.home, "logs", "update.lock")
 
     def config(self, text: str) -> None:
-        write(os.path.join(self.home, "kb.projects.toml"), text)
+        write(os.path.join(self.home, "ki.projects.toml"), text)
 
-    def kb(self, cmd: str = "graph", **extra) -> subprocess.CompletedProcess:
+    def ki(self, cmd: str = "graph", **extra) -> subprocess.CompletedProcess:
         open(self.log, "w").close()
-        return subprocess.run(["bash", os.path.join(BIN, "kb"), cmd], env={**self.env, **extra},
+        return subprocess.run(["bash", os.path.join(BIN, "ki"), cmd], env={**self.env, **extra},
                               capture_output=True, text=True, timeout=120)
 
     def ok(self, p: subprocess.CompletedProcess) -> subprocess.CompletedProcess:
@@ -111,41 +111,41 @@ class KbCase(unittest.TestCase):
         self.fail("the lock holder did not take the lock")
 
 
-# --- 1. bin/kb takes the build lock ----------------------------------------------------------------
-class BuildLock(KbCase):
+# --- 1. bin/ki takes the build lock ----------------------------------------------------------------
+class BuildLock(KiCase):
     def test_a_build_while_another_holds_the_lock_stops_with_busy(self):
         self.hold_lock()
-        for cmd in ("graph", "update", "build", "label", "kb"):
+        for cmd in ("graph", "update", "build", "label", "docs"):
             with self.subTest(cmd=cmd):
-                p = self.kb(cmd)
+                p = self.ki(cmd)
                 self.assertEqual(p.returncode, 75, p.stderr)
                 self.assertIn("busy", p.stderr)
                 self.assertEqual(read(self.log), "")              # graphify never ran
         self.assertFalse(os.path.exists(os.path.join(self.out, "graph.json")))
 
     def test_a_build_started_by_the_lock_holder_runs(self):
-        # kb-refresh holds the lock on fd 8 and runs bin/kb: the child shares that lock.
+        # ki-refresh holds the lock on fd 8 and runs bin/ki: the child shares that lock.
         os.makedirs(os.path.dirname(self.lock), exist_ok=True)
         p = subprocess.run(["bash", "-c", 'exec 8>"$1"; flock -n 8 || exit 9; bash "$2" graph',
-                            "_", self.lock, os.path.join(BIN, "kb")],
+                            "_", self.lock, os.path.join(BIN, "ki")],
                            env=self.env, capture_output=True, text=True, timeout=120)
         self.ok(p)
         self.assertTrue(os.path.isfile(os.path.join(self.out, "graph.json")))
 
     def test_the_version_needs_no_lock(self):
         self.hold_lock()
-        self.ok(self.kb("--version"))
+        self.ok(self.ki("--version"))
 
 
 # --- 3. graph.json is replaced in one step ---------------------------------------------------------
-class AtomicGraph(KbCase):
+class AtomicGraph(KiCase):
     def setUp(self):
         super().setUp()
         self.graph = os.path.join(self.out, "graph.json")
         write(self.graph, json.dumps({"nodes": [{"id": "old::n", "label": "n"}], "links": []}))
 
     def test_readers_see_the_old_graph_until_the_new_one_is_complete(self):
-        self.ok(self.kb())
+        self.ok(self.ki())
         self.assertEqual(json.loads(read(self.seen))["nodes"][0]["id"], "old::n")  # during clustering
         ids = {n["id"] for n in json.loads(read(self.graph))["nodes"]}
         self.assertIn("one::new::n", ids)
@@ -155,7 +155,7 @@ class AtomicGraph(KbCase):
 
     def test_a_failed_post_processing_leaves_the_served_graph_untouched(self):
         before = os.stat(self.graph)
-        p = self.kb(FAKE_FAIL="1")
+        p = self.ki(FAKE_FAIL="1")
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("kept the previous graph", p.stderr)
         after = os.stat(self.graph)
@@ -164,7 +164,7 @@ class AtomicGraph(KbCase):
 
 
 # --- 4. Route tables are regular files of a bounded size -------------------------------------------
-class RouteTableFile(KbCase):
+class RouteTableFile(KiCase):
     def setUp(self):
         super().setUp()
         self.routes = os.path.join(self.d, "routes")
@@ -174,7 +174,7 @@ class RouteTableFile(KbCase):
 
     def test_a_pipe_is_refused_without_blocking(self):
         os.mkfifo(os.path.join(self.routes, "one.json"))
-        p = self.kb(KB_ROUTES_DIR=self.routes)    # a blocked read would hit the 120 s timeout
+        p = self.ki(KI_ROUTES_DIR=self.routes)    # a blocked read would hit the 120 s timeout
         self.ok(p)
         self.assertIn("WARNING", p.stderr)
         self.assertEqual(read(self.table), "[]\n")
@@ -183,7 +183,7 @@ class RouteTableFile(KbCase):
         big = os.path.join(self.routes, "one.json")
         with open(big, "w") as fh:
             fh.truncate(65 * 2**20)              # sparse: no disk, no memory
-        p = self.kb(KB_ROUTES_DIR=self.routes)
+        p = self.ki(KI_ROUTES_DIR=self.routes)
         self.ok(p)
         self.assertIn("WARNING", p.stderr)
         self.assertEqual(read(self.table), "[]\n")
@@ -192,12 +192,12 @@ class RouteTableFile(KbCase):
         real = os.path.join(self.d, "elsewhere.json")
         write(real, '[{"method": "GET", "uri": "x", "action": "Closure"}]')
         os.symlink(real, os.path.join(self.routes, "one.json"))
-        self.ok(self.kb(KB_ROUTES_DIR=self.routes))
+        self.ok(self.ki(KI_ROUTES_DIR=self.routes))
         self.assertEqual(json.loads(read(self.table))[0]["uri"], "x")
 
 
 # --- 8. The post-build signature includes the `calls` folders --------------------------------------
-class CallsFolderSignature(KbCase):
+class CallsFolderSignature(KiCase):
     def test_a_change_in_a_calls_only_folder_reruns_the_merge(self):
         api_routes = os.path.join(self.d, "api.json")
         write(api_routes, "[]")
@@ -205,15 +205,15 @@ class CallsFolderSignature(KbCase):
         write(os.path.join(calls, "api.ts"), "apiFetch('/a')\n")
         self.config(f'[[project]]\nname = "one"\ncode = ["{self.src}"]\nroutes = "{api_routes}"\n'
                     f'[[project]]\nname = "fe"\ncalls = ["{calls}"]\nserves = ["one"]\n')
-        self.ok(self.kb("update"))
-        self.assertIn("Inputs unchanged", self.ok(self.kb("update")).stdout)
+        self.ok(self.ki("update"))
+        self.assertIn("Inputs unchanged", self.ok(self.ki("update")).stdout)
         write(os.path.join(calls, "api.ts"), "apiFetch('/a')\napiFetch('/bb')\n")
-        self.assertNotIn("Inputs unchanged", self.ok(self.kb("update")).stdout)
+        self.assertNotIn("Inputs unchanged", self.ok(self.ki("update")).stdout)
 
 
-# --- 2 and 7. kb-refresh: the lock, --force when busy, and its inputs -------------------------------
-class KbRefresh(unittest.TestCase):
-    """bin/kb-refresh in a copied package with a fake `kb` next to it."""
+# --- 2 and 7. ki-refresh: the lock, --force when busy, and its inputs -------------------------------
+class KiRefresh(unittest.TestCase):
+    """bin/ki-refresh in a copied package with a fake `ki` next to it."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -222,24 +222,24 @@ class KbRefresh(unittest.TestCase):
         self.pkg = os.path.join(d, "pkg")
         self.bin = os.path.join(self.pkg, "bin")
         os.makedirs(self.bin)
-        for f in ("kb-refresh", "paths.py"):
+        for f in ("ki-refresh", "paths.py", "ki_env.py"):
             shutil.copy2(os.path.join(BIN, f), self.bin)
         write(os.path.join(self.pkg, "VERSION"), "1.0.0\n")
-        self.log = os.path.join(d, "kb.log")
-        exe(os.path.join(self.bin, "kb"), f'#!/bin/sh\necho "$* force=${{KB_FORCE:-0}}" >> "{self.log}"\n')
-        self.home = os.path.join(d, "kb")
+        self.log = os.path.join(d, "ki.log")
+        exe(os.path.join(self.bin, "ki"), f'#!/bin/sh\necho "$* force=${{KI_FORCE:-0}}" >> "{self.log}"\n')
+        self.home = os.path.join(d, "ki")
         self.code = os.path.join(d, "code")
         os.makedirs(self.code)
         self.routes_file = os.path.join(d, "outside", "api.json")
         write(self.routes_file, "[]\n")
-        write(os.path.join(self.home, "kb.projects.toml"),
+        write(os.path.join(self.home, "ki.projects.toml"),
               f'[[project]]\nname = "one"\ncode = ["{self.code}"]\nroutes = "{self.routes_file}"\n')
-        self.env = {**os.environ, "KB_HOME": self.home}
-        self.env.pop("KB_ROUTES_DIR", None)
+        self.env = {**os.environ, "KI_HOME": self.home}
+        self.env.pop("KI_ROUTES_DIR", None)
         self.lock = os.path.join(self.home, "logs", "update.lock")
 
     def run_refresh(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["bash", os.path.join(self.bin, "kb-refresh"), *args], env=self.env,
+        return subprocess.run(["bash", os.path.join(self.bin, "ki-refresh"), *args], env=self.env,
                               capture_output=True, text=True, timeout=60)
 
     def builds(self) -> int:
@@ -279,7 +279,7 @@ class KbRefresh(unittest.TestCase):
     def test_hubs_an_outside_route_table_and_the_version_are_inputs(self):
         self.run_refresh()
         self.assertEqual(self.builds(), 1)
-        write(os.path.join(self.home, "kb.hubs.txt"), ".log()\n")
+        write(os.path.join(self.home, "ki.hubs.txt"), ".log()\n")
         self.run_refresh()
         self.assertEqual(self.builds(), 2)
         write(self.routes_file, '[{"uri": "x"}]\n')
@@ -363,16 +363,16 @@ class ExtractionCaps(unittest.TestCase):
 
     def test_the_output_is_cut_at_the_cap(self):
         self.pandoc("sys.stdout.write('word ' * 400000)")          # about 2 MB
-        with mock.patch.dict(os.environ, {"KB_EXTRACT_MAX_OUTPUT_MB": "0.5"}):
+        with mock.patch.dict(os.environ, {"KI_EXTRACT_MAX_OUTPUT_MB": "0.5"}):
             from pathlib import Path
             text = office.extract(Path(self.doc))
         self.assertLess(len(text), 600 * 1024)
-        self.assertIn("KB_EXTRACT_MAX_OUTPUT_MB", text)
+        self.assertIn("KI_EXTRACT_MAX_OUTPUT_MB", text)
 
     def test_a_tool_over_the_memory_cap_fails_instead_of_filling_the_memory(self):
         # 300 MB under a 100 MB cap: the allocation fails, the file is reported, nothing grows.
         self.pandoc("b = bytearray(300 * 2**20)\nsys.stdout.write('word ' * 100)")
-        with mock.patch.dict(os.environ, {"KB_EXTRACT_MAX_MEM_MB": "100"}):
+        with mock.patch.dict(os.environ, {"KI_EXTRACT_MAX_MEM_MB": "100"}):
             from pathlib import Path
             with self.assertRaises(parsers.ExtractError):
                 office.extract(Path(self.doc))

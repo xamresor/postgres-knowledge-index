@@ -1,0 +1,168 @@
+<script setup lang="ts">
+import { withBase } from 'vitepress'
+import AtlasThreadsStage from './AtlasThreadsStage.vue'
+</script>
+
+<template>
+  <div class="atlas-page">
+    <section class="atlas-hero" aria-labelledby="atlas-heading">
+      <ClientOnly><AtlasThreadsStage /></ClientOnly>
+      <header class="atlas-intro">
+        <h1 id="atlas-heading">Code search for AI agents</h1>
+        <p>
+          Across all your repos, over MCP. It sees which Vue screen calls which Laravel
+          endpoint, what breaks when a method changes, which doc explains it.
+        </p>
+        <ul class="atlas-pills" aria-label="Stack">
+          <li>Runs on your server</li>
+          <li>Postgres + pgvector</li>
+          <li>No API keys</li>
+        </ul>
+      </header>
+
+      <figure class="atlas-diagram">
+        <figcaption class="atlas-sr">MCP connects the frontend, API, and documentation.</figcaption>
+        <svg class="atlas-curves" viewBox="0 0 1000 104" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="atlas-g-left" x1="1" y1="0" x2="0" y2="0">
+              <stop offset="0" stop-color="var(--atlas-pink)"/><stop offset="1" stop-color="var(--atlas-violet)"/>
+            </linearGradient>
+            <linearGradient id="atlas-g-right" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0" stop-color="var(--atlas-pink)"/><stop offset="1" stop-color="var(--atlas-orange)"/>
+            </linearGradient>
+          </defs>
+          <path d="M488 46 C480 88 166.7 56 166.7 100" stroke="url(#atlas-g-left)"/>
+          <path d="M500 23 V100" stroke="var(--atlas-pink)"/>
+          <path d="M512 46 C520 88 833.3 56 833.3 100" stroke="url(#atlas-g-right)"/>
+        </svg>
+        <div class="atlas-node atlas-hub">MCP</div>
+        <ul class="atlas-leaves">
+          <li class="atlas-node atlas-frontend">Frontend</li>
+          <li class="atlas-node atlas-api">API</li>
+          <li class="atlas-node atlas-docs">Docs</li>
+        </ul>
+      </figure>
+
+      <div class="atlas-actions">
+        <a class="atlas-primary" :href="withBase('/getting-started')">Get started</a>
+        <a class="atlas-secondary" :href="withBase('/agent-setup')">Let your agent install it</a>
+      </div>
+    </section>
+
+    <section class="atlas-cards" aria-label="Features">
+      <article class="atlas-card">
+        <svg class="atlas-ico" viewBox="0 0 64 64" aria-hidden="true">
+          <g fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+            <rect x="6" y="10" width="16" height="10" rx="4"/><rect x="6" y="27" width="16" height="10" rx="4"/>
+            <rect x="6" y="44" width="16" height="10" rx="4"/>
+            <path d="M22 15c14 0 14 17 28 17M22 32h28M22 49c14 0 14-17 28-17"/>
+          </g>
+          <circle cx="52" cy="32" r="4" fill="var(--atlas-orange)"/>
+        </svg>
+        <div><h3>Across repositories</h3><p>API, frontend and admin <br>in one graph.</p></div>
+      </article>
+      <article class="atlas-card">
+        <svg class="atlas-ico" viewBox="0 0 64 64" aria-hidden="true">
+          <g fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="24" width="16" height="16" rx="5"/><rect x="24" y="24" width="16" height="16" rx="5"/>
+            <rect x="45" y="24" width="16" height="16" rx="5" stroke="var(--atlas-orange)"/>
+            <path d="M19 32h5M40 32h5"/>
+          </g>
+        </svg>
+        <div><h3>From call to controller</h3><p>From a fetch() in Vue <br>to the Laravel method.</p></div>
+      </article>
+      <article class="atlas-card">
+        <svg class="atlas-ico" viewBox="0 0 64 64" aria-hidden="true">
+          <g fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 6h22l10 10v14M14 6v46h16"/><path d="M22 22h14M22 31h10M22 40h6"/>
+            <circle cx="42" cy="44" r="9" stroke="var(--atlas-pink)"/><path d="m49 51 8 8" stroke="var(--atlas-pink)"/>
+          </g>
+        </svg>
+        <div><h3>Docs by meaning</h3><p>Ask in plain words, <br>get the doc page.</p></div>
+      </article>
+      <article class="atlas-card">
+        <svg class="atlas-ico" viewBox="0 0 64 64" aria-hidden="true">
+          <g fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8 32h12l6-18 10 36 6-18h14"/>
+          </g>
+        </svg>
+        <div><h3>Review a diff</h3><p>Paste a diff, see the callers, <br>routes and docs it hits.</p></div>
+      </article>
+      <article class="atlas-card">
+        <svg class="atlas-ico" viewBox="0 0 64 64" aria-hidden="true">
+          <g fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="14" cy="48" r="6"/><circle cx="50" cy="48" r="6"/><circle cx="32" cy="14" r="6"/>
+            <path d="M32 20v10M20 44l8-12M44 44l-8-12"/>
+          </g>
+        </svg>
+        <div><h3>Ways from A to B</h3><p>How one class reaches another, <br>shortest path first.</p></div>
+      </article>
+      <article class="atlas-card">
+        <svg class="atlas-ico" viewBox="0 0 64 64" aria-hidden="true">
+          <g fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="8" y="10" width="48" height="14" rx="4"/><rect x="8" y="30" width="48" height="14" rx="4"/>
+            <path d="M16 17h.01M16 37h.01M32 44v10M20 54h24"/>
+          </g>
+        </svg>
+        <div><h3>A team server</h3><p>One index for the team, <br>access per project.</p></div>
+      </article>
+    </section>
+
+    <section class="atlas-why" aria-labelledby="atlas-why-h">
+      <h2 id="atlas-why-h">What is it for?</h2>
+      <p class="atlas-why-lead">
+        Better context for AI. KI is one way to give an AI agent the context of a large system: it finds the right
+        place faster and keeps its bearings across many services and projects.
+      </p>
+      <figure class="atlas-why-chart">
+        <svg viewBox="0 -50 1300 430" role="img" aria-labelledby="atlas-why-t">
+          <title id="atlas-why-t">How much of a system an AI keeps in view: a chat sees one problem; KI keeps the context
+            of a company with many services and projects. Illustrative, not measured.</title>
+          <defs>
+            <linearGradient id="atlas-why-g" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0" stop-color="var(--atlas-violet)" /><stop offset="0.6" stop-color="var(--atlas-pink)" />
+              <stop offset="1" stop-color="var(--atlas-orange)" />
+            </linearGradient>
+          </defs>
+          <!-- axes -->
+          <path class="atlas-why-axis" d="M95 320 H1246 M95 320 V30" />
+          <text class="atlas-why-axislabel" x="95" y="360">One problem</text>
+          <text class="atlas-why-axislabel" x="1246" y="360" text-anchor="end">A company: many services and projects</text>
+          <text class="atlas-why-axislabel" x="-175" y="44" transform="rotate(-90)" text-anchor="middle">Context the AI keeps</text>
+          <!-- the curve -->
+          <path class="atlas-why-curve" d="M149 300 C 406 290, 569 250, 704 200 S 1029 70, 1178 52" />
+          <!-- points -->
+          <g class="atlas-why-pt"><circle cx="149" cy="300" r="7" /><text x="130" y="262">Chat</text>
+            <text class="atlas-why-sub" x="130" y="280">one problem, short context</text></g>
+          <g class="atlas-why-pt"><circle cx="447" cy="272" r="7" /><text x="425" y="230" text-anchor="end">IDE agent</text>
+            <text class="atlas-why-sub" x="425" y="248" text-anchor="end">the open repository</text></g>
+          <g class="atlas-why-pt"><circle cx="758" cy="178" r="7" /><text x="737" y="138" text-anchor="end">Code search tools</text>
+            <text class="atlas-why-sub" x="737" y="156" text-anchor="end">many repositories, mostly text</text></g>
+          <g class="atlas-why-pt atlas-why-ki"><circle cx="1178" cy="52" r="11" />
+            <text x="1205" y="-6" text-anchor="end">Knowledge Index</text>
+            <text class="atlas-why-sub" x="1205" y="14" text-anchor="end">services, APIs, docs: one picture</text></g>
+        </svg>
+        <figcaption>Illustrative, not a measurement.</figcaption>
+      </figure>
+    </section>
+
+    <section class="atlas-stack" aria-labelledby="atlas-stack-h">
+      <h2 id="atlas-stack-h">Two ways to install</h2>
+      <div class="atlas-stack-cols">
+        <div>
+          <h3>Run it yourself</h3>
+          <code class="atlas-code">docker compose up -d</code>
+          <p>Every file and step: <a :href="withBase('/docker')">Docker guide</a>.</p>
+        </div>
+        <div>
+          <h3>Or ask your agent</h3>
+          <div class="atlas-codes">
+            <a class="atlas-code" :href="withBase('/agent-setup')">/agent-setup</a>
+            <a class="atlas-code" href="/llms.txt" target="_self">llms.txt</a>
+          </div>
+          <p>Point your agent at this page. It installs KI and checks the result in one task.</p>
+        </div>
+      </div>
+    </section>
+  </div>
+</template>

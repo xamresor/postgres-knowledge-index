@@ -3,21 +3,29 @@
 
   code-mode       the `run_code` tool: agent programs in a sandbox (QuickJS in WebAssembly under Node)
   tool-multicall  the `batch` tool: several tool calls in one request
+  code-grep       the `code_grep` tool: exact text search; Postgres mode keeps a copy of the code text
+  docs-text       keeps the document text on the server (Postgres mode), for search snippets, `docs_get`
+                  and phrase search; off, the index holds no document text and no word positions
   fast-routes     `graph_routes` on rustworkx (Rust core) instead of networkx, 2-3x faster
   metrics         `GET /metrics` in the Prometheus format, for Prometheus, Grafana or PMM
   audit           the Audit tab of the admin pages and its sign-in / admin-action log
-  scip            `kb update` adds EXTRACTED `calls` edges from a SCIP index (scip-php), bin/link_scip.py
+  scip            `ki update` adds EXTRACTED `calls` edges from a SCIP index (scip-php), bin/link_scip.py
   datadict        the meaning of each table from a hand-written file per project (bin/datadict.py)
 
-Which are on: `<data>/addons.json` (written by `kb addon install|remove` and the Settings page of /admin),
-or KB_ADDONS (comma-separated, overrides the file; `KB_ADDONS=none` switches all off). An add-on that is
-off adds no tool, no page and no route, and `kb addon install` is the only thing that downloads its pieces.
+Which are on: `<data>/addons.json` (written by `ki addon install|remove` and the Settings page of /admin),
+or KI_ADDONS (comma-separated, overrides the file; `KI_ADDONS=none` switches all off). An add-on that is
+off adds no tool, no page and no route, and `ki addon install` is the only thing that downloads its pieces.
 
 The admin pages are part of the core since 2026-11-23: an old addons.json that still names `admin` works,
 the name is ignored (enabled() keeps only known names). set_enabled keeps every name of the file, also the
 name of a plugin whose folder is missing for a moment.
+
+With KI_DATABASE_URL set, the list is the table `addons` instead of addons.json (bin/pg_state.py): a switch
+is one transaction under a row lock, a reader asks for the save counter at most every PG_TTL seconds. While
+the database is down the last list read stays; with none read yet, no add-on is on (KI_ADDONS still wins).
 """
 from __future__ import annotations
+import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import contextlib
 import fcntl
@@ -25,6 +33,7 @@ import json
 import os
 import sys
 import threading
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import paths  # noqa: E402
@@ -32,24 +41,54 @@ import paths  # noqa: E402
 ADDONS = {
     "code-mode": "run_code: agent programs that call the tools, in a sandbox (needs Node 22+)",
     "tool-multicall": "batch: several tool calls in one request",
+    "code-grep": "code_grep: exact text search over the indexed code (the server keeps a copy of the "
+                 "code text in Postgres)",
+    "docs-text": "keep the document text on the server, for search snippets and docs_get (off: the index "
+                 "holds only paths, titles and term counts; Postgres mode)",
     "fast-routes": "graph_routes on rustworkx, 2-3x faster (needs graphify via uv or pipx)",
     "metrics": "GET /metrics for Prometheus, Grafana or PMM",
     "audit": "/admin/audit: sign-ins, admin actions and every tool call with user and argument",
-    "questions": "/admin/questions: the questions people asked, a label with the right answer for each, "
-                 "and the labelled ones as a golden set",
-    "scip": "kb update adds precise calls edges from a SCIP index (needs scip-php or a ready index.scip)",
+    "scip": "ki update adds precise calls edges from a SCIP index (needs scip-php or a ready index.scip)",
     "datadict": "data dictionary: the meaning of each table (term, grain, summable columns) from "
                 "datadict/<project>.toml, in search, graph_explain and problems",
 }
-TOOLS = {"run_code": "code-mode", "batch": "tool-multicall"}  # tool -> the add-on that brings it
+TOOLS = {"run_code": "code-mode", "batch": "tool-multicall", "code_grep": "code-grep"}  # tool -> the add-on that brings it
 # A switch of these takes effect after a restart of the server: the warm graph worker gets fast-routes in
-# its environment when it starts. Plugins are loaded once per process (kb_core, the access plugin of kb-http).
+# its environment when it starts. Plugins are loaded once per process (ki_core, the access plugin of ki-http).
 RESTART = {"fast-routes"}
 CORE = {"admin"}   # former add-ons that are part of the core now
+# Names of add-ons that are gone: an old addons.json or addons table may still hold them. enabled() keeps
+# only known names, so they are ignored; `ki addon off <name>` still clears the entry.
+REMOVED = {"questions"}
 
 _cache: dict = {}      # {"mtime": ..., "names": frozenset}: replaced in one assignment, never changed in place
 _cache_lock = threading.Lock()
 _write_lock = threading.Lock()   # set_enabled: read, change and write the file as one step
+PG_TTL = 2.0   # seconds a reader trusts the list it read from Postgres before it asks again
+
+
+def _pg() -> bool:
+    return bool(os.environ.get("KI_DATABASE_URL", "").strip())
+
+
+def _from_table() -> frozenset:
+    """Every name in the table `addons`, cached like _from_file (by the save counter, not an mtime)."""
+    global _cache
+    import pg_state
+    cache = _cache
+    now = time.monotonic()
+    if "pg" in cache and now - cache["pg"][0] < PG_TTL:
+        return cache["names"]
+    with _cache_lock:
+        try:
+            with pg_state.session() as db:
+                rev = pg_state.rev(db, "addons")
+                names = cache["names"] if "pg" in cache and cache["pg"][1] == rev else \
+                    frozenset(r[0] for r in db.execute("SELECT name FROM addons"))
+        except OSError:
+            return cache.get("names", frozenset())   # down: the last list read, or none
+        _cache = {"pg": (now, rev), "names": names}
+    return names
 
 
 @contextlib.contextmanager
@@ -84,6 +123,8 @@ def _from_file() -> frozenset:
     """Every name in addons.json, known or not. A plugin whose folder is missing for a moment (a deploy
     by copy) stays in the file: only `enabled()` drops the names that are not installed."""
     global _cache
+    if _pg():
+        return _from_table()
     path = state_file()
     try:
         mtime = os.path.getmtime(path)
@@ -104,7 +145,7 @@ def _from_file() -> frozenset:
 
 
 def enabled() -> set[str]:
-    env = os.environ.get("KB_ADDONS")
+    env = os.environ.get("KI_ADDONS")
     if env is not None:
         names = {n.strip() for n in env.split(",") if n.strip()}
         return set() if names == {"none"} else names & set(known())
@@ -120,6 +161,17 @@ def tool_on(tool: str) -> bool:
     return need is None or on(need)
 
 
+def gate(name: str, switching_on: bool = True) -> str | None:
+    """Why this add-on may not be switched on (or may not load), or None. Only the paid add-ons (BSL = True
+    in plugin.py) are gated: they need a license that covers them, or a personal-use declaration
+    (bin/license.py). The core add-ons are never gated."""
+    import plugins
+    if not plugins.is_bsl(name):
+        return None
+    import license
+    return license.refusal(name, switching_on)
+
+
 def needs_restart(name: str) -> bool:
     """True when a switch of this add-on takes effect only after a restart of the server."""
     import plugins
@@ -127,7 +179,7 @@ def needs_restart(name: str) -> bool:
 
 
 def _sandbox_dirs() -> list[str]:
-    """Where run_code's sandbox may be installed (kb_core.SANDBOX picks one of these)."""
+    """Where run_code's sandbox may be installed (ki_core.SANDBOX picks one of these)."""
     return [os.path.join(str(paths.data_home()), "sandbox"),
             os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sandbox")]
 
@@ -137,13 +189,13 @@ def missing(name: str) -> str | None:
     fast-routes is not checked: rustworkx lives in graphify's interpreter, and asking it costs a process."""
     import shutil
     if name == "code-mode":
-        if os.environ.get("KB_SANDBOX_SOCKET"):
+        if os.environ.get("KI_SANDBOX_SOCKET"):
             return None
         if not shutil.which("node"):
             return "no Node on the PATH"
         if not any(os.path.isdir(os.path.join(d, "node_modules", "quickjs-emscripten")) for d in _sandbox_dirs()):
-            return "the sandbox packages are not installed (kb addon install code-mode)"
-    if name == "scip" and not os.environ.get("KB_SCIP_PHP", "").strip() and not shutil.which("scip-php"):
+            return "the sandbox packages are not installed (ki addon install code-mode)"
+    if name == "scip" and not os.environ.get("KI_SCIP_PHP", "").strip() and not shutil.which("scip-php"):
         return "no scip-php: only ready index.scip files are read"
     return None
 
@@ -152,6 +204,19 @@ def set_enabled(name: str, value: bool) -> set[str]:
     if name not in known() and value:
         raise SystemExit(f"unknown add-on: {name} (one of: {', '.join(known())})")
     global _cache
+    if _pg():
+        import pg_state
+        with _write_lock, pg_state.session() as db, db.transaction():
+            pg_state.lock(db, "addons")
+            if value:
+                db.execute("INSERT INTO addons (name) VALUES (%s) ON CONFLICT DO NOTHING", (name,))
+            else:
+                db.execute("DELETE FROM addons WHERE name = %s", (name,))
+            pg_state.bump(db, "addons")
+            names = {r[0] for r in db.execute("SELECT name FROM addons")}
+        with _cache_lock:
+            _cache = {}
+        return names
     with _write_lock, _file_lock(state_file()):
         with _cache_lock:
             _cache = {}             # the file as it is now, not a cached read of the same mtime
@@ -168,26 +233,38 @@ def set_enabled(name: str, value: bool) -> set[str]:
     return names
 
 
-if __name__ == "__main__":  # bin/kb calls this: addons.py list | on <name> | off <name>
+if __name__ == "__main__":  # bin/ki calls this: addons.py list | on <name> | off <name>
     cmd = sys.argv[1:] or ["list"]
     if cmd[0] == "list":
         names = enabled()
+        import license
+        import plugins
+        st = license.status()
         for n, what in known().items():
-            print(f"{n:<15} {'on ' if n in names else 'off'}  {what}")
+            tag = ""
+            if plugins.is_bsl(n):
+                why = license.refusal(n, switching_on=False)
+                if why:
+                    tag = "  [needs a license]"
+                elif st["state"] == "expired" and not st["personal"]:
+                    tag = "  [license expired]"
+            print(f"{n:<15} {'on ' if n in names else 'off'}  {what}{tag}")
     elif cmd[0] in ("on", "off") and len(cmd) == 2 and cmd[1] in CORE:
         print(f"{cmd[1]}: part of the core now, always available; nothing to switch")
     elif cmd[0] in ("on", "off") and len(cmd) == 2:
         import plugins
+        if cmd[0] == "on" and (why := gate(cmd[1])):
+            raise SystemExit(f"refused: {why}")
         if cmd[0] == "on" and plugins.is_access(cmd[1]):
             others = sorted(n for n in enabled() if n != cmd[1] and plugins.is_access(n))
             if others:
                 print(f"note: {', '.join(others)} answers the sign-in already. One server has one access plugin: "
-                      f"the first by name. Switch the other one off (kb addon off {others[0]}), then restart.")
+                      f"the first by name. Switch the other one off (ki addon off {others[0]}), then restart.")
         set_enabled(cmd[1], cmd[0] == "on")
         lack = missing(cmd[1]) if cmd[0] == "on" else None
-        if lack:   # `on` downloads nothing: say what `kb addon install` would fetch
+        if lack:   # `on` downloads nothing: say what `ki addon install` would fetch
             print(f"note: {cmd[1]}: {lack}")
         if plugins.is_access(cmd[1]):
-            print(f"{cmd[1]} is an access plugin: restart kb-http for the change to take effect.")
+            print(f"{cmd[1]} is an access plugin: restart ki-http for the change to take effect.")
     else:
         raise SystemExit("usage: addons.py list | on <name> | off <name>")

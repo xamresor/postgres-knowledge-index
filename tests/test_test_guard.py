@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""The test guard of tests/_kitest.py: a test of the file backend never reaches a live database.
+
+On 2026-11-27 a file-backend test module ran in a shell with .env.pg loaded. Its build fixtures ran
+`bin/ki` with KI_DATABASE_URL inherited and published fixture builds into the live schema `ki`. The
+guard has two parts:
+
+  * KI_DATABASE_URL is visible only to the test classes of the Postgres modules (`test_pg*`, `_pgtest`):
+    every other class runs its class fixtures and its tests without it, and so do the processes it starts.
+  * KI_TEST_GUARD=1 is set for the test process and its children: `pg.connect` then refuses the live
+    schema `ki` before it connects. The Postgres tests always work in a schema of their own.
+"""
+from __future__ import annotations
+
+import glob
+import os
+import subprocess
+import sys
+import textwrap
+import unittest
+
+from _kitest import BIN, HERE
+
+PROBE = textwrap.dedent('''
+    import json, os, subprocess, sys, types, unittest
+    sys.path.insert(0, {here!r})
+    import _kitest  # noqa: F401  (installs the guard)
+    seen = {{}}
+
+    def child():
+        return subprocess.run([sys.executable, "-c", "import os; print(os.environ.get('KI_DATABASE_URL', ''))"],
+                              capture_output=True, text=True).stdout.strip()
+
+    def make(module):
+        mod = types.ModuleType(module)
+        sys.modules[module] = mod
+
+        class Probe(unittest.TestCase):
+            @classmethod
+            def setUpClass(cls):
+                seen[module + ":class"] = os.environ.get("KI_DATABASE_URL", "")
+
+            def test_env(self):
+                seen[module + ":test"] = os.environ.get("KI_DATABASE_URL", "")
+                seen[module + ":child"] = child()
+
+            @classmethod
+            def tearDownClass(cls):
+                seen[module + ":teardown"] = os.environ.get("KI_DATABASE_URL", "")
+        Probe.__module__ = module
+        Probe.__qualname__ = "Probe"
+        mod.Probe = Probe
+        return Probe
+
+    suite = unittest.TestSuite()
+    for name in ("test_some_file_feature", "test_pg_some_feature", "test_other_file_feature"):
+        suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(make(name)))
+    result = unittest.TextTestRunner(stream=open(os.devnull, "w")).run(suite)
+    seen["ok"] = result.wasSuccessful()
+    seen["after"] = os.environ.get("KI_DATABASE_URL", "")
+    print(json.dumps(seen))
+''')
+
+URL = "postgresql://nobody@127.0.0.1:1/nothing"
+
+
+class Guard(unittest.TestCase):
+    def probe(self) -> dict:
+        import json
+        env = {**os.environ, "KI_DATABASE_URL": URL}
+        env.pop("KI_TEST_GUARD", None)
+        p = subprocess.run([sys.executable, "-c", PROBE.format(here=HERE)], env=env, capture_output=True,
+                           text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout.strip().splitlines()[-1])
+
+    def test_a_file_test_and_its_children_never_see_the_database(self):
+        seen = self.probe()
+        self.assertTrue(seen["ok"])
+        for module in ("test_some_file_feature", "test_other_file_feature"):
+            for where in ("class", "test", "child", "teardown"):
+                self.assertEqual(seen[f"{module}:{where}"], "", f"{module} {where}")
+
+    def test_a_postgres_test_keeps_the_database(self):
+        seen = self.probe()
+        for where in ("class", "test", "child", "teardown"):
+            self.assertEqual(seen[f"test_pg_some_feature:{where}"], URL, where)
+        self.assertEqual(seen["after"], URL)      # the process gets it back after each class
+
+    def test_the_live_schema_is_refused_in_a_test_process(self):
+        code = ("import sys; sys.path.insert(0, %r); import pg\n"
+                "for schema in ('ki', 'ki_test_guard_probe'):\n"
+                "    try:\n"
+                "        pg.connect(%r, schema)\n"
+                "    except Exception as e:\n"
+                "        print(schema, type(e).__name__, str(e).splitlines()[0][:80])\n") % (BIN, URL)
+        env = {**os.environ, "KI_TEST_GUARD": "1"}
+        p = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+        lines = dict(line.split(" ", 1) for line in p.stdout.strip().splitlines())
+        self.assertIn("live schema", lines.get("ki", ""), p.stdout + p.stderr)
+        # another schema is not refused by the guard: it gets as far as the connection (or psycopg)
+        self.assertNotIn("live schema", lines.get("ki_test_guard_probe", ""))
+
+    def test_the_guard_is_on_in_this_process(self):
+        self.assertEqual(os.environ.get("KI_TEST_GUARD"), "1")
+
+    def test_every_test_module_loads_the_guard(self):
+        """A module that imports neither _kitest nor _pgtest would run without the guard when run alone."""
+        missing = []
+        for path in sorted(glob.glob(os.path.join(HERE, "test_*.py"))):
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            if "import _kitest" not in text and "from _kitest import" not in text and "_pgtest" not in text:
+                missing.append(os.path.basename(path))
+        self.assertEqual(missing, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from _kbtest import BIN  # noqa: F401
+from _kitest import BIN  # noqa: F401
 
 import repomap
 from test_review import GRAPH, ROUTES, node

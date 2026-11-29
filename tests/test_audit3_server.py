@@ -1,5 +1,5 @@
 """Third audit round, the server side: the users store under a broken disk, OAuth after a revoke, sign-in
-quotas, `kb addon on|off`, in-process self-calls, a closed /local/permissions, admin pages without OAuth,
+quotas, `ki addon on|off`, in-process self-calls, a closed /local/permissions, admin pages without OAuth,
 the scrypt cap, forget() against an answer in flight, client snapshots, "*" on an empty server, sessions
 that a save keeps, reset links out of the access log, file locks, admin fields and the settings generation."""
 from __future__ import annotations
@@ -17,18 +17,18 @@ import urllib.parse
 import urllib.request
 from unittest import mock
 
-from _kbtest import BIN
+from _kitest import BIN
 
 import admin
 import addons
-import kb_api
-import kb_core
+import ki_api
+import ki_core
 import oauth
 import settings
-from test_oauth import kb_http
+from test_oauth import ki_http
 
 _spec = importlib.util.spec_from_file_location(
-    "kb_plugin_users_audit3", os.path.join(os.path.dirname(BIN), "contrib", "users", "plugin.py"))
+    "ki_plugin_users_audit3", os.path.join(os.path.dirname(BIN), "contrib", "users", "plugin.py"))
 users = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(users)
 
@@ -179,7 +179,7 @@ class SaveKeepsSessions(StoreTmp):
         r = {"method": "POST", "path": path, "form": form, "base": "", "csrf": "c", "user": "boss",
              "admin": True, "now": 0, "forget": lambda: None, "drop_sessions": dropped.append,
              "audit": lambda *a: None}
-        core = mock.Mock(PROJECTS={"api": [], "web": []}, KB=self.tmp.name)
+        core = mock.Mock(PROJECTS={"api": [], "web": []}, KI=self.tmp.name)
         with mock.patch.object(users, "store", lambda core=None: self.store), \
                 mock.patch.object(users, "mail_config", lambda core=None: {}):
             users.page(r, core)
@@ -202,10 +202,10 @@ class ResetLinkFragment(StoreTmp):
     def test_the_link_has_the_value_in_the_fragment_and_the_page_reads_it(self):
         self.store.add("kate@example.com", ["api"], key=False)
         sent = []
-        cfg = {"KB_SMTP_HOST": "h", "KB_SMTP_FROM": "f"}
+        cfg = {"KI_SMTP_HOST": "h", "KI_SMTP_FROM": "f"}
         with mock.patch.object(users, "send_mail", lambda to, subj, text, cfg: sent.append(text)):
-            users.send_link(self.store, "kate@example.com", "https://kb.test", cfg)
-        self.assertIn("https://kb.test/admin/reset#t=", sent[0])
+            users.send_link(self.store, "kate@example.com", "https://ki.test", cfg)
+        self.assertIn("https://ki.test/admin/reset#t=", sent[0])
         self.assertNotIn("?t=", sent[0])
         value = sent[0].split("#t=")[1].split()[0]
         req = {"method": "GET", "path": "/reset", "form": {}, "query": {}, "base": "", "audit": lambda *a: None}
@@ -226,7 +226,7 @@ class OAuthRevoked(unittest.TestCase):
     """Finding 2: a revoked (or evicted) client gets 401 invalid_client, so the MCP SDK registers again."""
 
     def test_revoke_then_sign_in_again(self):
-        srv = oauth.Server({"KB_LOGIN_URL": "x"}, lambda t: None, "")
+        srv = oauth.Server({"KI_LOGIN_URL": "x"}, lambda t: None, "")
         client = srv.register({"redirect_uris": ["http://localhost:1/cb"]})
         tok = srv._issue("api-token", client["client_id"], "ann")
         self.assertTrue(srv.revoke(client["client_id"]))
@@ -241,7 +241,7 @@ class OAuthRevoked(unittest.TestCase):
         self.assertIn("refresh_token", srv._issue("api-token", again["client_id"], "ann"))
 
     def test_clients_snapshot_is_a_copy(self):
-        srv = oauth.Server({"KB_LOGIN_URL": "x"}, lambda t: None, "")
+        srv = oauth.Server({"KI_LOGIN_URL": "x"}, lambda t: None, "")
         c = srv.register({"redirect_uris": ["http://localhost:1/cb"]})
         snap = srv.clients_snapshot()
         snap[c["client_id"]]["users"] = {"x": 1}
@@ -251,33 +251,33 @@ class OAuthRevoked(unittest.TestCase):
 class Authenticator(unittest.TestCase):
     def setUp(self):
         FakeAccess.calls = []
-        p = mock.patch.object(kb_core, "PROJECTS", {"api": [], "web": []})
+        p = mock.patch.object(ki_core, "PROJECTS", {"api": [], "web": []})
         p.start()
         self.addCleanup(p.stop)
 
     def test_a_public_url_of_this_server_is_called_in_process(self):
         """Finding 5: no HTTP call, so no shared IP of the server and no second connection."""
-        with mock.patch.dict(os.environ, {"KB_PUBLIC_URL": "https://kb.example.com/kb"}):
-            self.assertTrue(kb_http.is_self_url("https://kb.example.com/kb/local/permissions"))
-            self.assertFalse(kb_http.is_self_url("https://other.example.com/kb/local/permissions"))
-            auth = kb_http.Authenticator(url="https://kb.example.com/kb/local/permissions", ttl=0)
+        with mock.patch.dict(os.environ, {"KI_PUBLIC_URL": "https://ki.example.com/ki"}):
+            self.assertTrue(ki_http.is_self_url("https://ki.example.com/ki/local/permissions"))
+            self.assertFalse(ki_http.is_self_url("https://other.example.com/ki/local/permissions"))
+            auth = ki_http.Authenticator(url="https://ki.example.com/ki/local/permissions", ttl=0)
             auth.access = FakeAccess
             with mock.patch.object(urllib.request, "urlopen", side_effect=AssertionError("no HTTP")):
                 self.assertEqual(auth.check_upstream("tok-ann").projects, {"api"})
-                data = kb_http.webhook_login(FakeAccess, "https://kb.example.com/kb/local/login",
+                data = ki_http.webhook_login(FakeAccess, "https://ki.example.com/ki/local/login",
                                              {"username": "ann", "password": "pw"}, {}, "9.9.9.9", "page")
         self.assertEqual(data, {"token": "tok-ann"})
         self.assertIn(("login", "9.9.9.9", "page"), FakeAccess.calls)
-        with self.assertRaises(oauth.kb_login.LoginError):
-            kb_http.plugin_login(FakeAccess, {"username": "ann", "password": "no"}, "1.1.1.1")
+        with self.assertRaises(oauth.ki_login.LoginError):
+            ki_http.plugin_login(FakeAccess, {"username": "ann", "password": "no"}, "1.1.1.1")
 
     def test_a_forget_during_a_check_keeps_the_answer_out_of_the_cache(self):
         """Finding 10."""
-        auth = kb_http.Authenticator(url="http://127.0.0.1:1/x", ttl=60)
+        auth = ki_http.Authenticator(url="http://127.0.0.1:1/x", ttl=60)
 
         def ask(token):
             auth.forget()   # an admin revoked the token while the webhook answered
-            return kb_http.Identity({"name": "ann"}, ["api"])
+            return ki_http.Identity({"name": "ann"}, ["api"])
         with mock.patch.object(auth, "_ask", side_effect=ask) as asked:
             auth.check_upstream("tok-ann")
             auth.check_upstream("tok-ann")
@@ -285,29 +285,29 @@ class Authenticator(unittest.TestCase):
 
     def test_every_project_on_a_server_without_projects_still_signs_in(self):
         """Finding 12."""
-        auth = kb_http.Authenticator(url="http://127.0.0.1:1/local/permissions", ttl=0)
+        auth = ki_http.Authenticator(url="http://127.0.0.1:1/local/permissions", ttl=0)
         auth.access = FakeAccess
-        with mock.patch.object(kb_core, "PROJECTS", {}), mock.patch.object(kb_http, "is_self_url", lambda u: True):
+        with mock.patch.object(ki_core, "PROJECTS", {}), mock.patch.object(ki_http, "is_self_url", lambda u: True):
             ident = auth.check_upstream("tok-all")
-        self.assertIsInstance(ident.projects, kb_core.AllProjects)
+        self.assertIsInstance(ident.projects, ki_core.AllProjects)
 
 
 class Server(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.patches = [mock.patch.object(kb_core, "KB", cls.tmp.name),
-                       mock.patch.object(kb_core, "PROJECTS", {"api": [], "web": []}),
-                       mock.patch.object(kb_core, "warm_qmd", lambda: None),
-                       mock.patch.dict(os.environ, {"KB_ADDONS": "none"})]
+        cls.patches = [mock.patch.object(ki_core, "KI", cls.tmp.name),
+                       mock.patch.object(ki_core, "PROJECTS", {"api": [], "web": []}),
+                       mock.patch.object(ki_core, "warm_qmd", lambda: None),
+                       mock.patch.dict(os.environ, {"KI_ADDONS": "none"})]
         for p in cls.patches:
             p.start()
-        auth = kb_http.Authenticator(url="http://127.0.0.1:1/unset", ttl=0)
-        env = {"KB_LOGIN_URL": "http://127.0.0.1:1/unset"}
-        cls.srv = kb_http.make_server("127.0.0.1", 0, auth, None, oauth_env=env, admins={"ann"}, access=FakeAccess)
+        auth = ki_http.Authenticator(url="http://127.0.0.1:1/unset", ttl=0)
+        env = {"KI_LOGIN_URL": "http://127.0.0.1:1/unset"}
+        cls.srv = ki_http.make_server("127.0.0.1", 0, auth, None, oauth_env=env, admins={"ann"}, access=FakeAccess)
         cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
         auth.url = f"{cls.base}/local/permissions"
-        env["KB_LOGIN_URL"] = f"{cls.base}/local/login"
+        env["KI_LOGIN_URL"] = f"{cls.base}/local/login"
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
 
     @classmethod
@@ -322,7 +322,7 @@ class Server(unittest.TestCase):
         """Finding 6: only this server may ask it; /local/login stays public."""
         self.assertEqual(post(f"{self.base}/local/permissions", {"projects": ["api"]}, "tok-ann")[0], 403)
         self.assertEqual(post(f"{self.base}/local/permissions", {"projects": ["api"]}, "tok-ann",
-                              {kb_http.SELF_HEADER: kb_http.SELF_SECRET})[0], 200)
+                              {ki_http.SELF_HEADER: ki_http.SELF_SECRET})[0], 200)
         self.assertEqual(post(f"{self.base}/local/login", {"username": "ann", "password": "pw"})[0], 200)
         init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
         self.assertEqual(post(f"{self.base}/mcp", init, "tok-ann")[0], 200)   # in-process check
@@ -342,14 +342,14 @@ class Server(unittest.TestCase):
 
 
 class AdminWithoutOAuth(unittest.TestCase):
-    """Finding 7: KB_OAUTH=off ends the browser sign-in of MCP clients, not the admin pages."""
+    """Finding 7: KI_OAUTH=off ends the browser sign-in of MCP clients, not the admin pages."""
 
     def test_admin_login_page_stays(self):
         with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.object(kb_core, "KB", tmp), mock.patch.object(kb_core, "warm_qmd", lambda: None), \
-                mock.patch.dict(os.environ, {"KB_OAUTH": "off", "KB_LOGIN_URL": "http://127.0.0.1:1/login",
-                                             "KB_ADDONS": "none"}):
-            srv = kb_http.make_server("127.0.0.1", 0, kb_http.Authenticator(url="http://127.0.0.1:1/p"), None,
+                mock.patch.object(ki_core, "KI", tmp), mock.patch.object(ki_core, "warm_qmd", lambda: None), \
+                mock.patch.dict(os.environ, {"KI_OAUTH": "off", "KI_LOGIN_URL": "http://127.0.0.1:1/login",
+                                             "KI_ADDONS": "none"}):
+            srv = ki_http.make_server("127.0.0.1", 0, ki_http.Authenticator(url="http://127.0.0.1:1/p"), None,
                                       admins={"ann"}, access=False)
             threading.Thread(target=srv.serve_forever, daemon=True).start()
             try:
@@ -376,11 +376,11 @@ class FilesAndTokens(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.TemporaryDirectory()
         self.addCleanup(self.home.cleanup)
-        p = mock.patch.dict(os.environ, {"KB_HOME": self.home.name})
+        p = mock.patch.dict(os.environ, {"KI_HOME": self.home.name})
         p.start()
         self.addCleanup(p.stop)
-        os.environ.pop("KB_ADDONS", None)
-        os.environ.pop("KB_CONTRACTS", None)
+        os.environ.pop("KI_ADDONS", None)
+        os.environ.pop("KI_CONTRACTS", None)
 
     def test_addons_and_settings_lock_the_file_across_processes(self):
         """Finding 15."""
@@ -399,17 +399,17 @@ class FilesAndTokens(unittest.TestCase):
         settings.set_value("contracts", "own")
         self.assertNotEqual(settings.generation(), before)
 
-    def test_kb_api_compares_the_token_in_constant_time(self):
-        with mock.patch.object(kb_api.hmac, "compare_digest", wraps=kb_api.hmac.compare_digest) as cmp:
-            self.assertTrue(kb_api.authorized("10.0.0.1", "sekret", "Bearer sekret"))
-            self.assertFalse(kb_api.authorized("10.0.0.1", "sekret", "Bearer other"))
+    def test_ki_api_compares_the_token_in_constant_time(self):
+        with mock.patch.object(ki_api.hmac, "compare_digest", wraps=ki_api.hmac.compare_digest) as cmp:
+            self.assertTrue(ki_api.authorized("10.0.0.1", "sekret", "Bearer sekret"))
+            self.assertFalse(ki_api.authorized("10.0.0.1", "sekret", "Bearer other"))
         self.assertEqual(cmp.call_count, 2)
 
-    def test_kb_addon_on_and_off(self):
+    def test_ki_addon_on_and_off(self):
         """Finding 4: the command every recovery message names."""
-        env = {**os.environ, "KB_HOME": self.home.name}
+        env = {**os.environ, "KI_HOME": self.home.name}
         for action, want in (("on", True), ("off", False)):
-            p = subprocess.run(["bash", os.path.join(BIN, "kb"), "addon", action, "metrics"],
+            p = subprocess.run(["bash", os.path.join(BIN, "ki"), "addon", action, "metrics"],
                                capture_output=True, text=True, env=env, timeout=60)
             self.assertEqual(p.returncode, 0, p.stderr)
             with open(os.path.join(self.home.name, "addons.json")) as f:

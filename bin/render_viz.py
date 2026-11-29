@@ -8,11 +8,11 @@ which meant the UI could not be diffed, linted or tested. Now the split is by ro
   * `web/` (versioned)  — the shell: markup, styling, behaviour. No build step.
   * this script         — data only, written next to the graph:
 
-        kb-manifest.js                 kbManifest({domains, superNodes, fileMap, dataPath, nodeCount})
-        kb-status.js                   kbStatus({graph, docs, aliases, quality, versions, takenAt})
-        kb-graph-data/<domain>.js      kbRecv(domain, {nodes, edges})       loaded on demand
-        kb-graph-data/_cross.js        kbCross([[from, fromDom, to, toDom, relation], …])
-        kb-graph-data/_index.js        kbIndex([[label, id, domain], …])    loaded on first search
+        ki-manifest.js                 kiManifest({domains, superNodes, fileMap, dataPath, nodeCount})
+        ki-status.js                   kiStatus({graph, docs, aliases, quality, versions, takenAt})
+        ki-graph-data/<domain>.js      kiRecv(domain, {nodes, edges})       loaded on demand
+        ki-graph-data/_cross.js        kiCross([[from, fromDom, to, toDom, relation], …])
+        ki-graph-data/_index.js        kiIndex([[label, id, domain], …])    loaded on first search
 
 `.js` calls rather than JSON + fetch is deliberate: a page opened from `file://` cannot fetch a
 sibling file but can load a sibling `<script>`, so the whole thing works with nothing running.
@@ -23,6 +23,7 @@ sibling file but can load a sibling `<script>`, so the whole thing works with no
 Usage: render_viz.py <graph.json> [<out_dir>]        (out_dir defaults to the graph's directory)
 """
 from __future__ import annotations
+import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import colorsys
 import datetime
@@ -50,9 +51,9 @@ SHAPE = {
 BIG = {"controller", "model", "db_table"}     # types drawn a bit larger
 RED, BLUE, GREEN = "#e15759", "#4e79a7", "#59a14f"
 
-DATA_DIR = "kb-graph-data"
-MANIFEST = "kb-manifest.js"
-STATUS = "kb-status.js"
+DATA_DIR = "ki-graph-data"
+MANIFEST = "ki-manifest.js"
+STATUS = "ki-status.js"
 
 
 def color_for(domain: str) -> str:
@@ -169,7 +170,7 @@ def _cli_version(binary: str) -> str:
 
 
 def _qmd_collection_stats(collection: str) -> dict:
-    """Files + freshness of our docs, parsed out of `qmd status`. bin/kb makes one collection per
+    """Files + freshness of our docs, parsed out of `qmd status`. bin/ki makes one collection per
     project (`<collection>-<project>`); the files are summed over them, and `updated` is the one of the
     first. Best-effort: a missing qmd must leave the panel empty rather than fail the build."""
     try:
@@ -220,14 +221,14 @@ def _quality(out_dir: str) -> dict:
         return {}
 
 
-def write_status(out_dir: str, kb_root: str, g: dict, domains: list[str], counts: Counter,
+def write_status(out_dir: str, ki_root: str, g: dict, domains: list[str], counts: Counter,
                  graph_path: str) -> None:
     """A build-time snapshot for the Status panel. Every block is stamped: a stale number that admits
     its age is useful, one that pretends to be live is not."""
     built = datetime.datetime.fromtimestamp(os.path.getmtime(graph_path)).strftime("%Y-%m-%d %H:%M")
     # db and domain are the build's own node tags (db tables, domain anchors), not projects
     projects = len({n.get("repo") for n in g["nodes"] if n.get("repo")} - PSEUDO_REPOS)
-    version_file = os.path.join(kb_root, "VERSION")
+    version_file = os.path.join(ki_root, "VERSION")
     try:
         repo_version = open(version_file, encoding="utf-8").read().strip()
     except OSError:
@@ -235,14 +236,14 @@ def write_status(out_dir: str, kb_root: str, g: dict, domains: list[str], counts
     payload = {
         "graph": {"nodes": len(g["nodes"]), "edges": len(g["links"]),
                   "domains": len(domains), "projects": projects, "built_at": built},
-        "docs": _qmd_collection_stats(os.environ.get("KB_COLLECTION", "kb")),
+        "docs": _qmd_collection_stats(os.environ.get("KI_COLLECTION", "ki")),
         "aliases": _aliases(),
         "quality": _quality(out_dir),
         "versions": {"knowledge-index": repo_version,
                      "graphify": _cli_version("graphify"), "qmd": _cli_version("qmd")},
         "takenAt": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
     }
-    write_js(os.path.join(out_dir, STATUS), "kbStatus", payload)
+    write_js(os.path.join(out_dir, STATUS), "kiStatus", payload)
 
 
 def main() -> int:
@@ -250,7 +251,7 @@ def main() -> int:
     out_dir = sys.argv[2] if len(sys.argv) > 2 else str(paths.out_dir())
     # The shell must sit next to the data (a file:// page loads siblings, it cannot fetch them).
     staged = paths.stage_web()
-    kb_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    ki_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     data_dir = os.path.join(out_dir, DATA_DIR)
     os.makedirs(data_dir, exist_ok=True)
     g = graph_io.load(graph_path)
@@ -267,10 +268,10 @@ def main() -> int:
     intra, cross = split_edges(g["links"], by_id, dom_of)
 
     for d in domains:
-        write_js(os.path.join(data_dir, fname[d] + ".js"), "kbRecv", d,
+        write_js(os.path.join(data_dir, fname[d] + ".js"), "kiRecv", d,
                  {"nodes": members[d], "edges": intra[d]})
-    write_js(os.path.join(data_dir, "_cross.js"), "kbCross", cross)
-    write_js(os.path.join(data_dir, "_index.js"), "kbIndex",
+    write_js(os.path.join(data_dir, "_cross.js"), "kiCross", cross)
+    write_js(os.path.join(data_dir, "_index.js"), "kiIndex",
              [[n["label"], n["id"], dom_of[n["id"]]] for n in real])
     # The files of a domain or project that left the graph would still be served: remove every .js
     # this build did not write.
@@ -279,7 +280,7 @@ def main() -> int:
         if name.endswith(".js") and name not in current and os.path.isfile(os.path.join(data_dir, name)):
             os.remove(os.path.join(data_dir, name))
 
-    write_js(os.path.join(out_dir, MANIFEST), "kbManifest", {
+    write_js(os.path.join(out_dir, MANIFEST), "kiManifest", {
         "domains": domains,
         "superNodes": super_nodes_for(domains, counts, palette),
         "fileMap": fname,
@@ -287,7 +288,7 @@ def main() -> int:
         "nodeCount": len(real),
         "generatedAt": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
     })
-    write_status(out_dir, kb_root, g, domains, counts, graph_path)
+    write_status(out_dir, ki_root, g, domains, counts, graph_path)
 
     print(f"viz data: {len(domains)} domain files + _cross ({len(cross)}) + _index "
           f"+ {MANIFEST} + {STATUS} -> {out_dir}/  (shell: {staged}/index.html)")

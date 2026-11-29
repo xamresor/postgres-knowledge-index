@@ -24,7 +24,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from _kbtest import BIN, load_script
+from _kitest import BIN, load_script
 
 enrich = load_script("enrich.py")
 link_data = load_script("link_data.py")
@@ -78,14 +78,14 @@ def node(nid: str, label: str, source_file: str, repo: str = "api") -> dict:
 
 
 class FixtureCase(unittest.TestCase):
-    """A staged repo tree + a synthetic graph, laid out the way `kb build` produces them."""
+    """A staged repo tree + a synthetic graph, laid out the way `ki build` produces them."""
 
     def setUp(self):
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.repos = self.root / "repos"
-        self.project = self.root / "proj"          # the Laravel checkout, per kb.projects.toml
+        self.project = self.root / "proj"          # the Laravel checkout, per ki.projects.toml
 
         self.write(self.repos / "api/app/Models/Booking.php", BOOKING_MODEL)
         self.write(self.repos / "api/app/Models/Guest.php",
@@ -97,7 +97,7 @@ class FixtureCase(unittest.TestCase):
         self.write(self.project / "database/migrations/2026_02_02_000000_add_notes_to_guests.php",
                    "<?php\n// $t->foreignId('x')->constrained('bookings');\n"
                    "$t->foreignId('x')->constrained('bookings');\n")
-        (self.root / "kb.projects.toml").write_text(f'routes = "{self.project}"\n', encoding="utf-8")
+        (self.root / "ki.projects.toml").write_text(f'routes = "{self.project}"\n', encoding="utf-8")
 
         self.graph_path = self.root / "graph.json"
         self.write_graph({

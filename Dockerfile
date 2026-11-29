@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1
-# Knowledge Index for a shared server: kb-http with graphify (and rustworkx) and qmd in one image.
+# Knowledge Index for a shared server: ki-http with graphify (and rustworkx), qmd and the Postgres driver in one image.
+# With Postgres: docker/compose.postgres.yml (database, embedding server, KI), docs/docker.md.
 # Build:  docker build -t knowledge-index:local .
 # Run:    docker/compose.example.yml, docs/docker.md.
 # A local single-user install does not need this image: `uv tool install knowledge-index`.
@@ -25,26 +26,30 @@ FROM python:3.13.18-slim-bookworm AS py
 ARG GRAPHIFY_VERSION=0.9.25
 ARG RUSTWORKX_VERSION=0.18.1
 ARG HATCHLING_VERSION=1.32.4
+# The Postgres backend (KI_DATABASE_URL). The binary wheel brings its own libpq, so no apt package.
+ARG PSYCOPG_VERSION=3.3.9
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1
-RUN python -m venv /opt/kb \
- && /opt/kb/bin/pip install "graphifyy==${GRAPHIFY_VERSION}" "rustworkx==${RUSTWORKX_VERSION}"
+RUN python -m venv /opt/ki \
+ && /opt/ki/bin/pip install "graphifyy==${GRAPHIFY_VERSION}" "rustworkx==${RUSTWORKX_VERSION}" \
+      "psycopg[binary]==${PSYCOPG_VERSION}"
 COPY . /src
-RUN /opt/kb/bin/pip install "hatchling==${HATCHLING_VERSION}" \
- && /opt/kb/bin/pip install --no-build-isolation /src \
- && /opt/kb/bin/pip uninstall -y hatchling
+RUN /opt/ki/bin/pip install "hatchling==${HATCHLING_VERSION}" \
+ && /opt/ki/bin/pip install --no-build-isolation /src \
+ && /opt/ki/bin/pip uninstall -y hatchling
 # The sandbox packages go next to runner.mjs inside the installed package (read-only at run time).
 COPY --from=node /sandbox/node_modules /tmp/sandbox-node_modules
-RUN site="$(/opt/kb/bin/python -c 'import knowledge_index, os; print(os.path.dirname(os.path.dirname(knowledge_index.__file__)))')" \
+RUN site="$(/opt/ki/bin/python -c 'import knowledge_index, os; print(os.path.dirname(os.path.dirname(knowledge_index.__file__)))')" \
  && mv /tmp/sandbox-node_modules "$site/sandbox/node_modules" \
- && ln -s "$site/sandbox" /opt/kb/sandbox
+ && ln -s "$site/sandbox" /opt/ki/sandbox \
+ && ln -s "$site/bin" /opt/ki/scripts       # e.g. node /opt/ki/scripts/embed_server.mjs
 
 # --- Runtime -----------------------------------------------------------------------------------------
 FROM python:3.13.18-slim-bookworm
 LABEL org.opencontainers.image.title="knowledge-index" \
-      org.opencontainers.image.description="Shared Knowledge Index server: kb-http, graphify, qmd" \
-      org.opencontainers.image.source="https://github.com/xamresor/knowledge-index" \
+      org.opencontainers.image.description="Shared Knowledge Index server: ki-http, graphify, qmd" \
+      org.opencontainers.image.source="https://github.com/xamresor/postgres-knowledge-index" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later"
-# rsync stages the indexed code, git lets kb-refresh read the HEADs of the read-only checkouts,
+# rsync stages the indexed code, git lets ki-refresh read the HEADs of the read-only checkouts,
 # ripgrep makes code_grep fast. EXTRA_PACKAGES adds Debian packages, e.g. the docs extractors:
 #   docker build --build-arg EXTRA_PACKAGES="poppler-utils pandoc tesseract-ocr" .
 ARG EXTRA_PACKAGES=""
@@ -55,32 +60,34 @@ RUN apt-get update \
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/@tobilu/qmd /usr/local/lib/node_modules/@tobilu/qmd
 RUN ln -s /usr/local/lib/node_modules/@tobilu/qmd/bin/qmd /usr/local/bin/qmd
-COPY --from=py /opt/kb /opt/kb
-# Optional plugins, e.g. the KB's own users: kb addon install /opt/kb/contrib/users
-COPY contrib /opt/kb/contrib
-RUN groupadd --gid 10001 kb \
- && useradd --uid 10001 --gid kb --home-dir /home/kb --create-home --shell /usr/sbin/nologin kb \
- && mkdir -p /var/lib/knowledge-index /etc/knowledge-index /run/kb-sandbox /routes \
- && chown kb:kb /var/lib/knowledge-index /etc/knowledge-index /run/kb-sandbox
+COPY --from=py /opt/ki /opt/ki
+# Optional plugins, e.g. the KI's own users: ki addon install /opt/ki/contrib/users
+COPY contrib /opt/ki/contrib
+# The BSL add-ons (addons/LICENSE): free for personal use, a license for a company's work
+COPY addons /opt/ki/addons
+RUN groupadd --gid 10001 ki \
+ && useradd --uid 10001 --gid ki --home-dir /home/ki --create-home --shell /usr/sbin/nologin ki \
+ && mkdir -p /var/lib/knowledge-index /etc/knowledge-index /run/ki-sandbox /routes \
+ && chown ki:ki /var/lib/knowledge-index /etc/knowledge-index /run/ki-sandbox
 
 # Data: /var/lib/knowledge-index (graph, staged code, docs index, qmd models, logs, users).
-# Config: /etc/knowledge-index (kb.projects.toml, kb.hubs.txt). qmd keeps its index and its
+# Config: /etc/knowledge-index (ki.projects.toml, ki.hubs.txt). qmd keeps its index and its
 # collection list in the data folder too, so one volume holds everything a build makes.
-ENV PATH=/opt/kb/bin:$PATH \
+ENV PATH=/opt/ki/bin:$PATH \
     XDG_DATA_HOME=/var/lib \
     XDG_CONFIG_HOME=/etc \
     XDG_CACHE_HOME=/var/lib/knowledge-index/cache \
     QMD_CONFIG_DIR=/var/lib/knowledge-index/qmd \
     QMD_FORCE_CPU=1 \
-    KB_HTTP_HOST=0.0.0.0 \
-    KB_HTTP_PORT=8790 \
+    KI_HTTP_HOST=0.0.0.0 \
+    KI_HTTP_PORT=8790 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 VOLUME ["/var/lib/knowledge-index"]
-USER kb
+USER ki
 WORKDIR /var/lib/knowledge-index
 EXPOSE 8790
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s \
-  CMD ["python3", "-c", "import os, socket; socket.create_connection(('127.0.0.1', int(os.environ.get('KB_HTTP_PORT', '8790'))), 3)"]
-# kb-http refuses to start until KB_SERVER=on and KB_PERMISSION_URL are set (or an access plugin is on).
-CMD ["kb-http"]
+  CMD ["python3", "-c", "import os, socket; socket.create_connection(('127.0.0.1', int(os.environ.get('KI_HTTP_PORT', '8790'))), 3)"]
+# ki-http refuses to start until KI_SERVER=on and KI_PERMISSION_URL are set (or an access plugin is on).
+CMD ["ki-http"]

@@ -12,17 +12,17 @@ import tempfile
 import unittest
 from unittest import mock
 
-from _kbtest import BIN  # noqa: F401  (puts bin/ on sys.path)
+from _kitest import BIN  # noqa: F401  (puts bin/ on sys.path)
 
 import docs_grade
-import kb_core
+import ki_core
 
 DOCS = {
-    ("kb-a", "server.md"): "The shared server kb-http listens on port 8790. The webhook answer is kept "
-                           "for KB_AUTH_CACHE_SECONDS seconds.",
-    ("kb-a", "install.md"): "Install the server with uv. The webhook needs a token.",
-    ("kb-b", "deploy.md"): "Deployment of the server on Hetzner. The state of the database is backed up.",
-    ("kb-b", "notes.md"): "Notes about the server and the port of the database.",
+    ("ki-a", "server.md"): "The shared server ki-http listens on port 8790. The webhook answer is kept "
+                           "for KI_AUTH_CACHE_SECONDS seconds.",
+    ("ki-a", "install.md"): "Install the server with uv. The webhook needs a token.",
+    ("ki-b", "deploy.md"): "Deployment of the server on Hetzner. The state of the database is backed up.",
+    ("ki-b", "notes.md"): "Notes about the server and the port of the database.",
 }
 
 
@@ -60,14 +60,14 @@ class IndexCase(unittest.TestCase):
 class FtsQueryTest(unittest.TestCase):
     def test_terms_match_the_way_qmd_lex_matches(self):
         self.assertEqual(docs_grade.fts_query("server"), '"server"*')     # one word: prefix
-        self.assertEqual(docs_grade.fts_query("kb-http"), '"kb http"')    # compound: phrase
+        self.assertEqual(docs_grade.fts_query("ki-http"), '"ki http"')    # compound: phrase
         self.assertEqual(docs_grade.fts_query("/srv/old"), '"srv old"')
-        self.assertEqual(docs_grade.fts_query("kb_auth_cache"), '"kb auth cache"')
+        self.assertEqual(docs_grade.fts_query("ki_auth_cache"), '"ki auth cache"')
         self.assertIsNone(docs_grade.fts_query("--"))
 
     def test_first_hit(self):
-        self.assertEqual(docs_grade.first_hit("[projects: all]\n\n" + hits("kb-a/dir/x.md", "kb-b/y.md")),
-                         ("kb-a", "dir/x.md"))
+        self.assertEqual(docs_grade.first_hit("[projects: all]\n\n" + hits("ki-a/dir/x.md", "ki-b/y.md")),
+                         ("ki-a", "dir/x.md"))
         self.assertIsNone(docs_grade.first_hit("No results found."))
 
 
@@ -85,28 +85,28 @@ class CoverageTest(unittest.TestCase):
 
 class GradeTest(IndexCase):
     def test_hit_that_holds_the_question_is_good(self):
-        g = docs_grade.grade("which port does the shared server kb-http listen on", hits("kb-a/server.md"),
+        g = docs_grade.grade("which port does the shared server ki-http listen on", hits("ki-a/server.md"),
                              self.index)
         self.assertFalse(g.weak, g.label())
         self.assertGreater(g.coverage, docs_grade.COVERAGE_MIN)
 
     def test_question_about_a_thing_no_document_mentions_is_weak(self):
         g = docs_grade.grade("where is the terraform state of the hetzner server stored",
-                             hits("kb-b/deploy.md"), self.index)
+                             hits("ki-b/deploy.md"), self.index)
         self.assertTrue(g.weak, g.label())
         self.assertIn("terraform", g.missing)
         self.assertIn("in no document: terraform", g.label())
 
     def test_hit_that_lacks_the_specific_words_is_weak(self):
-        g = docs_grade.grade("which webhook token does install need", hits("kb-b/notes.md"), self.index)
+        g = docs_grade.grade("which webhook token does install need", hits("ki-b/notes.md"), self.index)
         self.assertTrue(g.weak, g.label())
         self.assertIn("webhook", g.absent)
 
     def test_not_graded_cases_never_count_as_weak(self):
-        cases = [("port", hits("kb-a/server.md"), self.index, "too few words"),
-                 ("lex: port\nvec: which port", hits("kb-a/server.md"), self.index, "typed query"),
-                 ("which port does the server use", hits("kb-a/server.md"), None, "no qmd index"),
-                 ("which port does the server use", hits("kb-z/gone.md"), self.index, "not in the index")]
+        cases = [("port", hits("ki-a/server.md"), self.index, "too few words"),
+                 ("lex: port\nvec: which port", hits("ki-a/server.md"), self.index, "typed query"),
+                 ("which port does the server use", hits("ki-a/server.md"), None, "no qmd index"),
+                 ("which port does the server use", hits("ki-z/gone.md"), self.index, "not in the index")]
         for q, out, index, reason in cases:
             g = docs_grade.grade(q, out, index)
             self.assertIsNone(g.coverage, q)
@@ -116,7 +116,7 @@ class GradeTest(IndexCase):
     def test_foreign_index_does_not_break_search(self):
         bad = os.path.join(self.tmp.name, "other.sqlite")
         sqlite3.connect(bad).close()
-        g = docs_grade.grade("which port does the server use", hits("kb-a/server.md"), docs_grade.Index(bad))
+        g = docs_grade.grade("which port does the server use", hits("ki-a/server.md"), docs_grade.Index(bad))
         self.assertIsNone(g.coverage)
         self.assertIn("index error", g.reason)
 
@@ -130,14 +130,14 @@ class GradeTest(IndexCase):
 class RefusalTest(IndexCase):
     """The check inside `search_docs`: good answers pass unchanged, weak ones fall back or refuse."""
 
-    GOOD_Q = "which port does the shared server kb-http listen on"
+    GOOD_Q = "which port does the shared server ki-http listen on"
     WEAK_Q = "where is the terraform state of the hetzner server stored"
 
     def setUp(self):
         super().setUp()
-        mock.patch.object(docs_grade, "open_index", side_effect=lambda kb, *a, **k: docs_grade.Index(self.path)).start()
-        mock.patch.object(kb_core, "DOCS_MODE", "light").start()
-        mock.patch.object(kb_core, "ALIASES", []).start()
+        mock.patch.object(docs_grade, "open_index", side_effect=lambda ki, *a, **k: docs_grade.Index(self.path)).start()
+        mock.patch.object(ki_core, "DOCS_MODE", "light").start()
+        mock.patch.object(ki_core, "ALIASES", []).start()
         self.addCleanup(mock.patch.stopall)
 
     def search(self, args: dict, answers: dict) -> tuple[str, list[dict]]:
@@ -146,43 +146,43 @@ class RefusalTest(IndexCase):
         def once(a, q):
             calls.append(a)
             return answers["lex" if a.get("_lex_only") else "hybrid"]
-        with mock.patch.object(kb_core, "_docs_once", side_effect=once):
-            return kb_core.search_docs({"project": "all", **args}), calls
+        with mock.patch.object(ki_core, "_docs_once", side_effect=once):
+            return ki_core.search_docs({"project": "all", **args}), calls
 
     def test_good_result_is_returned_unchanged(self):
-        out, calls = self.search({"q": self.GOOD_Q}, {"hybrid": hits("kb-a/server.md", "kb-b/notes.md")})
-        self.assertEqual(out, "[projects: all]\n\n" + hits("kb-a/server.md", "kb-b/notes.md"))
+        out, calls = self.search({"q": self.GOOD_Q}, {"hybrid": hits("ki-a/server.md", "ki-b/notes.md")})
+        self.assertEqual(out, "[projects: all]\n\n" + hits("ki-a/server.md", "ki-b/notes.md"))
         self.assertEqual(len(calls), 1, "no fallback for a good result")
 
     def test_explain_shows_the_grade_of_a_good_result(self):
-        out, _ = self.search({"q": self.GOOD_Q, "explain": True}, {"hybrid": hits("kb-a/server.md")})
+        out, _ = self.search({"q": self.GOOD_Q, "explain": True}, {"hybrid": hits("ki-a/server.md")})
         self.assertIn("[grade: coverage", out)
 
     def test_weak_result_falls_back_to_keywords(self):
         out, calls = self.search({"q": "which webhook token does install need"},
-                                 {"hybrid": hits("kb-b/notes.md"), "lex": hits("kb-a/install.md")})
+                                 {"hybrid": hits("ki-b/notes.md"), "lex": hits("ki-a/install.md")})
         self.assertEqual(len(calls), 2)
         self.assertTrue(calls[1]["_lex_only"])
         self.assertIn("keyword-only results below", out)
-        self.assertIn("qmd://kb-a/install.md", out)
+        self.assertIn("qmd://ki-a/install.md", out)
         self.assertNotIn(docs_grade.REFUSED_MARK, out)
 
     def test_weak_result_and_weak_fallback_is_not_found(self):
-        many = hits("kb-b/deploy.md", "kb-b/notes.md", "kb-a/install.md", "kb-a/server.md")
-        out, calls = self.search({"q": self.WEAK_Q}, {"hybrid": many, "lex": hits("kb-b/deploy.md")})
+        many = hits("ki-b/deploy.md", "ki-b/notes.md", "ki-a/install.md", "ki-a/server.md")
+        out, calls = self.search({"q": self.WEAK_Q}, {"hybrid": many, "lex": hits("ki-b/deploy.md")})
         self.assertEqual(len(calls), 2)
         self.assertIn(docs_grade.REFUSED_MARK, out)
         self.assertIn("in no document: terraform", out)
         self.assertIn("weak: probably not the answer", out)
-        self.assertEqual(out.count("qmd://"), kb_core.WEAK_SHOWN, "the nearest hits stay, capped and marked")
+        self.assertEqual(out.count("qmd://"), ki_core.WEAK_SHOWN, "the nearest hits stay, capped and marked")
 
     def test_explicit_mode_refuses_without_a_fallback(self):
-        out, calls = self.search({"q": self.WEAK_Q, "mode": "vec"}, {"hybrid": hits("kb-b/deploy.md")})
+        out, calls = self.search({"q": self.WEAK_Q, "mode": "vec"}, {"hybrid": hits("ki-b/deploy.md")})
         self.assertEqual(len(calls), 1)
         self.assertIn(docs_grade.REFUSED_MARK, out)
 
     def test_refuse_false_returns_the_nearest_hits(self):
-        out, calls = self.search({"q": self.WEAK_Q, "refuse": False}, {"hybrid": hits("kb-b/deploy.md")})
+        out, calls = self.search({"q": self.WEAK_Q, "refuse": False}, {"hybrid": hits("ki-b/deploy.md")})
         self.assertNotIn(docs_grade.REFUSED_MARK, out)
         self.assertEqual(len(calls), 1)
 
@@ -191,23 +191,23 @@ class RefusalTest(IndexCase):
         self.assertNotIn(docs_grade.REFUSED_MARK, out)
 
     def test_later_pages_are_cut_from_the_judged_answer(self):
-        with mock.patch.object(kb_core, "search_docs", return_value=hits("kb-a/x.md")) as sd:
-            kb_core.call_tool("search", {"q": "x", "domain": "docs", "page": 2})
+        with mock.patch.object(ki_core, "search_docs", return_value=hits("ki-a/x.md")) as sd:
+            ki_core.call_tool("search", {"q": "x", "domain": "docs", "page": 2})
         self.assertNotIn("refuse", sd.call_args[0][0])   # the same call as page 1: graded as usual
 
 
 class LexOnlyTest(unittest.TestCase):
     def test_lex_only_drops_the_vector_line(self):
-        cmd = kb_core._qmd_cmd({"_lex_only": True}, "which port does the server use")
+        cmd = ki_core._qmd_cmd({"_lex_only": True}, "which port does the server use")
         self.assertIn("lex: port", cmd[2])
         self.assertNotIn("vec:", cmd[2])
-        searches, _ = kb_core._searches({"_lex_only": True}, "which port does the server use")
+        searches, _ = ki_core._searches({"_lex_only": True}, "which port does the server use")
         self.assertEqual({s["type"] for s in searches}, {"lex"})
 
     def test_refuse_is_a_published_argument(self):
-        props = kb_core.TOOLS_BY_NAME["search"]["inputSchema"]["properties"]
+        props = ki_core.TOOLS_BY_NAME["search"]["inputSchema"]["properties"]
         self.assertIs(props["refuse"]["default"], True)
-        kb_core.validate("search", {"q": "x", "refuse": False})
+        ki_core.validate("search", {"q": "x", "refuse": False})
 
 
 class BenchMetricsTest(unittest.TestCase):

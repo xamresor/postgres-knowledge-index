@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from _kbtest import BIN, load_script  # noqa: F401  (BIN puts bin/ on sys.path)
+from _kitest import BIN, load_script  # noqa: F401  (BIN puts bin/ on sys.path)
 
 import graph as graph_io
 import lang

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Graph vs grep: does the KB answer find the right files, and how much text does an agent read?
+"""Graph vs grep: does the KI answer find the right files, and how much text does an agent read?
 
 The Thoughtworks Technology Radar (Vol 35, 2026-11) keeps "graph-grounded codebase reasoning" in Trial
 because graph context sometimes does worse than plain grep. This script measures it on your own code,
-retrieval only (no LLM in the loop): for each question, one KB tool call and one grep with the obvious
+retrieval only (no LLM in the loop): for each question, one KI tool call and one grep with the obvious
 keyword, scored by
 
   * recall — the share of the expected files the answer names;
@@ -12,7 +12,7 @@ keyword, scored by
              the route table -> the controller); counted from the question's `grep_hops`.
 
 Questions live in a JSON file outside git (they name your code):
-  [{"id": "...", "question": "...", "kb": {"tool": "contracts_search", "args": {...}},
+  [{"id": "...", "question": "...", "ki": {"tool": "contracts_search", "args": {...}},
     "grep": {"pattern": "...", "root": "/path/to/checkout", "hops": 1}, "gold": ["path/part", ...]}]
 A chain question (A -> route -> controller -> service) lists one grep per step as "patterns"; the agent reads
 all their outputs, and "hops" defaults to their number.
@@ -31,9 +31,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "bin"))
 
 
-def kb_answer(tool: str, args: dict) -> str:
-    import kb_core
-    return kb_core.call_tool(tool, {**args, "page_length": 50_000})
+def ki_answer(tool: str, args: dict) -> str:
+    import ki_core
+    return ki_core.call_tool(tool, {**args, "page_length": 50_000})
 
 
 def grep_answer(pattern: str, root: str) -> str:
@@ -54,14 +54,14 @@ def main(path: str) -> int:
     rows = []
     for q in questions:
         t = time.monotonic()
-        k = kb_answer(q["kb"]["tool"], q["kb"].get("args", {}))
+        k = ki_answer(q["ki"]["tool"], q["ki"].get("args", {}))
         kt = time.monotonic() - t
         # a chain question needs several greps, one per step: their outputs add up
         pats = q["grep"].get("patterns") or [q["grep"]["pattern"]]
         g = "\n".join(grep_answer(p, q["grep"]["root"]) for p in pats)
         rows.append((q["id"], recall(k, q["gold"]), len(k), kt, recall(g, q["gold"]), len(g),
                      q["grep"].get("hops", len(pats))))
-    print(f"{'question':<28} {'kb recall':>9} {'kb chars':>9} {'kb s':>6}   {'grep recall':>11} {'grep chars':>10} {'hops':>4}")
+    print(f"{'question':<28} {'ki recall':>9} {'ki chars':>9} {'ki s':>6}   {'grep recall':>11} {'grep chars':>10} {'hops':>4}")
     for r in rows:
         print(f"{r[0]:<28} {r[1]:>9.2f} {r[2]:>9} {r[3]:>6.2f}   {r[4]:>11.2f} {r[5]:>10} {r[6]:>4}")
     n = len(rows)

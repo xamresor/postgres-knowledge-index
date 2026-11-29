@@ -2,8 +2,8 @@
 #
 #   mkdir -p datadict && cp datadict.toml.example datadict/<project>.toml
 #
-# The file name is the project name from kb.projects.toml (`datadict/shop-api.toml` for `shop-api`).
-# In an installed KB the folder is <config>/datadict/; KB_DATADICT_DIR points elsewhere.
+# The file name is the project name from ki.projects.toml (`datadict/shop-api.toml` for `shop-api`).
+# In an installed KI the folder is <config>/datadict/; KI_DATADICT_DIR points elsewhere.
 # The file is read on every call: an edit needs no rebuild.
 #
 # One [[table]] per table. Only `name` is required. Fields:
@@ -16,7 +16,7 @@
 #   synonyms      other words people use when they ask about this data
 #   notes         a trap or a rule a reader needs before using the numbers
 #
-# `kb` tool `problems` (with the add-on on) lists entries for unknown tables, tables of the project
+# `ki` tool `problems` (with the add-on on) lists entries for unknown tables, tables of the project
 # with no entry, and mistakes in this file. `bin/datadict.py check` prints the same.
 
 [[table]]

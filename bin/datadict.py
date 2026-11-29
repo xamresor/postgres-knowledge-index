@@ -5,7 +5,7 @@ The graph knows tables from the PHP source (a model's `$table`, `Schema::create`
 `db_table` nodes with the ID `db::<name>`. It does not know what one row stands for, which columns
 add up, or what the business calls the table. A person writes that down in a small file per project:
 
-    <config>/datadict/<project>.toml     (or KB_DATADICT_DIR/<project>.toml)
+    <config>/datadict/<project>.toml     (or KI_DATADICT_DIR/<project>.toml)
 
     [[table]]
     name         = "orders"                    # the table name as the code writes it (required)
@@ -16,7 +16,7 @@ add up, or what the business calls the table. A person writes that down in a sma
     synonyms     = ["sale", "revenue"]         # other words people use for it
     notes        = "Cancelled orders stay in the table."
 
-With the add-on on, the core uses this file in three places (bin/kb_core.py):
+With the add-on on, the core uses this file in three places (bin/ki_core.py):
   * `search` (code half): a "Data dictionary" block lists the tables whose term, synonyms, name,
     grain, columns or notes match the question, before the code subgraph;
   * `graph_explain` of a table: the meaning under the node header; a business term that names no
@@ -30,6 +30,7 @@ some projects sees the files of those projects only.
 CLI:  datadict.py check [graph.json]   — print the problems of every dictionary file
 """
 from __future__ import annotations
+import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import json
 import os
@@ -53,7 +54,7 @@ _GRAPH: dict[str, tuple[float, dict]] = {}            # graph path -> (mtime, ta
 
 
 def folder() -> str:
-    return os.environ.get("KB_DATADICT_DIR") or str(paths.config_file("datadict"))
+    return os.environ.get("KI_DATADICT_DIR") or str(paths.config_file("datadict"))
 
 
 def files(allowed: set[str] | None = None) -> dict[str, str]:
@@ -146,7 +147,11 @@ def entries(allowed: set[str] | None = None) -> dict[str, dict[str, dict]]:
 
 # --- the graph's tables --------------------------------------------------------------------------
 def graph_tables(graph: str) -> dict[str, set[str]]:
-    """table name -> the projects whose nodes link to it (not through `in_domain`). Cached by mtime."""
+    """table name -> the projects whose nodes link to it (not through `in_domain`). Cached by mtime.
+    `graph` "@pg" (bin/pg_backend.py) is the published build in Postgres, cached by build."""
+    if graph == "@pg":
+        import pg_backend
+        return pg_backend.graph_tables(_tables_of) if pg_backend.on() else {}
     try:
         mtime = os.path.getmtime(graph)
     except OSError:
@@ -169,6 +174,14 @@ def _graph_tables(graph: str, mtime: float) -> dict[str, set[str]]:
             g = json.load(f)
     except (OSError, ValueError):
         return {}
+    out = _tables_of(g)
+    with _lock:
+        _GRAPH[graph] = (mtime, out)
+    return out
+
+
+def _tables_of(g: dict) -> dict[str, set[str]]:
+    """graph_tables of one parsed graph."""
     nodes = g.get("nodes", [])
     tables = {n["id"]: n.get("label", "") for n in nodes if n.get("type") == "db_table" and n.get("id")}
     repo = {n.get("id"): n.get("repo", "") for n in nodes}
@@ -182,8 +195,6 @@ def _graph_tables(graph: str, mtime: float) -> dict[str, set[str]]:
                 r = repo.get(other, "")
                 if r and r not in ("db", "domain"):
                     out.setdefault(tables[table], set()).add(r)
-    with _lock:
-        _GRAPH[graph] = (mtime, out)
     return out
 
 
@@ -207,7 +218,7 @@ def problems(graph: str, allowed: set[str] | None = None, known_projects=None) -
         found, errors = load(path)
         if known_projects and project not in known_projects:
             rows.append({"project": project, "kind": "datadict-invalid", "where": where,
-                         "message": f"no project named '{project}' in kb.projects.toml: name the file "
+                         "message": f"no project named '{project}' in ki.projects.toml: name the file "
                                     "after the project"})
         for err in errors:
             rows.append({"project": project, "kind": "datadict-invalid", "where": where, "message": err})

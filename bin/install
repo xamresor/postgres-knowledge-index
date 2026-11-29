@@ -10,9 +10,11 @@
 #
 # Usage: bin/install [--check] [--with-vendor]
 set -euo pipefail
+# The old KB_* names still work: a KB_X that is set, with KI_X not set, becomes KI_X (bin/ki_env.py does the same in Python).
+for _v in $(compgen -e KB_ || true); do _n="KI_${_v#KB_}"; [ -n "${!_n+x}" ] || export "$_n=${!_v}"; done
 
-KB="$(cd "$(dirname "$0")/.." && pwd)"
-eval "$(python3 "$KB/bin/paths.py" --sh)"   # package vs data vs config — see bin/paths.py
+KI="$(cd "$(dirname "$0")/.." && pwd)"
+eval "$(python3 "$KI/bin/paths.py" --sh)"   # package vs data vs config — see bin/paths.py
 
 CHECK_ONLY=0
 WITH_VENDOR=0
@@ -30,8 +32,8 @@ warn() { printf '  \033[33m!\033[0m %s\n' "$1"; }
 bad()  { printf '  \033[31m✗\033[0m %s\n' "$1"; }
 MISSING=0
 
-echo "knowledge-index $(cat "$KB_PACKAGE/VERSION" 2>/dev/null || echo '?') — setup check"
-python3 "$KB/bin/paths.py" | sed "s/^/  /"
+echo "knowledge-index $(cat "$KI_PACKAGE/VERSION" 2>/dev/null || echo '?') — setup check"
+python3 "$KI/bin/paths.py" | sed "s/^/  /"
 echo
 echo "Requirements"
 
@@ -76,7 +78,7 @@ command -v rsync >/dev/null 2>&1 && ok "rsync" || { bad "rsync not found (used t
 
 echo
 echo "Document formats (optional — a missing tool means that format is skipped, never fatal)"
-python3 "$KB/bin/extract" --list | tail -n +2 | sed 's/^/  /'
+python3 "$KI/bin/extract" --list | tail -n +2 | sed 's/^/  /'
 
 echo
 echo "Configuration"
@@ -93,32 +95,33 @@ make_from_example() {
   fi
 }
 
-mkdir -p "$KB_CONFIG"
-make_from_example "$KB_CONFIG/kb.projects.toml" "$KB_PACKAGE/kb.projects.toml.example" "list the repos to index (paths, code/docs roots)"
-make_from_example "$KB_CONFIG/aliases.toml" "$KB_PACKAGE/aliases.toml.example" "optional: old name -> canonical, for renamed things"
+mkdir -p "$KI_CONFIG"
+CFG="$KI_CONFIG/ki.projects.toml"
+make_from_example "$CFG" "$KI_PACKAGE/ki.projects.toml.example" "list the repos to index (paths, code/docs roots)"
+make_from_example "$KI_CONFIG/aliases.toml" "$KI_PACKAGE/aliases.toml.example" "optional: old name -> canonical, for renamed things"
 
-if [ -f "$KB_WEB/vendor/vis-network.min.js" ]; then
-  ok "renderer vendored ($KB_WEB/vendor) — dashboard works offline"
+if [ -f "$KI_WEB/vendor/vis-network.min.js" ]; then
+  ok "renderer vendored ($KI_WEB/vendor) — dashboard works offline"
 elif [ "$WITH_VENDOR" = 1 ] && [ "$CHECK_ONLY" = 0 ]; then
-  "$KB/bin/kb" vendor
+  "$KI/bin/ki" vendor
 else
-  warn "renderer not vendored — run 'kb vendor' once for an offline dashboard (else it uses a CDN)"
+  warn "renderer not vendored — run 'ki vendor' once for an offline dashboard (else it uses a CDN)"
 fi
 
 echo
 echo "Surfaces"
 # Installed: the console script is on PATH, so name it — that survives an upgrade, while a
 # site-packages path would break on the next reinstall. From a checkout: the absolute script path.
-MCP_CMD="$KB/bin/kb-mcp"
-if [ "$KB_PACKAGE" != "$KB_DATA" ] && command -v kb-mcp >/dev/null 2>&1; then
-  MCP_CMD="$(command -v kb-mcp)"
+MCP_CMD="$KI/bin/ki-mcp"
+if [ "$KI_PACKAGE" != "$KI_DATA" ] && command -v ki-mcp >/dev/null 2>&1; then
+  MCP_CMD="$(command -v ki-mcp)"
 fi
 echo "  agents  — MCP over stdio: add this to the agent's .mcp.json"
 cat <<JSON
-    { "mcpServers": { "kb": { "command": "$MCP_CMD" } } }
+    { "mcpServers": { "ki": { "command": "$MCP_CMD" } } }
 JSON
-echo "  scripts — HTTP API:  kb-api        (127.0.0.1:8899; a token is required off loopback)"
-echo "  human   — dashboard: $KB_WEB/index.html   (built by 'kb build')"
+echo "  scripts — HTTP API:  ki-api        (127.0.0.1:8899; a token is required off loopback)"
+echo "  human   — dashboard: $KI_WEB/index.html   (built by 'ki build')"
 
 echo
 if [ "$MISSING" = 1 ]; then
@@ -131,8 +134,8 @@ if [ "$CHECK_ONLY" = 1 ]; then
 fi
 # The example ships placeholder paths; advising `make build` while they are still there would send
 # someone into a confusing failure. Match the placeholder anywhere in the file, not just `path =`.
-if grep -q '/path/to/' "$KB_CONFIG/kb.projects.toml" 2>/dev/null; then
-  echo "Next: edit $KB_CONFIG/kb.projects.toml (it still holds the example paths), then run 'kb build'."
+if grep -q '/path/to/' "$CFG" 2>/dev/null; then
+  echo "Next: edit $CFG (it still holds the example paths), then run 'ki build'."
 else
-  echo "Next: run 'kb build' — it stages the repos read-only, builds the graph and indexes the docs."
+  echo "Next: run 'ki build' — it stages the repos read-only, builds the graph and indexes the docs."
 fi

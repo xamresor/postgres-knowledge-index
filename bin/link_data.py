@@ -13,7 +13,7 @@ Run AFTER enrich.py (which creates the db_table nodes + assigns domains).
 Usage: link_data.py <graph.json> <repos_dir> [--migrations <dir>]...
 
 `--migrations` names a Laravel migrations folder (repeat it per project). Without it, the folders
-come from the `routes` keys of kb.projects.toml next to repos_dir (the old lookup, kept as a fallback).
+come from the `routes` keys of ki.projects.toml next to repos_dir (the old lookup, kept as a fallback).
 """
 from __future__ import annotations
 
@@ -29,10 +29,10 @@ from lang import php_laravel
 table_from_filename = php_laravel.table_from_filename
 
 
-def project_migration_dirs(kb_dir: str) -> list[str]:
-    """Fallback: Laravel project roots from `<kb_dir>/kb.projects.toml` -> their migrations dirs.
-    Only right in a checkout, where the config sits next to repos/; bin/kb passes --migrations."""
-    cfg = os.path.join(kb_dir, "kb.projects.toml")
+def project_migration_dirs(ki_dir: str) -> list[str]:
+    """Fallback: Laravel project roots from `<ki_dir>/ki.projects.toml` -> their migrations dirs.
+    Only right in a checkout, where the config sits next to repos/; bin/ki passes --migrations."""
+    cfg = os.path.join(ki_dir, "ki.projects.toml")
     dirs = []
     if os.path.exists(cfg):
         with open(cfg, encoding="utf-8") as fh:

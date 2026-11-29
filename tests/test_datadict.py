@@ -1,4 +1,4 @@
-"""Tests for bin/datadict.py and its hooks in bin/kb_core.py (the `datadict` add-on).
+"""Tests for bin/datadict.py and its hooks in bin/ki_core.py (the `datadict` add-on).
 
 The dictionary is a hand-written file per project. These tests pin: how the file parses and what
 mistakes it reports, the check against the graph's tables, that a business term or synonym finds the
@@ -13,10 +13,10 @@ import tempfile
 import unittest
 from unittest import mock
 
-from _kbtest import BIN  # noqa: F401  (puts bin/ on sys.path)
+from _kitest import BIN  # noqa: F401  (puts bin/ on sys.path)
 
 import datadict
-import kb_core
+import ki_core
 
 SHOP = """
 [[table]]
@@ -74,13 +74,13 @@ class Fixture(unittest.TestCase):
         self.graph = os.path.join(self.tmp.name, "graph.json")
         with open(self.graph, "w", encoding="utf-8") as f:
             json.dump(GRAPH, f)
-        env = mock.patch.dict(os.environ, {"KB_DATADICT_DIR": self.dir})
+        env = mock.patch.dict(os.environ, {"KI_DATADICT_DIR": self.dir})
         env.start()
         self.addCleanup(env.stop)
 
     def addon(self, on: bool):
         base = "code-mode,tool-multicall"
-        return mock.patch.dict(os.environ, {"KB_ADDONS": base + (",datadict" if on else "")})
+        return mock.patch.dict(os.environ, {"KI_ADDONS": base + (",datadict" if on else "")})
 
 
 class ParseTest(unittest.TestCase):
@@ -128,7 +128,7 @@ name = "b"
         self.assertTrue(errors[0].startswith("not valid TOML"))
 
     def test_missing_folder_is_an_empty_dictionary(self):
-        with mock.patch.dict(os.environ, {"KB_DATADICT_DIR": "/nonexistent/datadict"}):
+        with mock.patch.dict(os.environ, {"KI_DATADICT_DIR": "/nonexistent/datadict"}):
             self.assertEqual(datadict.entries(), {})
 
 
@@ -152,17 +152,17 @@ class ValidateTest(Fixture):
         self.assertEqual(datadict.problems(self.graph, {"other"}, {"shop", "other"}), [])
 
     def test_problems_tool_lists_them_without_a_built_index(self):
-        with self.addon(True), mock.patch.object(kb_core, "GRAPH", self.graph), \
-                mock.patch.object(kb_core.contracts, "PROBLEMS", os.path.join(self.tmp.name, "none.json")):
-            out = kb_core._dispatch("problems", {}, None)
+        with self.addon(True), mock.patch.object(ki_core, "GRAPH", self.graph), \
+                mock.patch.object(ki_core.contracts, "PROBLEMS", os.path.join(self.tmp.name, "none.json")):
+            out = ki_core._dispatch("problems", {}, None)
         self.assertIn("shop/datadict-unknown-table 1", out)
         self.assertIn("ghost_table", out)
 
     def test_problems_tool_without_the_addon_is_unchanged(self):
-        with self.addon(False), mock.patch.object(kb_core, "GRAPH", self.graph), \
-                mock.patch.object(kb_core.contracts, "PROBLEMS", os.path.join(self.tmp.name, "none.json")):
-            with self.assertRaises(kb_core.ToolError):   # "not built yet", as before
-                kb_core._dispatch("problems", {}, None)
+        with self.addon(False), mock.patch.object(ki_core, "GRAPH", self.graph), \
+                mock.patch.object(ki_core.contracts, "PROBLEMS", os.path.join(self.tmp.name, "none.json")):
+            with self.assertRaises(ki_core.ToolError):   # "not built yet", as before
+                ki_core._dispatch("problems", {}, None)
 
 
 class SearchTest(Fixture):
@@ -177,22 +177,22 @@ class SearchTest(Fixture):
 
     def test_search_code_puts_the_block_after_the_scope_line(self):
         graph_out = "[projects: all]\n\nTraversal: x\nNODE Order [src=a.php]"
-        with self.addon(True), mock.patch.object(kb_core, "graph_call", return_value=graph_out):
-            out = kb_core.search_code({"q": "total sales revenue"}, None)
+        with self.addon(True), mock.patch.object(ki_core, "graph_call", return_value=graph_out):
+            out = ki_core.search_code({"q": "total sales revenue"}, None)
         self.assertTrue(out.startswith("[projects: all]\n\nData dictionary"))
         self.assertIn("TABLE orders  [shop]", out)
         self.assertIn("Sum:        total_amount", out)
         self.assertTrue(out.endswith(graph_out.split("\n\n", 1)[1]))
 
     def test_a_limited_caller_does_not_see_other_dictionaries(self):
-        with self.addon(True), mock.patch.object(kb_core, "graph_call", return_value="[projects: x]\n\nNODE A"):
-            out = kb_core.search_code({"q": "revenue"}, {"other"})
+        with self.addon(True), mock.patch.object(ki_core, "graph_call", return_value="[projects: x]\n\nNODE A"):
+            out = ki_core.search_code({"q": "revenue"}, {"other"})
         self.assertNotIn("Data dictionary", out)
 
     def test_addon_off_changes_nothing(self):
         graph_out = "[projects: all]\n\nNODE Order [src=a.php]"
-        with self.addon(False), mock.patch.object(kb_core, "graph_call", return_value=graph_out):
-            self.assertEqual(kb_core.search_code({"q": "revenue"}, None), graph_out)
+        with self.addon(False), mock.patch.object(ki_core, "graph_call", return_value=graph_out):
+            self.assertEqual(ki_core.search_code({"q": "revenue"}, None), graph_out)
 
 
 EXPLAIN = ("Node: orders\n  ID:        db::orders\n  Source:\n  Type:      \n  Community: 1\n\n"
@@ -213,32 +213,32 @@ class ExplainTest(Fixture):
         self.assertEqual(datadict.with_explain(text, datadict.entries()), text)
 
     def test_graph_explain_with_the_addon(self):
-        with self.addon(True), mock.patch.object(kb_core, "GRAPH", self.graph), \
-                mock.patch.object(kb_core, "graph_call", return_value="[projects: all]\n\n" + EXPLAIN) as gc:
-            out = kb_core._dispatch("graph_explain", {"symbol": "orders"}, None)
+        with self.addon(True), mock.patch.object(ki_core, "GRAPH", self.graph), \
+                mock.patch.object(ki_core, "graph_call", return_value="[projects: all]\n\n" + EXPLAIN) as gc:
+            out = ki_core._dispatch("graph_explain", {"symbol": "orders"}, None)
         self.assertIn("Term:       Customer order", out)
         self.assertEqual(gc.call_args[0][0], ["graphify", "explain", "orders"])
 
     def test_a_business_term_is_read_as_its_table(self):
-        with self.addon(True), mock.patch.object(kb_core, "GRAPH", self.graph), \
-                mock.patch.object(kb_core, "graph_call", return_value="[projects: all]\n\n" + EXPLAIN) as gc:
-            out = kb_core._dispatch("graph_explain", {"symbol": "Revenue"}, None)
+        with self.addon(True), mock.patch.object(ki_core, "GRAPH", self.graph), \
+                mock.patch.object(ki_core, "graph_call", return_value="[projects: all]\n\n" + EXPLAIN) as gc:
+            out = ki_core._dispatch("graph_explain", {"symbol": "Revenue"}, None)
         self.assertEqual(gc.call_args[0][0], ["graphify", "explain", "orders"])
         self.assertTrue(out.startswith("[data dictionary: 'Revenue' is the table orders]"))
 
     def test_a_node_label_wins_over_a_term(self):
         # `sale` is a synonym of orders, but `Sale` is also a class in the graph: the class wins
-        with self.addon(True), mock.patch.object(kb_core, "GRAPH", self.graph), \
-                mock.patch.object(kb_core, "graph_call", return_value="x") as gc:
-            out = kb_core._dispatch("graph_explain", {"symbol": "Sale"}, None)
+        with self.addon(True), mock.patch.object(ki_core, "GRAPH", self.graph), \
+                mock.patch.object(ki_core, "graph_call", return_value="x") as gc:
+            out = ki_core._dispatch("graph_explain", {"symbol": "Sale"}, None)
         self.assertEqual(gc.call_args[0][0], ["graphify", "explain", "Sale"])
         self.assertEqual(out, "x")
 
     def test_addon_off_changes_nothing(self):
         raw = "[projects: all]\n\n" + EXPLAIN
-        with self.addon(False), mock.patch.object(kb_core, "GRAPH", self.graph), \
-                mock.patch.object(kb_core, "graph_call", return_value=raw) as gc:
-            out = kb_core._dispatch("graph_explain", {"symbol": "revenue"}, None)
+        with self.addon(False), mock.patch.object(ki_core, "GRAPH", self.graph), \
+                mock.patch.object(ki_core, "graph_call", return_value=raw) as gc:
+            out = ki_core._dispatch("graph_explain", {"symbol": "revenue"}, None)
         self.assertEqual(out, raw)
         self.assertEqual(gc.call_args[0][0], ["graphify", "explain", "revenue"])
 

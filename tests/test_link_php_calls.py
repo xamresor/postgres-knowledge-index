@@ -6,7 +6,7 @@ import os
 import tempfile
 import unittest
 
-from _kbtest import BIN  # noqa: F401
+from _kitest import BIN  # noqa: F401
 
 import link_php_calls
 

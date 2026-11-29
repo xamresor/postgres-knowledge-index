@@ -11,7 +11,7 @@ import threading
 import textwrap
 import unittest
 
-from _kbtest import BIN
+from _kitest import BIN
 
 PLUGIN = textwrap.dedent('''
     NAME = "hello"
@@ -29,16 +29,16 @@ PLUGIN = textwrap.dedent('''
 PROBE = textwrap.dedent('''
     import json, sys
     sys.path.insert(0, sys.argv[1])
-    import kb_core
-    names = [t["name"] for t in kb_core.tools()]
+    import ki_core
+    names = [t["name"] for t in ki_core.tools()]
     out = {"listed": "hello" in names}
     if out["listed"]:
-        out["answer"] = kb_core.call_tool("hello", {"who": "ann"}, {"api"})
+        out["answer"] = ki_core.call_tool("hello", {"who": "ann"}, {"api"})
         try:
-            kb_core.call_tool("hello", {})
-        except kb_core.ToolError as e:
+            ki_core.call_tool("hello", {})
+        except ki_core.ToolError as e:
             out["error"] = str(e)
-        out["paged"] = "page" in kb_core.TOOLS_BY_NAME["hello"]["inputSchema"]["properties"]
+        out["paged"] = "page" in ki_core.TOOLS_BY_NAME["hello"]["inputSchema"]["properties"]
     print(json.dumps(out))
 ''')
 
@@ -54,13 +54,13 @@ class Plugins(unittest.TestCase):
             f.write(PLUGIN)
         os.makedirs(os.path.join(self.home, "plugins"))
         os.symlink(src, os.path.join(self.home, "plugins", "hello"))
-        self.env = {**os.environ, "KB_HOME": self.home}
-        self.env.pop("KB_ADDONS", None)
+        self.env = {**os.environ, "KI_HOME": self.home}
+        self.env.pop("KI_ADDONS", None)
 
     def probe(self, addons: str | None):
         env = dict(self.env)
         if addons is not None:
-            env["KB_ADDONS"] = addons
+            env["KI_ADDONS"] = addons
         p = subprocess.run([sys.executable, "-c", PROBE, BIN], env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr[-800:])
         import json
@@ -97,7 +97,7 @@ class Plugins(unittest.TestCase):
         os.makedirs(os.path.join(self.home, "plugins", "broken"))
         with open(os.path.join(self.home, "plugins", "broken", "plugin.py"), "w") as f:
             f.write("raise RuntimeError('boom')\n")
-        env = {**self.env, "KB_ADDONS": "hello,broken"}
+        env = {**self.env, "KI_ADDONS": "hello,broken"}
         p = subprocess.run([sys.executable, os.path.join(BIN, "plugins.py"), "build"], env=env,
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)

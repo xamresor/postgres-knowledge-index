@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Dry-run tests for bin/ki-login against a fake login webhook of access protocol v1 (no real
+credentials, no real API). The webhook URL and an extra header come from env, as in a deployment."""
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
+
+import _kitest  # noqa: F401,E402  (the test guard: no live database, tests/_kitest.py)
+
+BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin")
+loader = importlib.machinery.SourceFileLoader("ki_login", os.path.join(BIN, "ki-login"))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+ki_login = importlib.util.module_from_spec(spec)
+loader.exec_module(ki_login)
+
+ENV = {"KI_HOOK_HEADERS": '{"X-Client": "dev"}'}
+
+# username -> what the first step answers (access protocol v1: top-level JSON)
+USERS = {
+    "plain": {"token": "1|plain", "user": {"uid": 1}},
+    "verify": {"two_factor": {"challenge": "ch-v"}},
+    "notoken": {"user": {"uid": 3}},
+}
+
+
+class FakeLogin(BaseHTTPRequestHandler):
+    seen: list[tuple[str, dict, str]] = []
+
+    def log_message(self, *a):
+        pass
+
+    def reply(self, status, body, headers=None):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        FakeLogin.seen.append((self.path, body, self.headers.get("X-Client", "")))
+        if self.headers.get("X-Client") != "dev":
+            return self.reply(400, {"message": "client header missing"})
+        if self.path != "/hooks/login" or body.get("protocol") != 1:
+            return self.reply(404, {"message": "not found"})
+        if "challenge" in body:
+            if body.get("code") in ("123456", "rec-1"):
+                return self.reply(200, {"token": f"2|{body['challenge']}"})
+            return self.reply(401, {"message": "The code is wrong."})
+        if body.get("username") == "locked":
+            return self.reply(429, {"message": "Too many attempts."}, {"Retry-After": "60"})
+        if body.get("password") != "secret" or body.get("username") not in USERS:
+            return self.reply(401, {"message": "These credentials do not match our records."})
+        return self.reply(200, USERS[body["username"]])
+
+
+class KiLoginTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeLogin)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.url = f"http://127.0.0.1:{cls.srv.server_address[1]}/hooks/login"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def setUp(self):
+        FakeLogin.seen.clear()
+
+    def login(self, user, password="secret", answer=""):
+        return ki_login.login(self.url, user, password, ask=lambda _p: answer, env=ENV)
+
+    def test_plain_login(self):
+        self.assertEqual(self.login("plain"), "1|plain")
+        path, body, app = FakeLogin.seen[0]
+        self.assertEqual((path, app), ("/hooks/login", "dev"))  # one URL, header from env
+        self.assertEqual(body, {"protocol": 1, "username": "plain", "password": "secret"})
+
+    def test_two_factor_code(self):
+        self.assertEqual(self.login("verify", answer="123456"), "2|ch-v")
+        self.assertEqual(FakeLogin.seen[1][1], {"protocol": 1, "challenge": "ch-v", "code": "123456"})
+
+    def test_recovery_code_is_just_a_code(self):
+        self.assertEqual(self.login("verify", answer=" rec-1 "), "2|ch-v")
+        self.assertEqual(FakeLogin.seen[1][1]["code"], "rec-1")
+
+    def test_errors(self):
+        with self.assertRaisesRegex(ki_login.LoginError, "HTTP 401"):
+            self.login("plain", password="wrong")
+        with self.assertRaisesRegex(ki_login.LoginError, "retry after 60"):
+            self.login("locked")
+        with self.assertRaisesRegex(ki_login.LoginError, "HTTP 401.*wrong"):
+            self.login("verify", answer="000000")
+        with self.assertRaisesRegex(ki_login.LoginError, "without a token"):
+            self.login("notoken")
+        with self.assertRaisesRegex(ki_login.LoginError, "cannot reach"):
+            ki_login.login("http://127.0.0.1:9/login", "plain", "secret", env=ENV)
+
+    def test_hook_headers(self):
+        self.assertEqual(ki_login.hook_headers({}), {})
+        self.assertEqual(ki_login.hook_headers(ENV), {"X-Client": "dev"})
+        with self.assertRaises(ki_login.LoginError):
+            ki_login.hook_headers({"KI_HOOK_HEADERS": "[1]"})
+
+    def test_write_mcp_json_keeps_other_servers(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, ".mcp.json")
+            with open(p, "w") as f:
+                json.dump({"mcpServers": {"other": {"command": "x"}}, "extra": 1}, f)
+            ki_login.write_mcp_json(p, "1|abc", "https://ki.example.com/mcp")
+            ki_login.write_mcp_json(p, "1|new", "https://ki.example.com/mcp")  # replaces the entry
+            with open(p) as f:
+                cfg = json.load(f)
+            self.assertEqual(cfg["extra"], 1)
+            self.assertEqual(cfg["mcpServers"]["other"], {"command": "x"})
+            self.assertEqual(cfg["mcpServers"]["ki"], {
+                "type": "http", "url": "https://ki.example.com/mcp",
+                "headers": {"Authorization": "Bearer 1|new"}})
+
+    def test_write_mcp_json_needs_a_ki_url(self):
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(ki_login.LoginError):
+                ki_login.write_mcp_json(os.path.join(d, ".mcp.json"), "1|abc", "")
+
+    def test_write_mcp_json_new_file_is_private(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, ".mcp.json")
+            ki_login.write_mcp_json(p, "1|abc", "https://ki.example.com/mcp")
+            self.assertEqual(os.stat(p).st_mode & 0o777, 0o600)
+
+    def test_env_file_without_a_shell(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "ki-login.env")
+            with open(p, "w") as f:
+                f.write("# comment\nKB_LOGIN_URL=https://api.example.com/ki/login\n"
+                        "KI_HOOK_HEADERS='{\"app\":\"dev\"}'\nKB_URL=\"https://ki.example.com/mcp\"\n")
+            env = {"KI_URL": "keep-me"}
+            ki_login.load_env_file(p, env)
+            self.assertEqual(env["KI_LOGIN_URL"], "https://api.example.com/ki/login")
+            self.assertEqual(env["KI_HOOK_HEADERS"], '{"app":"dev"}')
+            self.assertEqual(env["KI_URL"], "keep-me")  # the environment wins over the file
+
+    def test_token_file_is_private_and_feeds_headers_helper(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "ki", "token")
+            ki_login.save_token(p, "1|abc")
+            self.assertEqual(os.stat(p).st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads(ki_login.headers_json(p)), {"Authorization": "Bearer 1|abc"})
+            entry = ki_login.server_entry("https://ki.example.com/mcp", p)
+            self.assertEqual(entry["type"], "http")
+            self.assertNotIn("headers", entry)          # no token in the client config
+            self.assertIn("--headers", entry["headersHelper"])
+            self.assertIn(p, entry["headersHelper"])
+
+    def test_headers_without_a_token_fails_cleanly(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(ki_login.main(["--headers", "--token-file", os.path.join(d, "none")]), 1)
+
+    def test_mcp_json_in_git_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "init", "-q", d], check=True)
+            p = os.path.join(d, ".mcp.json")
+            with mock.patch.object(ki_login, "login", return_value="1|abc"), \
+                    mock.patch.object(ki_login.getpass, "getpass", return_value="pw"):
+                rc = ki_login.main(["--login-url", "https://api.example.com/ki/login", "--username", "u",
+                                    "--ki-url", "https://ki.example.com/mcp", "--mcp-json", p])
+            self.assertEqual(rc, 1)
+            self.assertFalse(os.path.exists(p))
+
+
+if __name__ == "__main__":
+    unittest.main()

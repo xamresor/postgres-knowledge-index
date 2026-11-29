@@ -6,13 +6,155 @@ versioning is [SemVer](https://semver.org/) with `0.x` semantics: **breaking cha
 until the MCP tool contract stabilises at `1.0.0`.
 
 The single source of truth for the current version is the `VERSION` file. It is reported by
-`bin/kb --version` and by the MCP server in `initialize` → `serverInfo.version`.
+`bin/ki --version` and by the MCP server in `initialize` → `serverInfo.version`.
 
 > **Not the same axis:** a consumer may carry its own component-level compatibility field (e.g. a
 > plugin/cartridge manifest version). Those numbers and this repo's version are independent and will
 > diverge — don't sync them.
 
 ## [Unreleased]
+
+### Changed
+- Doc search in Postgres mode cuts documents into vectors by section by default (`KI_CHUNKING=sections`; `KI_CHUNKING=qmd` brings qmd's chunks back; `KI_DOCS_FUSION=sum` was already the default). Rebuild to re-embed. Held-out set of 224 questions: recall@5 0.79 -> 0.89, MRR 0.70 -> 0.80; the "not found" check is as precise as before (0.65 -> 0.67), no retune.
+
+### Added: secret rotation of the doc-search vectors
+- `KI_VECTOR_KEY` (`bin/vector_key.py`, `docs/vector-key.md`): stored and query vectors are rotated by a secret orthogonal
+  matrix. Results are unchanged; a search with another key is refused ("rebuild with `ki build`"); the key's fingerprint
+  is in `meta.vector_key_fp`. Pure Python: about 25 s to build the matrix once per key, about 20 ms per vector.
+
+### Added: licenses for the paid add-ons, and a Feedback page
+- **License check** (`bin/license.py`): a key `KI1.<payload>.<signature>` is verified offline with a pure-Python
+  Ed25519 (no new dependency). `ki license set <key> | show | clear | personal "<name>"`, env `KI_LICENSE`, and a
+  License box on the Settings page. The paid add-ons (`BSL = True` in `plugin.py`: `co-change`, `api-breaking`)
+  switch on, and load at start, only with a key that covers them or a declaration of personal, non-commercial use.
+  An expired key keeps running add-ons, shows a red notice and refuses a new switch. Core add-ons are not gated.
+  See `docs/licenses.md`.
+- **Feedback page** in `/admin`: the server posts the message, an optional contact and the KI version to
+  `https://admin.sereda.lv/ki/feedback` (nothing else). `KI_FEEDBACK_URL` overrides, `off` hides it.
+
+### Removed: the `questions` add-on
+The Questions page, `/admin/questions.json`, the label storage (`usage_labels`, dropped by migration 042) and its
+tests are gone. An old `addons.json` or `addons` table that names `questions` is ignored.
+
+### Changed: `code_grep` is the optional `code-grep` add-on, off by default
+The server keeps no copy of your code text unless asked: with the add-on off the tool is hidden and refused, and the Postgres build empties `code_files`; an agent searches exact text in its own checkout with `grep` or `rg`.
+
+### Changed: document text is the optional `docs-text` add-on, off by default
+With Postgres the index keeps no document text and no word positions unless asked: `search` gives path, title and score without a snippet, `docs_get` tells the agent to read the file in its own checkout, a quoted phrase matches when all its words are in the document, and a rebuild empties `doc_content` and the positions.
+
+### Changed: kb renamed to ki (everything; only the environment names keep an old reading)
+The product is Knowledge Index, `ki`. Every technical name follows; there are no `kb*` aliases.
+- **Commands:** `ki`, `ki-mcp`, `ki-api`, `ki-http`, `ki-login`, `ki-refresh`, `ki-claude-setup`, `ki-install`,
+  `ki-extract` (scripts in `bin/`, entry points in `pyproject.toml`). The `kb*` scripts and entry points are deleted.
+  Python modules: `ki_core.py`, `ki_api.py` (tests: `_kitest.py`, `test_ki_*.py`, `ki_http`, `ki_login`).
+- **Environment:** `KI_*` is read. A `KB_*` that is set while `KI_*` is not becomes `KI_*` (`bin/ki_env.py` for
+  Python, a loop at the top of `bin/ki`, `bin/ki-refresh`, `bin/install`, `bin/embed_server.mjs`,
+  `sandbox/socket-server.mjs`, `knowledge_index/cli.py`, `contrib/users/plugin.py`). `KI_*` wins when both are set.
+  This is the one kept fallback; it goes in the next major version.
+- **MCP server name** `ki` (`ki-mcp` answers `serverInfo.name = "ki"`, tools `mcp__ki__*`). The guard hook still counts
+  a call of `mcp__kb__*` as a call of the KI, and `install.py` still replaces the `kb-reminder.py` / `kb-guard.py` hooks
+  and the old CLAUDE.md rule text of an older install.
+- **Data names:** Postgres schema `ki` (`KI_PG_SCHEMA`; the schema `kb` of an existing install is renamed on the
+  first connect by `pg.rename_legacy_schema`, with its data), qmd collection prefix `ki-<project>` (`KI_COLLECTION`
+  default `ki`), generated files `graphify-out/ki-*`, `.ki-*` state files, `ki.hubs.txt`, `ki.projects.toml`,
+  `~/.claude/ki/token`. An existing install renames these by hand, or rebuilds (`ki build`).
+- **Subcommand and target:** `ki kb` is `ki docs`, `make kb` is `make docs`; `run_code` calls `ki(tool, args)` only.
+- **Docker:** compose service, volumes (`ki-pgdata`, `ki-models`, `ki-data`), `/opt/ki`, container user `ki` and the
+  Postgres user and database `ki`. Config: `ki.projects.toml`, `ki.hubs.txt`.
+- **Not renamed:** the token prefixes `kbk_`, `kbs_`, `kbo_`: tokens that are already issued start with them.
+- Tests: `tests/test_ki_rename.py` pins the environment fallback, the guard prefix and the absence of `kb*` names.
+
+### Added — an agent sets the KB up in one task; Postgres in Docker
+- `docs/agent-setup.md`: one page for an AI agent: pick Local or Team, install, configure, build, connect, set the
+  rules, check. The site serves it as `/agent-setup.md` too, and `/llms.txt` points agents to it.
+- `install.py` of `kb-claude-setup.zip` registers the MCP server (`--mcp-url` with `Bearer ${KB_TOKEN}`, or
+  `--mcp-command kb-mcp`) and checks the whole setup with `--check` (skill, hooks, rule, server config, the guard
+  refuses a Grep, the server answers). `--python` names the hook interpreter; on Windows it is `py -3` or `python`.
+- `kb-claude-setup --out <zip>` writes the same bundle where the admin pages are off (Docker with a token).
+- `docker/compose.postgres.yml`: Postgres with pgvector, the embedding server and the KB; the image carries
+  `psycopg` 3.3.9; the schema is migrated when the KB container starts.
+
+- **Postgres: the browser sign-in is safe with several server processes** (2026-11-27, findings 6, 7
+  and 9 of the audit of the OAuth state in Postgres).
+  - **The rows decide, not the memory of a process.** Each process read the clients and tokens once at
+    its start. A refresh token used on one process still worked on another, a client revoked on one still
+    worked on another, and the next refresh there wrote the deleted client back. Now a refresh takes its
+    row with a lease of its own and swaps it for the new pair in one transaction that also checks the
+    client row. A reuse is found also when the first use was on another process, and the overlap pairs
+    count over all processes. A revoke and the end of a sign-in delete the rows in one transaction. A
+    process re-reads an access token and the client list after 5 seconds (`PG_RECHECK`). It writes a known
+    client with `UPDATE` only and never inserts a deleted client again. Migration `032_oauth_shared` adds
+    two indexes for these statements.
+  - **A second import is refused.** `bin/pg_state.py import` adds what the database does not have, so a
+    second run after the switch brought back a deleted user (old password, admin rights), a revoked
+    client and used tokens. The import now records that it finished (table `state_import`, migration
+    `033_import_done`; a database that holds state already counts as imported). A second run exits with
+    code 4 and says why; `--again` runs it on purpose.
+  - **A slow database no longer stops every request.** The database round trips of a token check, a
+    refresh, a revoke, a registration and the clean-up run outside the lock of the process.
+  - **Second review of the change.**
+    - A new pair, the end of a sign-in and a revoke lock the client row first. An overlap pair made at
+      the moment a reuse ends its sign-in no longer survives. The token limit per client holds when two
+      pairs are made at once.
+    - A pruned row is never one under a live lease. A lease whose time passed counts as no lease.
+    - The import is one transaction under a lock: two imports at once cannot both pass the check, and a
+      failure leaves nothing. Token rows with numbers that are not finite are left out.
+    - Rows of the format before sealing are sealed one by one at the start, and only while the row is
+      unchanged. A start no longer writes back a row that another process ended.
+    - During an outage, memory answers an access token for 5 minutes after its last good check at most
+      (`PG_OUTAGE_GRACE`). A read that raced an end of the sign-in does not fill the cache.
+    - A refused refresh token whose deletion cannot be saved answers `503` and stays refused.
+    - An upstream logout is a row of `oauth_logouts` (migration `034_oauth_logouts`), written with the
+      deletion of the tokens. It goes only after the users plugin ended the token. `logout` and
+      `logout_hash` of the plugin take `raise_errors`, which kb-http passes.
+    - Numbers in the rows are compared as `numeric`, inside `CASE`: a value such as `1e400` breaks neither
+      the clean-up nor a new pair.
+    - A registration counts the clients in the database, so `KB_OAUTH_MAX_CLIENTS` holds over all
+      processes.
+  - **Third review of the change.**
+    - One upstream token can serve several clients, so the lock of the client row did not cover a sign-in.
+      Every change of one sign-in now takes an advisory lock of its `tid` first. An end of the sign-in on
+      one client also reaches a pair in the making on another client.
+    - A code for a token whose sign-in ended starts a new sign-in: the old used tokens of that `tid` and
+      its pending logout go. A refresh still refuses an ended sign-in.
+    - An old unsealed row of an ended sign-in is deleted at the start, not sealed.
+    - A pending logout is claimed in its own short transaction and written back when the logout fails. It
+      never ends a sign-in that holds rows again at the claim.
+    - A token check that meets a drop of cached rows reads again and never answers from the stale row. A
+      new pair is not cached when rows were dropped during its transaction. The outage grace is measured
+      after the failed read.
+    - Refreshes in progress count against `KB_OAUTH_TOKENS_PER_CLIENT`; without room the answer is `503`.
+    - The clean-up runs three short transactions and skips locked rows: it never waits for a new pair.
+    - kb-http forgets its cached permission answers also when the users store fails to end a token.
+  - **Final review of the change.**
+    - A replay of an old used token that raced a new sign-in with the same upstream token no longer ends
+      that new sign-in: the end needs the triggering used row to still exist, else the answer is "unknown
+      refresh token".
+    - A pending logout is claimed with a lease (migration `035_oauth_logout_lease`) and deleted only after
+      the logout worked. A failed logout during an outage is no longer lost.
+    - During an outage, a token check never answers from a cached entry that was dropped during the read.
+    - A code deletes the pending logout of its sign-in as its last statement. Before, it could wait for a
+      token row of the clean-up while the clean-up waited for that logout row: a deadlock.
+
+- **Security of the browser sign-in that never ends** (2026-11-26, after an audit of the change below).
+  - **The token file is no credential.** `logs/oauth-tokens.json` held the tokens of the login webhook in the
+    open; a reader of the file or of a backup could use one as a bearer token and in the password field of
+    the pages. An entry is now found by the SHA-256 of the client's token, and the token behind it is sealed
+    with that client token (`oauth._seal`). A file of the old format is taken over at the start with no new
+    sign-in. `KB_OAUTH_SEAL_KEY` adds a second key that is not in the file, against an old backup together
+    with an old token of a client.
+  - **A stolen refresh token is found out.** A refresh token works once and the server remembers a used one
+    (`KB_OAUTH_SPENT_DAYS`, 90). A used token that comes again ends every token of that sign-in and writes
+    "refresh token used twice" to the audit log (`KB_OAUTH_REUSE=log`: only the line). For 60 seconds the
+    same client gets a second pair (at most 3), so two sessions that refresh at the same moment both go on;
+    a call that meets a refresh of the same token in progress waits for it.
+  - **A change is saved before the answer.** A refresh or a sign-in whose save fails answers `503` and
+    changes nothing; the old refresh token still works. A revoke that cannot be saved is undone and the
+    admin page says so. Before, a restart could bring back a used token or a revoked client. A sign-in
+    token that the server knows only by its hash after a restart still ends in the users plugin
+    (`logout_hash`).
+  - **A page session ends only its own sign-in token.** A person who typed the sign-in token of an agent
+    into the password field lost that token when the session ended (`logout_page`).
 
 - **An agent signs in once; a person on the pages for 15 idle minutes** (2026-11-26).
   - The access and refresh tokens of the browser sign-in (`/mcp`, OAuth) are kept in

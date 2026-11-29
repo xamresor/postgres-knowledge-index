@@ -2,19 +2,21 @@
 """External add-ons (plugins): tools that live outside this repository, under their own licence.
 
 The core ships its own add-ons (bin/addons.py). A plugin is a folder with a `plugin.py`, installed
-with `kb addon install <path to the folder>` (a link under `<data>/plugins/<name>`) and switched on
+with `ki addon install <path to the folder>` (a link under `<data>/plugins/<name>`) and switched on
 like any add-on. The core only loads it; what the plugin's code may be used for is its own licence's
 business, which is why paid add-ons can live in a private repository next to this AGPL core.
 
 A `plugin.py` defines:
 
-  NAME = "co-change"                        # the add-on name (kb addon list/remove)
-  DESCRIPTION = "…"                         # one line for `kb addon list`
-  TOOLS = [{"name": …, "description": …, "inputSchema": {…}}]   # MCP tool schemas, as in kb_core
-  def call(name, args, allowed, core) -> str     # answer one of its tools; `core` is kb_core
-  def build(core) -> None                        # optional: run at the end of `kb update`
+  NAME = "co-change"                        # the add-on name (ki addon list/remove)
+  DESCRIPTION = "…"                         # one line for `ki addon list`
+  TOOLS = [{"name": …, "description": …, "inputSchema": {…}}]   # MCP tool schemas, as in ki_core
+  def call(name, args, allowed, core) -> str     # answer one of its tools; `core` is ki_core
+  def build(core) -> None                        # optional: run at the end of `ki update`
+  BSL = True                                # a paid add-on (addons/): needs a license or a personal-use
+                                            # declaration to be switched on and to load (bin/license.py)
 
-An access plugin also defines both of these, and kb-http then answers the two webhooks of the access
+An access plugin also defines both of these, and ki-http then answers the two webhooks of the access
 protocol (docs/access-protocol.md) from it, at `/local/login` and `/local/permissions`. It also says
 `ACCESS = True`: the Settings page reads that line without loading the plugin (without it, a plugin.py
 that defines both functions itself counts, one that imports them does not):
@@ -24,7 +26,7 @@ that defines both functions itself counts, one that imports them does not):
   def permissions(token, projects, core) -> (status, body)
   def logout(token, core) -> None    # optional: an admin session on this token ended
 
-When the webhook URLs are this server, kb-http calls these functions in-process, not over HTTP;
+When the webhook URLs are this server, ki-http calls these functions in-process, not over HTTP;
 `/local/permissions` answers only this server.
 
 It may bring pages to `/admin` as well (the plugin `contrib/users` does: users, rights, tokens):
@@ -92,7 +94,7 @@ def load(name: str, path: str):
 
 
 def _load(name: str, path: str):
-    spec = importlib.util.spec_from_file_location(f"kb_plugin_{name.replace('-', '_')}",
+    spec = importlib.util.spec_from_file_location(f"ki_plugin_{name.replace('-', '_')}",
                                                   os.path.join(path, "plugin.py"))
     mod = importlib.util.module_from_spec(spec)
     sys.path.insert(0, path)
@@ -112,10 +114,39 @@ def active(enabled: set[str]) -> list:
         if name not in enabled:
             continue
         try:
+            if is_bsl(name):   # a paid add-on loads with a license or a personal-use declaration (bin/license.py)
+                why = _license().refusal(name, switching_on=False)
+                if why:
+                    if name not in _refused:
+                        _refused.add(name)
+                        sys.stderr.write(f"ki: plugin {name} not loaded: {why}\n")
+                    continue
+                _refused.discard(name)
             mods.append(load(name, path))
         except Exception as e:  # noqa: BLE001
-            sys.stderr.write(f"kb: plugin {name} failed to load: {type(e).__name__}: {e}\n")
+            sys.stderr.write(f"ki: plugin {name} failed to load: {type(e).__name__}: {e}\n")
     return mods
+
+
+_refused: set[str] = set()   # paid add-ons already reported as not loaded (one line on stderr, not one per call)
+
+
+def _license():
+    import license
+    return license
+
+
+_BSL_FLAG = re.compile(r"^BSL\s*=\s*True\s*(?:#.*)?$", re.M)
+
+
+def is_bsl(name: str) -> bool:
+    """An installed plugin under the Business Source License (addons/): `BSL = True` in plugin.py. Read from
+    the source, not by loading it, like ACCESS."""
+    try:
+        with open(os.path.join(installed()[name], "plugin.py"), encoding="utf-8") as f:
+            return bool(_BSL_FLAG.search(f.read()))
+    except (OSError, KeyError):
+        return False
 
 
 _ACCESS_FLAG = re.compile(r"^ACCESS\s*=\s*(True|False)\s*(?:#.*)?$", re.M)
@@ -154,18 +185,18 @@ def access(enabled: set[str]):
 
 
 def build_all() -> None:
-    """`kb update` calls this after the graph is built: each active plugin's build(core)."""
+    """`ki update` calls this after the graph is built: each active plugin's build(core)."""
     import addons
-    import kb_core
+    import ki_core
     for mod in active(addons.enabled()):
         fn = getattr(mod, "build", None)
         if fn:
             try:
-                fn(kb_core)
+                fn(ki_core)
             except Exception as e:  # noqa: BLE001
-                sys.stderr.write(f"kb: plugin {getattr(mod, 'NAME', '?')} build failed: {e}\n")
+                sys.stderr.write(f"ki: plugin {getattr(mod, 'NAME', '?')} build failed: {e}\n")
 
 
-if __name__ == "__main__":  # bin/kb: plugins.py build
+if __name__ == "__main__":  # bin/ki: plugins.py build
     if sys.argv[1:] == ["build"]:
         build_all()

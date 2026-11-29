@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Rebuild the bundled demo graph (examples/demo/graphify-out/) from the demo shop in src/.
 #
-# The build runs in a throwaway copy of this checkout, not in the checkout itself: bin/kb stages repos,
+# The build runs in a throwaway copy of this checkout, not in the checkout itself: bin/ki stages repos,
 # route tables and clustering relative to the checkout root, so building here would overwrite your
 # own graph. Only the dashboard data, the graph and the report are copied back.
 #
@@ -10,23 +10,23 @@
 set -euo pipefail
 
 DEMO="$(cd "$(dirname "$0")" && pwd)"
-KB="$(cd "$DEMO/../.." && pwd)"
+KI="$(cd "$DEMO/../.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 # Tracked files only (working-tree versions): no private config, aliases or generated data come along.
-# Without git (an unpacked sdist): the source tree minus what a KB writes or keeps private.
-if git -C "$KB" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  git -C "$KB" ls-files -z -- . ':!examples' | rsync -a --from0 --files-from=- "$KB/" "$TMP/"
+# Without git (an unpacked sdist): the source tree minus what a KI writes or keeps private.
+if git -C "$KI" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  git -C "$KI" ls-files -z -- . ':!examples' | rsync -a --from0 --files-from=- "$KI/" "$TMP/"
 else
   rsync -a --exclude /examples --exclude /graphify-out --exclude /repos --exclude /.docs --exclude /.qmd \
     --exclude /logs --exclude /scip --exclude /plugins --exclude /sandbox/node_modules --exclude /web/vendor \
-    --exclude /kb.projects.toml --exclude /aliases.toml --exclude /datadict.toml --exclude /.kb.local --exclude /addons.json --exclude /users.json \
-    --exclude /admins.txt --exclude /smtp.env --exclude __pycache__ "$KB/" "$TMP/"
+    --exclude /ki.projects.toml --exclude /aliases.toml --exclude /datadict.toml --exclude /.ki.local --exclude /addons.json --exclude /users.json \
+    --exclude /admins.txt --exclude /smtp.env --exclude __pycache__ "$KI/" "$TMP/"
 fi
 
 SRC="$DEMO/src"
-cat > "$TMP/kb.projects.toml" <<TOML
+cat > "$TMP/ki.projects.toml" <<TOML
 [[project]]
 name   = "shop-api"
 code   = ["$SRC/shop-api/app", "$SRC/shop-api/database"]
@@ -41,11 +41,11 @@ serves = "shop-api"
 TOML
 
 # A collection name that does not exist, so the Status panel cannot pick up your real qmd numbers.
-KB_COLLECTION=kb-demo-none KB_ALIASES=/nonexistent "$TMP/bin/kb" graph
+KI_COLLECTION=ki-demo-none KI_ALIASES=/nonexistent "$TMP/bin/ki" graph
 
 OUT="$DEMO/graphify-out"
 rm -rf "$OUT"; mkdir -p "$OUT"
-cp -r "$TMP/graphify-out/kb-graph-data" "$TMP/graphify-out/kb-manifest.js" "$TMP/graphify-out/kb-status.js" \
+cp -r "$TMP/graphify-out/ki-graph-data" "$TMP/graphify-out/ki-manifest.js" "$TMP/graphify-out/ki-status.js" \
       "$TMP/graphify-out/graph.json" "$TMP/graphify-out/GRAPH_REPORT.md" "$OUT/"
 # Absolute paths of this machine must not land in git.
 { grep -rl "$SRC" "$OUT" || true; } | xargs -r sed -i "s#$SRC/##g"

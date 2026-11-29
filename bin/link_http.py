@@ -51,7 +51,7 @@ def action_parts(action: str) -> tuple[str, str | None] | None:
     """`App\\Http\\Controllers\\V1\\UserController@users`
        -> ("App/Http/Controllers/V1/UserController.php", "users")
     The whole namespace path is kept: `controller_file()` matches it against real files segment by
-    segment, so a namespace root that differs from its folder (`SmartMonitor\\Sw` in
+    segment, so a namespace root that differs from its folder (`Acme\\Sw` in
     `packages/sw/src`) still matches."""
     cls, _, method = action.partition("@")
     if "Controller" not in cls:
@@ -153,7 +153,7 @@ def main() -> int:
     graph_path, routes_path, target_repo = args[0], args[1], args[2]
     fe_roots = args[3:]
     if not os.path.isfile(routes_path):
-        # bin/kb refuses a `serves` project without routes; a hand run with a wrong name gets a line.
+        # bin/ki refuses a `serves` project without routes; a hand run with a wrong name gets a line.
         print(f"warning: no route table {routes_path} — no HTTP edges to {target_repo}", file=sys.stderr)
         return 0
     g = graph.load(graph_path)

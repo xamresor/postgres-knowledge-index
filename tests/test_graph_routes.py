@@ -23,10 +23,10 @@ import tempfile
 import unittest
 from unittest import mock
 
-from _kbtest import BIN  # noqa: F401  (puts bin/ on sys.path)
+from _kitest import BIN  # noqa: F401  (puts bin/ on sys.path)
 
 import access
-import kb_core
+import ki_core
 
 
 def fixture() -> dict:
@@ -67,7 +67,7 @@ PROJECTS = {"api": [], "web": [], "admin": []}
 
 
 class _Sandbox(unittest.TestCase):
-    """A temp data dir with the fixture as the main graph; kb_core and access both point at it."""
+    """A temp data dir with the fixture as the main graph; ki_core and access both point at it."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -79,9 +79,9 @@ class _Sandbox(unittest.TestCase):
         for target, name, value in (
                 (access, "GRAPH", self.graph_file),
                 (access, "FILTERED_DIR", os.path.join(d, "filtered")),
-                (kb_core, "GRAPH", self.graph_file),
-                (kb_core, "PROJECTS", PROJECTS),
-                (kb_core, "HOME_PROJECTS", [])):
+                (ki_core, "GRAPH", self.graph_file),
+                (ki_core, "PROJECTS", PROJECTS),
+                (ki_core, "HOME_PROJECTS", [])):
             p = mock.patch.object(target, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -103,22 +103,22 @@ class _Stubbed(_Sandbox):
                 self.calls.append((cmd, json.load(f)))
             return "ok"
 
-        p = mock.patch.object(kb_core, "run", fake_run)
+        p = mock.patch.object(ki_core, "run", fake_run)
         p.start()
         self.addCleanup(p.stop)
 
     def graph_given_to(self, tool: str, args: dict, allowed=None) -> tuple[list[str], dict]:
         self.calls.clear()
-        kb_core.call_tool(tool, args, allowed)
+        ki_core.call_tool(tool, args, allowed)
         self.assertEqual(len(self.calls), 1)
         return self.calls[0]
 
     def view_given_to_path(self, args: dict, allowed=None) -> dict:
         """graph_path runs bin/routes.py (k=1) on a view of the main graph: the view is the access cut."""
         seen = []
-        with mock.patch.object(kb_core.warm, "graph", lambda: None), \
-                mock.patch.object(kb_core.warm, "graph_once", lambda argv, view: seen.append((argv, view)) or "Path 1"):
-            kb_core.call_tool("graph_path", args, allowed)
+        with mock.patch.object(ki_core.warm, "graph", lambda: None), \
+                mock.patch.object(ki_core.warm, "graph_once", lambda argv, view: seen.append((argv, view)) or "Path 1"):
+            ki_core.call_tool("graph_path", args, allowed)
         self.assertEqual(len(seen), 1)
         argv, view = seen[0]
         self.assertEqual(argv[0], "routes")
@@ -150,8 +150,8 @@ class AccessGuards(_Stubbed):
             self.assertNotIn("admin::Secret", self.ids(g), tool)
 
     def test_project_argument_cannot_widen_access(self):
-        with self.assertRaises(kb_core.ToolError):
-            kb_core.call_tool("graph_path", {**PATH_ARGS, "project": "admin"}, {"web"})
+        with self.assertRaises(ki_core.ToolError):
+            ki_core.call_tool("graph_path", {**PATH_ARGS, "project": "admin"}, {"web"})
 
     def test_project_argument_narrows_a_full_caller(self):
         view = self.view_given_to_path({**PATH_ARGS, "project": "web"}, None)
@@ -160,9 +160,9 @@ class AccessGuards(_Stubbed):
     def test_main_graph_file_is_never_rewritten(self):
         before = self.digest()
         for allowed in (None, {"web"}, {"api", "web", "admin"}):
-            kb_core.call_tool("graph_path", PATH_ARGS, allowed)
-            kb_core.call_tool("graph_affected", {"symbol": "LoginCtl"}, allowed)
-            kb_core.call_tool("graph_explain", {"symbol": "LoginCtl"}, allowed)
+            ki_core.call_tool("graph_path", PATH_ARGS, allowed)
+            ki_core.call_tool("graph_affected", {"symbol": "LoginCtl"}, allowed)
+            ki_core.call_tool("graph_explain", {"symbol": "LoginCtl"}, allowed)
         self.assertEqual(self.digest(), before)
 
     def test_explain_keeps_domain_anchors(self):
@@ -212,7 +212,7 @@ class RealGraphify(_Sandbox):
     """The same questions, answered by the real graphify on the fixture graph."""
 
     def ask(self, tool: str, args: dict, allowed=None) -> str:
-        return kb_core.call_tool(tool, args, allowed)
+        return ki_core.call_tool(tool, args, allowed)
 
     def test_graphify_starts(self):
         """Guards against a silently dead graphify (stubbed tests cannot see it)."""

@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Write ki-claude-setup.zip: the ki skills, the two hooks and install.py, the same file as the admin page offers.
+
+For a server whose admin pages are off (Docker with a token, a server without sign-in) and for a local install:
+
+  ki-claude-setup --out ki-claude-setup.zip
+  docker compose exec ki ki-claude-setup --out /tmp/ki-claude-setup.zip && docker compose cp ki:/tmp/ki-claude-setup.zip .
+
+Then: python3 -m zipfile -e ki-claude-setup.zip ki-claude-setup && python3 ki-claude-setup/install.py --help
+"""
+import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
+import argparse
+import os
+import sys
+
+import admin
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--out", default="ki-claude-setup.zip", help="where to write the zip (default: ./ki-claude-setup.zip)")
+    args = ap.parse_args(argv)
+    data = admin.howto_bundle()
+    if data is None:
+        print("ki-claude-setup: a file of the bundle is missing from this install", file=sys.stderr)
+        return 1
+    with open(args.out, "wb") as f:
+        f.write(data)
+    print(os.path.abspath(args.out))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

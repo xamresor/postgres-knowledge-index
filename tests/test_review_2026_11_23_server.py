@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Fixes from the review of the shared server and its sign-in code (2026-11-23).
 
-One class per finding: kb-http answers every message, the login helper turns every failure into a
+One class per finding: ki-http answers every message, the login helper turns every failure into a
 refusal, the rebuild lock, the refresh token during an outage, the users store under load and between
 processes, the auth cache, sessions that follow their token, limits of the OAuth registration, loopback
-redirects, kb-api static files with a token, keep-alive after an early answer, bounded waits,
+redirects, ki-api static files with a token, keep-alive after an early answer, bounded waits,
 notifications, usage keys and the index history file.
 """
 from __future__ import annotations
@@ -28,13 +28,13 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
-from _kbtest import BIN  # noqa: F401
+from _kitest import BIN  # noqa: F401
 
 import admin
-import kb_core
+import ki_core
 import oauth
 import plugins
-from test_oauth import STATE, FakeApi, kb_http
+from test_oauth import STATE, FakeApi, ki_http
 from test_users import users
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -57,7 +57,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def ident(projects=("api",)):
-    return kb_http.Identity({"name": "ann"}, list(projects))
+    return ki_http.Identity({"name": "ann"}, list(projects))
 
 
 # ------------------------------------------------------------------------------------------ 1, 13, 18
@@ -70,12 +70,12 @@ class MessagesAlwaysGetAnAnswer(unittest.TestCase):
             if args.get("symbol") == "boom":
                 raise subprocess.TimeoutExpired("graphify", 5)
             return "ok"
-        for p in (mock.patch.object(kb_core, "call_tool", fake_call), mock.patch.object(kb_http, "USAGE", None)):
+        for p in (mock.patch.object(ki_core, "call_tool", fake_call), mock.patch.object(ki_http, "USAGE", None)):
             p.start()
             self.addCleanup(p.stop)
 
     def call(self, params, mid=1):
-        return kb_http.handle_message({"jsonrpc": "2.0", "id": mid, "method": "tools/call", "params": params},
+        return ki_http.handle_message({"jsonrpc": "2.0", "id": mid, "method": "tools/call", "params": params},
                                       ident())
 
     def test_a_name_that_is_no_string_is_an_invalid_params_error(self):
@@ -88,18 +88,18 @@ class MessagesAlwaysGetAnAnswer(unittest.TestCase):
         self.assertIn("TimeoutExpired", answer["result"]["content"][0]["text"])
 
     def test_a_fault_outside_the_tool_is_an_internal_error(self):
-        with mock.patch.object(kb_core, "tools", side_effect=RuntimeError("broken")):
-            answer = kb_http.handle_message({"jsonrpc": "2.0", "id": 7, "method": "tools/list"}, ident())
+        with mock.patch.object(ki_core, "tools", side_effect=RuntimeError("broken")):
+            answer = ki_http.handle_message({"jsonrpc": "2.0", "id": 7, "method": "tools/list"}, ident())
         self.assertEqual(answer, {"jsonrpc": "2.0", "id": 7, "error": {"code": -32603, "message": "internal error"}})
 
     def test_a_notification_runs_nothing_and_gets_no_answer(self):
         for method in ("tools/call", "tools/list", "initialize", "ping"):
             msg = {"jsonrpc": "2.0", "method": method, "params": {"name": "graph_explain", "arguments": {"symbol": "A"}}}
-            self.assertIsNone(kb_http.handle_message(msg, ident()), method)
+            self.assertIsNone(ki_http.handle_message(msg, ident()), method)
         self.assertEqual(self.calls, [])
 
     def test_an_idle_connection_does_not_hold_a_thread_forever(self):
-        self.assertTrue(kb_http.Handler.timeout and kb_http.Handler.timeout > 0)
+        self.assertTrue(ki_http.Handler.timeout and ki_http.Handler.timeout > 0)
 
 
 class HttpAnswers(unittest.TestCase):
@@ -113,15 +113,15 @@ class HttpAnswers(unittest.TestCase):
 
         def fake_call(name, args, allowed=None, caller=None):
             raise TypeError("unhashable type: 'list'")
-        cls.patches = [mock.patch.object(kb_core, "KB", cls.tmp.name),
-                       mock.patch.object(kb_core, "GRAPH", os.path.join(cls.tmp.name, "graph.json")),
-                       mock.patch.object(kb_core, "call_tool", fake_call),
-                       mock.patch.object(kb_core, "PROJECTS", {"api": [], "web": []}),
-                       mock.patch.object(kb_core, "warm_qmd", lambda: None)]
+        cls.patches = [mock.patch.object(ki_core, "KI", cls.tmp.name),
+                       mock.patch.object(ki_core, "GRAPH", os.path.join(cls.tmp.name, "graph.json")),
+                       mock.patch.object(ki_core, "call_tool", fake_call),
+                       mock.patch.object(ki_core, "PROJECTS", {"api": [], "web": []}),
+                       mock.patch.object(ki_core, "warm_qmd", lambda: None)]
         for p in cls.patches:
             p.start()
-        env = {"KB_LOGIN_URL": f"{api}/login", "KB_HOOK_HEADERS": '{"app":"dev"}'}
-        cls.srv = serve(kb_http.make_server("127.0.0.1", 0, kb_http.Authenticator(url=f"{api}/permissions", ttl=0),
+        env = {"KI_LOGIN_URL": f"{api}/login", "KI_HOOK_HEADERS": '{"app":"dev"}'}
+        cls.srv = serve(ki_http.make_server("127.0.0.1", 0, ki_http.Authenticator(url=f"{api}/permissions", ttl=0),
                                             None, oauth_env=env, admins={"ann"}))
         cls.port = cls.srv.server_address[1]
 
@@ -201,29 +201,29 @@ class LoginFailuresAreRefusals(unittest.TestCase):
         stop(cls.srv)
 
     def test_every_failure_of_the_webhook_is_a_login_error(self):
-        kb_login = oauth.kb_login
-        with self.assertRaises(kb_login.LoginError):
-            kb_login.post(f"{self.base}/html", {})
-        with self.assertRaises(kb_login.LoginError):
-            kb_login.post(f"{self.base}/reset", {})
-        with self.assertRaises(kb_login.LoginError):
-            kb_login.post(f"{self.base}/slow", {}, timeout=0.3)
+        ki_login = oauth.ki_login
+        with self.assertRaises(ki_login.LoginError):
+            ki_login.post(f"{self.base}/html", {})
+        with self.assertRaises(ki_login.LoginError):
+            ki_login.post(f"{self.base}/reset", {})
+        with self.assertRaises(ki_login.LoginError):
+            ki_login.post(f"{self.base}/slow", {}, timeout=0.3)
 
     def test_two_factor_counts_only_as_an_object(self):
-        with self.assertRaisesRegex(oauth.kb_login.LoginError, "without a token"):
-            oauth.kb_login.login(f"{self.base}/tf", "ann", "pw", env={})
+        with self.assertRaisesRegex(oauth.ki_login.LoginError, "without a token"):
+            oauth.ki_login.login(f"{self.base}/tf", "ann", "pw", env={})
 
     def test_the_browser_sign_in_turns_a_strange_answer_into_a_refusal(self):
-        srv = oauth.Server({"KB_LOGIN_URL": f"{self.base}/tf"}, lambda t: None)
+        srv = oauth.Server({"KI_LOGIN_URL": f"{self.base}/tf"}, lambda t: None)
         srv.clients["c"] = {"client_id": "c", "redirect_uris": ["http://localhost:1/cb"]}
         txn = srv.start({"client_id": "c", "redirect_uri": "http://localhost:1/cb", "response_type": "code",
                          "code_challenge": "x", "code_challenge_method": "S256"})
-        with self.assertRaises(oauth.kb_login.LoginError):
+        with self.assertRaises(oauth.ki_login.LoginError):
             srv.password_step(txn, "ann", "pw")
 
     def test_the_login_timeout_has_its_own_setting(self):
-        self.assertEqual(oauth.kb_login.login_timeout({"KB_LOGIN_TIMEOUT": "7"}), 7.0)
-        self.assertEqual(oauth.kb_login.login_timeout({}), 30.0)
+        self.assertEqual(oauth.ki_login.login_timeout({"KI_LOGIN_TIMEOUT": "7"}), 7.0)
+        self.assertEqual(oauth.ki_login.login_timeout({}), 30.0)
 
 
 # ------------------------------------------------------------------------------------------ 3
@@ -233,8 +233,8 @@ class RebuildLock(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         os.makedirs(os.path.join(self.tmp.name, "logs"))
         self.lock = os.path.join(self.tmp.name, "logs", "update.lock")
-        open(self.lock, "w").close()  # kb-refresh leaves the file behind after every build
-        p = mock.patch.object(kb_core, "KB", self.tmp.name)
+        open(self.lock, "w").close()  # ki-refresh leaves the file behind after every build
+        p = mock.patch.object(ki_core, "KI", self.tmp.name)
         p.start()
         self.addCleanup(p.stop)
         q = mock.patch.object(admin, "_rebuild_proc", None)
@@ -268,7 +268,7 @@ class RefreshDuringAnOutage(unittest.TestCase):
 
         def check(token):
             if state["status"] != 200:
-                raise kb_http.AuthError(state["status"], "x")
+                raise ki_http.AuthError(state["status"], "x")
         srv = oauth.Server({}, check)
         srv.clients["c"] = {"client_id": "c", "redirect_uris": ["http://localhost:1/cb"]}
         rt = srv._issue("tok", "c")["refresh_token"]
@@ -350,8 +350,6 @@ class OAuthLimits(unittest.TestCase):
         self.t[0] += 5 * 365 * 86400
         new = self.srv.token({"grant_type": "refresh_token", "refresh_token": rt})
         self.assertEqual(self.srv.resolve(new["access_token"]), "tok")
-        with self.assertRaises(oauth.OAuthError):          # still rotated: the old one works once
-            self.srv.token({"grant_type": "refresh_token", "refresh_token": rt})
 
     def test_the_oldest_tokens_of_a_client_go_first_also_without_an_end(self):
         self.srv.clients["c"] = {"client_id": "c", "redirect_uris": ["http://localhost:1/cb"]}
@@ -360,11 +358,240 @@ class OAuthLimits(unittest.TestCase):
             for i in range(5):
                 self.t[0] += 10
                 issued.append(self.srv._issue(f"tok{i}", "c")["refresh_token"])
-        self.assertEqual([rt in self.srv.refresh for rt in issued], [False, False, True, True, True])
+        self.assertEqual([oauth._sha(rt) in self.srv.refresh for rt in issued], [False, False, True, True, True])
+
+
+class UsedRefreshTokens(unittest.TestCase):
+    """A refresh token works once. One that comes again after the overlap is a copy in other hands: the
+    whole sign-in ends. Inside the overlap it is a second session of the same client."""
+
+    def setUp(self):
+        self.t = [1_000_000.0]
+        self.events, self.ended = [], []
+        self.srv = oauth.Server({"KI_LOGIN_URL": "http://127.0.0.1:1/x"}, lambda t: None, now=lambda: self.t[0])
+        self.srv.on_event = lambda user, action, detail: self.events.append((user, action))
+        self.srv.on_drop = self.ended.append
+        self.srv.clients["c"] = {"client_id": "c", "redirect_uris": ["http://localhost:1/cb"]}
+        self.first = self.srv._issue("upstream-1", "c", "ann")
+
+    def refresh(self, rt, **more):
+        return self.srv.token({"grant_type": "refresh_token", "refresh_token": rt, **more})
+
+    def test_a_stolen_token_used_first_ends_the_sign_in_when_the_owner_comes(self):
+        thief = self.refresh(self.first["refresh_token"])             # the thief refreshes first
+        thief = self.refresh(thief["refresh_token"])                  # ... and goes on
+        self.t[0] += 3600
+        with self.assertRaises(oauth.OAuthError) as cm:               # the owner comes with the old token
+            self.refresh(self.first["refresh_token"])
+        self.assertEqual((cm.exception.status, cm.exception.error), (400, "invalid_grant"))
+        self.assertIsNone(self.srv.resolve(thief["access_token"]))    # the chain of the thief is dead
+        with self.assertRaises(oauth.OAuthError):
+            self.refresh(thief["refresh_token"])
+        self.assertEqual((self.srv.refresh, self.srv.access), ({}, {}))
+        self.assertIn(("ann", "refresh token used twice"), self.events)
+        self.assertEqual(self.ended, ["upstream-1"])                  # the sign-in token ends upstream too
+
+    def test_a_token_stolen_and_used_later_ends_the_sign_in_too(self):
+        owner = self.refresh(self.first["refresh_token"])
+        self.t[0] += 3600
+        with self.assertRaises(oauth.OAuthError):                     # the thief comes with the old token
+            self.refresh(self.first["refresh_token"])
+        self.assertIsNone(self.srv.resolve(owner["access_token"]))    # the owner signs in again: a known cost
+
+    def test_another_sign_in_of_the_same_client_is_not_touched(self):
+        other = self.srv._issue("upstream-2", "c", "ann")
+        self.refresh(self.first["refresh_token"])
+        self.t[0] += 3600
+        with self.assertRaises(oauth.OAuthError):
+            self.refresh(self.first["refresh_token"])
+        self.assertEqual(self.srv.resolve(other["access_token"]), "upstream-2")
+        self.assertEqual(self.ended, ["upstream-1"])
+
+    def test_two_sessions_that_refresh_at_the_same_moment_both_go_on(self):
+        a = self.refresh(self.first["refresh_token"])
+        self.t[0] += oauth.ROTATE_OVERLAP - 1
+        b = self.refresh(self.first["refresh_token"])                 # the second session, with the same token
+        self.assertNotEqual(a["refresh_token"], b["refresh_token"])
+        self.assertEqual(self.srv.resolve(a["access_token"]), "upstream-1")
+        self.assertEqual(self.srv.resolve(b["access_token"]), "upstream-1")
+        self.assertEqual(self.events, [])
+        self.t[0] += 3600
+        self.assertEqual(self.srv.resolve(self.refresh(a["refresh_token"])["access_token"]), "upstream-1")
+        self.assertEqual(self.srv.resolve(self.refresh(b["refresh_token"])["access_token"]), "upstream-1")
+
+    def test_the_overlap_is_for_the_same_client_only_and_ends(self):
+        self.srv.clients["d"] = {"client_id": "d", "redirect_uris": ["http://localhost:1/cb"]}
+        self.refresh(self.first["refresh_token"])
+        with self.assertRaises(oauth.OAuthError):                     # another client: no pair, the sign-in ends
+            self.refresh(self.first["refresh_token"], client_id="d")
+        self.assertEqual(self.srv.access, {})
+        again = self.srv._issue("upstream-3", "c", "ann")
+        self.refresh(again["refresh_token"])
+        self.t[0] += oauth.ROTATE_OVERLAP + 1
+        with self.assertRaises(oauth.OAuthError):                     # the same client, but too late
+            self.refresh(again["refresh_token"])
+        self.assertNotIn("sealed", next(iter(self.srv.spent.values())))   # a used token opens nothing later
+
+    def test_a_sign_in_that_ended_gives_no_overlap_pair(self):
+        self.srv.clients["d"] = {"client_id": "d", "redirect_uris": ["http://localhost:1/cb"]}
+        self.refresh(self.first["refresh_token"])
+        with self.assertRaises(oauth.OAuthError):                     # another client shows it: the sign-in ends
+            self.refresh(self.first["refresh_token"], client_id="d")
+        with self.assertRaises(oauth.OAuthError):                     # the right client, still inside the overlap
+            self.refresh(self.first["refresh_token"], client_id="c")
+        with self.assertRaises(oauth.OAuthError):
+            self.refresh(self.first["refresh_token"])
+        self.assertEqual((self.srv.refresh, self.srv.access), ({}, {}))
+        self.assertTrue(all(v.get("ended") and "sealed" not in v for v in self.srv.spent.values()))
+
+    def test_one_used_token_gives_a_few_overlap_pairs_and_ends_nothing_after_them(self):
+        other = self.srv._issue("upstream-2", "c", "ann")
+        a = self.refresh(self.first["refresh_token"])
+        for _ in range(oauth.OVERLAP_PAIRS):
+            self.refresh(self.first["refresh_token"])
+        with self.assertRaises(oauth.OAuthError):
+            self.refresh(self.first["refresh_token"])
+        self.assertEqual(self.srv.resolve(a["access_token"]), "upstream-1")       # not a theft: nothing ends
+        self.assertEqual(self.srv.resolve(other["access_token"]), "upstream-2")   # the other sign-in is not pushed out
+        self.assertEqual(self.events, [])
+
+    def test_an_overlap_pair_needs_a_live_token_behind_it(self):
+        state = {"status": 200}
+
+        def check(token):
+            if state["status"] != 200:
+                err = Exception("x")
+                err.status = state["status"]
+                raise err
+        self.srv.check_token = check
+        self.refresh(self.first["refresh_token"])
+        state["status"] = 503
+        with self.assertRaises(oauth.OAuthError) as cm:
+            self.refresh(self.first["refresh_token"])
+        self.assertEqual(cm.exception.status, 503)
+        state["status"] = 401
+        with self.assertRaises(oauth.OAuthError) as cm:
+            self.refresh(self.first["refresh_token"])
+        self.assertEqual((cm.exception.status, cm.exception.error), (400, "invalid_grant"))
+
+    def test_two_calls_with_one_token_at_the_very_same_time_both_go_on(self):
+        import threading
+        inside, go = threading.Event(), threading.Event()
+
+        def check(token):
+            if not inside.is_set():      # the first call stops in the middle of its refresh
+                inside.set()
+                go.wait(5)
+        self.srv.check_token = check
+        results = {}
+
+        def call(name):
+            try:
+                results[name] = self.refresh(self.first["refresh_token"])
+            except oauth.OAuthError as e:
+                results[name] = e
+        a = threading.Thread(target=call, args=("a",))
+        a.start()
+        self.assertTrue(inside.wait(5))
+        b = threading.Thread(target=call, args=("b",))   # the second session comes while the first is inside
+        b.start()
+        b.join(0.3)
+        self.assertTrue(b.is_alive())                    # it waits, it is not refused
+        go.set()
+        a.join(5)
+        b.join(5)
+        self.assertEqual({type(v) for v in results.values()}, {dict}, results)
+        self.assertNotEqual(results["a"]["refresh_token"], results["b"]["refresh_token"])
+        for pair in results.values():
+            self.assertEqual(self.srv.resolve(pair["access_token"]), "upstream-1")
+
+    def test_a_sign_in_that_ends_while_its_refresh_is_inside_leaves_nothing_behind(self):
+        second = self.refresh(self.first["refresh_token"])
+        self.t[0] += 3600
+
+        def check(token):                                # meanwhile the first token comes again: a theft
+            self.srv.check_token = lambda t: None
+            with self.assertRaises(oauth.OAuthError):
+                self.refresh(self.first["refresh_token"])
+        self.srv.check_token = check
+        with self.assertRaises(oauth.OAuthError) as cm:
+            self.refresh(second["refresh_token"])
+        self.assertEqual(cm.exception.error, "invalid_grant")
+        self.assertEqual((self.srv.refresh, self.srv.access, self.srv._taking), ({}, {}, {}))
+
+    def test_an_overlap_pair_is_not_given_when_the_sign_in_ends_meanwhile(self):
+        self.refresh(self.first["refresh_token"])
+        self.srv.clients["d"] = {"client_id": "d", "redirect_uris": ["http://localhost:1/cb"]}
+
+        def check(token):                                # while the overlap asks the webhook, a theft is found
+            self.srv.check_token = lambda t: None
+            with self.assertRaises(oauth.OAuthError):
+                self.refresh(self.first["refresh_token"], client_id="d")
+        self.srv.check_token = check
+        with self.assertRaises(oauth.OAuthError) as cm:
+            self.refresh(self.first["refresh_token"])
+        self.assertEqual(cm.exception.error, "invalid_grant")
+        self.assertEqual((self.srv.refresh, self.srv.access), ({}, {}))
+        self.assertEqual(self.ended, ["upstream-1"])
+
+    def test_a_call_gives_up_its_reservation_when_it_puts_the_token_back(self):
+        """Its clean-up must not take the token from another call that claimed it meanwhile."""
+        def down(token):
+            err = Exception("down")
+            err.status = 503
+            raise err
+        self.srv.check_token = down
+        held, taking = [], []
+        form = {"grant_type": "refresh_token", "refresh_token": self.first["refresh_token"]}
+        with self.assertRaises(oauth.OAuthError):
+            self.srv._token(form, held, taking)
+        self.assertEqual(taking, [])                     # put back: no longer this call's
+        self.srv.check_token = lambda t: None
+        held, taking = [], []
+        self.srv._token(form, held, taking)
+        self.assertEqual((taking, self.srv._taking), ([], {}))   # claimed by _issue: the same
+
+    def test_a_second_key_of_the_seal(self):
+        with mock.patch.object(oauth, "SEAL_KEY", "key-in-the-service-environment"):
+            sealed = oauth._seal("kbs_upstream", "client-token")
+            self.assertEqual(oauth._unseal(sealed, "client-token"), "kbs_upstream")
+        self.assertIsNone(oauth._unseal(sealed, "client-token"))      # the file and the client token are not enough
+        with mock.patch.object(oauth, "SEAL_KEY", "another"):
+            self.assertIsNone(oauth._unseal(sealed, "client-token"))
+
+    def test_reuse_can_be_logged_only(self):
+        with mock.patch.object(oauth, "REUSE", "log"):
+            new = self.refresh(self.first["refresh_token"])
+            self.t[0] += 3600
+            with self.assertRaises(oauth.OAuthError):
+                self.refresh(self.first["refresh_token"])
+        self.assertEqual(self.srv.resolve(new["access_token"]), "upstream-1")
+        self.assertIn(("ann", "refresh token used twice"), self.events)
+
+    def test_a_used_token_is_forgotten_after_its_days(self):
+        self.refresh(self.first["refresh_token"])
+        self.t[0] += (oauth.SPENT_DAYS + 1) * 86400
+        with self.assertRaises(oauth.OAuthError) as cm:
+            self.refresh(self.first["refresh_token"])
+        self.assertIn("unknown refresh token", str(cm.exception))
+        self.assertEqual(self.srv.spent, {})
+
+    def test_seal(self):
+        sealed = oauth._seal("kbs_upstream", "client-token")
+        self.assertNotIn("kbs_upstream".encode().hex(), sealed)
+        self.assertEqual(oauth._unseal(sealed, "client-token"), "kbs_upstream")
+        self.assertIsNone(oauth._unseal(sealed, "another-token"))
+        self.assertIsNone(oauth._unseal(sealed[:-2] + ("00" if sealed[-2:] != "00" else "01"), "client-token"))
+        self.assertIsNone(oauth._unseal("not hex", "client-token"))
+        self.assertNotEqual(sealed, oauth._seal("kbs_upstream", "client-token-2"))
+
+
+UP = "kbs_the-token-of-the-login-webhook"
 
 
 class TokensOverARestart(unittest.TestCase):
-    """A restart or a deploy of the server asks nobody to sign in again: the tokens are in a file."""
+    """A restart or a deploy of the server asks nobody to sign in again: the tokens are in a file. The
+    file is no credential: it holds no token of a client and no readable token of the login webhook."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -372,7 +599,7 @@ class TokensOverARestart(unittest.TestCase):
         self.clients = os.path.join(self.tmp.name, "logs", "oauth-clients.json")
         self.tokens = os.path.join(self.tmp.name, "logs", "oauth-tokens.json")
         self.t = [1000.0]
-        self.valid = {"tok"}
+        self.valid = {UP}
 
     def server(self) -> "oauth.Server":
         def check(token):
@@ -380,29 +607,64 @@ class TokensOverARestart(unittest.TestCase):
                 err = Exception("ended")
                 err.status = 401
                 raise err
-        return oauth.Server({"KB_LOGIN_URL": "http://127.0.0.1:1/x"}, check, self.clients,
+        return oauth.Server({"KI_LOGIN_URL": "http://127.0.0.1:1/x"}, check, self.clients,
                             now=lambda: self.t[0], tokens_file=self.tokens)
 
     def signed_in(self, srv) -> tuple[str, dict]:
         cid = srv.register({"redirect_uris": ["http://localhost:1/cb"]})["client_id"]
         srv._seen(cid, "ann")
-        return cid, srv.token({"grant_type": "refresh_token", "client_id": cid,
-                               "refresh_token": srv._issue("tok", cid, "ann")["refresh_token"]})
+        return cid, srv._issue(UP, cid, "ann")
+
+    def refresh(self, srv, cid, rt):
+        return srv.token({"grant_type": "refresh_token", "client_id": cid, "refresh_token": rt})
+
+    def file_text(self) -> str:
+        with open(self.tokens, encoding="utf-8") as f:
+            return f.read()
 
     def test_access_and_refresh_tokens_work_after_a_restart(self):
         cid, got = self.signed_in(self.server())
         self.assertEqual(os.stat(self.tokens).st_mode & 0o777, 0o600)     # the owner only
         again = self.server()                                              # the restart
-        self.assertEqual(again.resolve(got["access_token"]), "tok")
+        self.assertEqual(again.resolve(got["access_token"]), UP)
         self.t[0] += oauth.TOKEN_TTL + 1                                    # the access token ended ...
         self.assertIsNone(again.resolve(got["access_token"]))
-        new = again.token({"grant_type": "refresh_token", "client_id": cid,
-                           "refresh_token": got["refresh_token"]})         # ... the client refreshes, no browser
-        self.assertEqual(again.resolve(new["access_token"]), "tok")
+        new = self.refresh(again, cid, got["refresh_token"])               # ... the client refreshes, no browser
+        self.assertEqual(again.resolve(new["access_token"]), UP)
         third = self.server()                                              # the rotation is on disk too
-        self.assertEqual(third.resolve(new["access_token"]), "tok")
-        with self.assertRaises(oauth.OAuthError):
-            third.token({"grant_type": "refresh_token", "client_id": cid, "refresh_token": got["refresh_token"]})
+        self.assertEqual(third.resolve(new["access_token"]), UP)
+        self.t[0] += oauth.ROTATE_OVERLAP + 1
+        with self.assertRaises(oauth.OAuthError):                          # ... and so is the used token
+            self.refresh(third, cid, got["refresh_token"])
+        self.assertIsNone(self.server().resolve(new["access_token"]))      # used twice: the sign-in ended, on disk
+
+    def test_the_file_holds_nothing_that_signs_in(self):
+        cid, got = self.signed_in(self.server())
+        new = self.refresh(self.server(), cid, got["refresh_token"])
+        text = self.file_text()
+        for secret in (UP, got["refresh_token"], got["access_token"], new["refresh_token"], new["access_token"],
+                       UP.encode().hex()):
+            self.assertNotIn(secret, text)
+        data = json.loads(text)
+        self.assertEqual(sorted(data), ["access", "refresh", "spent"])
+        for row in list(data["refresh"].values()) + list(data["access"].values()):
+            self.assertNotIn("token", row)
+            self.assertIsNone(oauth._unseal(row["sealed"], row["tid"]))    # what the file has opens nothing
+            self.assertIsNone(oauth._unseal(row["sealed"], cid))
+
+    def test_a_file_of_the_format_before_sealing_is_taken_over_without_a_sign_in(self):
+        cid = self.server().register({"redirect_uris": ["http://localhost:1/cb"]})["client_id"]
+        old = {"refresh": {"old-refresh-token": {"token": UP, "client_id": cid, "user": "ann", "at": "ab",
+                                                 "created": 900.0}},
+               "access": {"ab": {"token": UP, "client_id": cid, "created": 900.0, "exp": 9e9}}}
+        with open(self.tokens, "w", encoding="utf-8") as f:
+            json.dump(old, f)
+        srv = self.server()
+        self.assertNotIn(UP, self.file_text())                # the open token left the disk at the start
+        self.assertNotIn("old-refresh-token", self.file_text())
+        self.assertEqual(srv.access, {})                      # an old access entry cannot be sealed: dropped
+        new = self.refresh(srv, cid, "old-refresh-token")     # the client refreshes: no browser
+        self.assertEqual(self.server().resolve(new["access_token"]), UP)
 
     def test_a_revoked_client_stays_revoked_after_a_restart(self):
         srv = self.server()
@@ -412,39 +674,164 @@ class TokensOverARestart(unittest.TestCase):
         self.assertIsNone(again.resolve(got["access_token"]))
         self.assertEqual((again.refresh, again.access), ({}, {}))
 
+    def test_a_revoke_that_cannot_be_saved_is_undone(self):
+        srv = self.server()
+        cid, got = self.signed_in(srv)
+        for broken in ("_save_clients", "_write_tokens_file"):
+            with self.subTest(broken=broken), mock.patch.object(srv, broken, side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    srv.revoke(cid)
+                self.assertEqual(srv.resolve(got["access_token"]), UP)     # nothing half done in memory
+        self.assertTrue(srv.revoke(cid))
+        self.assertIsNone(self.server().resolve(got["access_token"]))
+
     def test_a_token_the_login_webhook_ended_asks_for_a_sign_in(self):
         cid, got = self.signed_in(self.server())
         self.valid.clear()                                 # an admin disabled the person, or a new password
         again = self.server()
         with self.assertRaises(oauth.OAuthError) as cm:
-            again.token({"grant_type": "refresh_token", "client_id": cid, "refresh_token": got["refresh_token"]})
+            self.refresh(again, cid, got["refresh_token"])
         self.assertEqual(cm.exception.error, "invalid_grant")
-        self.assertNotIn(got["refresh_token"], self.server().refresh)
+        self.assertEqual(self.server().refresh, {})
 
     def test_a_broken_or_foreign_file_gives_no_tokens(self):
         cid, got = self.signed_in(self.server())
-        with open(self.tokens, encoding="utf-8") as f:
-            data = json.load(f)
-        data["refresh"]["x"] = {"token": "tok", "client_id": "no-such-client"}
+        data = json.loads(self.file_text())
+        (key, row), = data["refresh"].items()
+        data["refresh"]["x"] = {**row, "client_id": "no-such-client"}
         data["refresh"]["y"] = "not an entry"
-        data["access"]["z"] = {"token": "tok", "client_id": cid}             # an access token with no end
-        data["access"]["old"] = {"token": "tok", "client_id": cid, "exp": 1.0}
+        data["refresh"]["w"] = {"client_id": cid}                            # no sealed token
+        data["access"]["z"] = {**row}                                        # an access token with no end
+        data["access"]["old"] = {**row, "exp": 1.0}
+        data["spent"]["s"] = {"tid": "t", "client_id": cid}                  # no time
         with open(self.tokens, "w", encoding="utf-8") as f:
             json.dump(data, f)
         again = self.server()
-        self.assertEqual(set(again.refresh), {got["refresh_token"]})
+        self.assertEqual(set(again.refresh), {key})
         self.assertFalse({"z", "old"} & set(again.access))
+        self.assertEqual(again.spent, {})
         with open(self.tokens, "w", encoding="utf-8") as f:
             f.write("{ not json")
         self.assertEqual(self.server().refresh, {})
 
-    def test_a_failed_save_does_not_break_the_sign_in(self):
+    def test_a_refresh_that_cannot_be_saved_is_refused_and_the_old_token_still_works(self):
+        srv = self.server()
+        cid, got = self.signed_in(srv)
+        with mock.patch.object(srv, "_write_tokens_file", side_effect=OSError("disk full")):
+            with self.assertRaises(oauth.OAuthError) as cm:
+                self.refresh(srv, cid, got["refresh_token"])
+            self.assertEqual(cm.exception.status, 503)
+            self.assertEqual(srv.resolve(got["access_token"]), UP)          # the old access token keeps its end
+        self.assertEqual((len(srv.refresh), len(srv.access), srv.spent), (1, 1, {}))
+        new = self.refresh(srv, cid, got["refresh_token"])                 # the disk is back: the same token works
+        self.assertEqual(self.server().resolve(new["access_token"]), UP)   # ... and a restart keeps the new pair
+
+    def test_a_crash_while_a_refresh_asks_the_webhook_loses_no_sign_in(self):
+        """Between the pop of the refresh token and the new pair, another call saves the tokens. A server
+        that starts from that file (a crash) still knows the refresh token."""
+        seen = {}
+
+        def check(token):
+            with srv.lock:
+                srv._dirty = True
+                srv._save_tokens()                    # another call saves now
+            seen["after a crash"] = set(self.server().refresh)
+            err = Exception("the webhook is down")
+            err.status = 503
+            raise err
+        srv = oauth.Server({"KI_LOGIN_URL": "http://127.0.0.1:1/x"}, check, self.clients,
+                           now=lambda: self.t[0], tokens_file=self.tokens)
+        cid, got = self.signed_in(srv)
+        key = oauth._sha(got["refresh_token"])
+        with self.assertRaises(oauth.OAuthError) as cm:
+            self.refresh(srv, cid, got["refresh_token"])
+        self.assertEqual(cm.exception.status, 503)
+        self.assertEqual(seen["after a crash"], {key})
+        self.assertEqual((set(srv.refresh), srv._taking), ({key}, {}))
+
+    def test_a_sign_in_that_ends_while_its_refresh_runs_gets_no_new_pair(self):
+        def check(token):
+            self.assertTrue(srv.revoke(cid))          # an admin revokes the client meanwhile
+        srv = oauth.Server({"KI_LOGIN_URL": "http://127.0.0.1:1/x"}, check, self.clients,
+                           now=lambda: self.t[0], tokens_file=self.tokens)
+        cid, got = self.signed_in(srv)
+        with self.assertRaises(oauth.OAuthError):
+            self.refresh(srv, cid, got["refresh_token"])
+        self.assertEqual((srv.refresh, srv.access, srv._taking), ({}, {}, {}))
+        self.assertEqual(self.server().refresh, {})
+
+    def test_the_end_of_a_stolen_sign_in_is_saved_or_not_done(self):
+        srv = self.server()
+        cid, got = self.signed_in(srv)
+        new = self.refresh(srv, cid, got["refresh_token"])
+        self.t[0] += 3600
+        with mock.patch.object(srv, "_write_tokens_file", side_effect=OSError("disk full")):
+            with self.assertRaises(oauth.OAuthError) as cm:
+                self.refresh(srv, cid, got["refresh_token"])
+        self.assertEqual(cm.exception.status, 503)                    # not half done: the pair still works
+        self.assertEqual(srv.resolve(new["access_token"]), UP)
+        with self.assertRaises(oauth.OAuthError) as cm:               # the disk is back: now it ends
+            self.refresh(srv, cid, got["refresh_token"])
+        self.assertEqual(cm.exception.status, 400)
+        again = self.server()
+        self.assertEqual((again.refresh, again.access), ({}, {}))
+
+    def test_a_file_of_the_old_format_with_nothing_to_keep_is_rewritten_too(self):
+        cid = self.server().register({"redirect_uris": ["http://localhost:1/cb"]})["client_id"]
+        old = {"refresh": {"raw-token-1": {"token": UP, "client_id": "gone-client"},
+                           "raw-token-2": {"token": UP, "client_id": cid, "exp": 1.0}},
+               "access": {"ab": {"token": UP, "client_id": cid, "exp": 1.0}}}
+        with open(self.tokens, "w", encoding="utf-8") as f:
+            json.dump(old, f)
+        srv = self.server()
+        self.assertEqual((srv.refresh, srv.access), ({}, {}))
+        text = self.file_text()
+        self.assertNotIn(UP, text)
+        self.assertNotIn("raw-token", text)
+
+    def test_a_revoke_whose_second_write_fails_keeps_the_tokens_on_disk(self):
+        srv = self.server()
+        cid, got = self.signed_in(srv)
+        with mock.patch.object(srv, "_save_clients", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                srv.revoke(cid)
+        self.assertEqual(self.server().resolve(got["access_token"]), UP)   # a restart loses no sign-in
+
+    def test_a_code_whose_tokens_cannot_be_saved_is_good_for_another_try(self):
         srv = self.server()
         cid = srv.register({"redirect_uris": ["http://localhost:1/cb"]})["client_id"]
-        with mock.patch.object(oauth.tempfile, "mkstemp", side_effect=OSError("disk full")):
-            got = srv.token({"grant_type": "refresh_token", "client_id": cid,
-                             "refresh_token": srv._issue("tok", cid)["refresh_token"]})
-        self.assertEqual(srv.resolve(got["access_token"]), "tok")
+        ended = []
+        srv.on_drop = ended.append
+        srv.codes["code-1"] = {"token": UP, "tid": oauth._sha(UP), "client_id": cid, "user": "ann",
+                               "redirect_uri": "http://localhost:1/cb", "challenge": oauth.b64url_sha256("v"),
+                               "exp": self.t[0] + 300}
+        form = {"grant_type": "authorization_code", "code": "code-1", "code_verifier": "v", "client_id": cid}
+        with mock.patch.object(srv, "_write_tokens_file", side_effect=OSError("disk full")):
+            with self.assertRaises(oauth.OAuthError) as cm:
+                srv.token(dict(form))
+        self.assertEqual(cm.exception.status, 503)
+        self.assertEqual(ended, [])                                    # the sign-in behind it is not ended
+        got = srv.token(dict(form))
+        self.assertEqual(srv.resolve(got["access_token"]), UP)
+        with self.assertRaises(oauth.OAuthError):                      # used now
+            srv.token(dict(form))
+
+    def test_a_revoke_after_a_restart_ends_the_sign_in_by_its_hash(self):
+        cid, got = self.signed_in(self.server())
+        srv = self.server()                                            # a restart: no token in the open
+        by_token, by_hash = [], []
+        srv.on_drop, srv.on_drop_tid = by_token.append, by_hash.append
+        self.assertTrue(srv.revoke(cid))
+        self.assertEqual((by_token, by_hash), ([], [oauth._sha(UP)]))
+
+    def test_a_sign_in_that_cannot_be_saved_gives_no_token(self):
+        srv = self.server()
+        cid = srv.register({"redirect_uris": ["http://localhost:1/cb"]})["client_id"]
+        with mock.patch.object(srv, "_write_tokens_file", side_effect=OSError("disk full")):
+            with self.assertRaises(oauth.OAuthError) as cm:
+                srv._issue(UP, cid)
+        self.assertEqual(cm.exception.status, 503)
+        self.assertEqual((srv.refresh, srv.access), ({}, {}))
 
 
 class LoopbackRedirects(unittest.TestCase):
@@ -551,13 +938,13 @@ class LoginThrottle(unittest.TestCase):
 # ------------------------------------------------------------------------------------------ 7
 class AuthCacheKeepsNoException(unittest.TestCase):
     def test_a_cached_refusal_is_raised_new_each_time(self):
-        a = kb_http.Authenticator(url="http://127.0.0.1:9/x", ttl=60)
-        with mock.patch.object(a, "_ask", return_value=kb_http.AuthError(401, "invalid or expired token")):
+        a = ki_http.Authenticator(url="http://127.0.0.1:9/x", ttl=60)
+        with mock.patch.object(a, "_ask", return_value=ki_http.AuthError(401, "invalid or expired token")):
             errors = []
             for _ in range(2):
                 try:
                     a.check("Bearer t")
-                except kb_http.AuthError as e:
+                except ki_http.AuthError as e:
                     errors.append(e)
         self.assertEqual([e.status for e in errors], [401, 401])
         self.assertIsNot(errors[0], errors[1])
@@ -566,17 +953,17 @@ class AuthCacheKeepsNoException(unittest.TestCase):
 
 # ------------------------------------------------------------------------------------------ 6, 8 over HTTP
 class SessionsFollowTheirToken(unittest.TestCase):
-    """The users plugin on kb-http: a session ends when its token ends, an admin who lost the right
+    """The users plugin on ki-http: a session ends when its token ends, an admin who lost the right
     loses the admin pages, and the password pages have an attempt limit."""
 
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.patches = [mock.patch.object(kb_core, "KB", cls.tmp.name),
-                       mock.patch.object(kb_core, "GRAPH", os.path.join(cls.tmp.name, "graph.json")),
-                       mock.patch.object(kb_core, "PROJECTS", {"api": [], "web": []}),
-                       mock.patch.object(kb_core, "warm_qmd", lambda: None),
-                       mock.patch.dict(os.environ, {"KB_ADDONS": "none"}),
+        cls.patches = [mock.patch.object(ki_core, "KI", cls.tmp.name),
+                       mock.patch.object(ki_core, "GRAPH", os.path.join(cls.tmp.name, "graph.json")),
+                       mock.patch.object(ki_core, "PROJECTS", {"api": [], "web": []}),
+                       mock.patch.object(ki_core, "warm_qmd", lambda: None),
+                       mock.patch.dict(os.environ, {"KI_ADDONS": "none"}),
                        mock.patch.object(plugins, "access", lambda enabled: users),
                        mock.patch.object(users, "STORE", users.Store(os.path.join(cls.tmp.name, "users.json"))),
                        mock.patch.object(users, "mail_config", lambda core=None: {})]
@@ -584,12 +971,12 @@ class SessionsFollowTheirToken(unittest.TestCase):
             p.start()
         cls.store = users.STORE
         cls.boss = cls.store.add("boss", "*", admin=True)
-        cls.auth = kb_http.Authenticator(url="http://127.0.0.1:1/unset", ttl=0)
-        env = {"KB_LOGIN_URL": "http://127.0.0.1:1/unset"}
-        cls.srv = kb_http.make_server("127.0.0.1", 0, cls.auth, None, oauth_env=env, admins=set())
+        cls.auth = ki_http.Authenticator(url="http://127.0.0.1:1/unset", ttl=0)
+        env = {"KI_LOGIN_URL": "http://127.0.0.1:1/unset"}
+        cls.srv = ki_http.make_server("127.0.0.1", 0, cls.auth, None, oauth_env=env, admins=set())
         cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
         cls.auth.url = f"{cls.base}/local/permissions"
-        env["KB_LOGIN_URL"] = f"{cls.base}/local/login"
+        env["KI_LOGIN_URL"] = f"{cls.base}/local/login"
         serve(cls.srv)
 
     @classmethod
@@ -657,10 +1044,10 @@ class RegistrationLimit(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.patch = mock.patch.object(kb_core, "KB", cls.tmp.name)
+        cls.patch = mock.patch.object(ki_core, "KI", cls.tmp.name)
         cls.patch.start()
-        cls.srv = serve(kb_http.make_server("127.0.0.1", 0, kb_http.Authenticator(url="http://127.0.0.1:9/x"),
-                                            None, oauth_env={"KB_LOGIN_URL": "http://127.0.0.1:9/x"}))
+        cls.srv = serve(ki_http.make_server("127.0.0.1", 0, ki_http.Authenticator(url="http://127.0.0.1:9/x"),
+                                            None, oauth_env={"KI_LOGIN_URL": "http://127.0.0.1:9/x"}))
         cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
 
     @classmethod
@@ -688,25 +1075,25 @@ class RegistrationLimit(unittest.TestCase):
 
 
 # ------------------------------------------------------------------------------------------ 11
-class KbApiStaticFilesNeedTheToken(unittest.TestCase):
+class KiApiStaticFilesNeedTheToken(unittest.TestCase):
     def test_graph_data_needs_the_token(self):
         import pathlib
-        import kb_api
+        import ki_api
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        data = pathlib.Path(tmp.name, "kb-manifest.js")
-        data.write_text("kbManifest({})")
-        with mock.patch.object(kb_api, "static_file", lambda path: data if path.startswith("/graphify-out/") else None):
-            srv = serve(ThreadingHTTPServer(("127.0.0.1", 0), kb_api.make_handler("127.0.0.1", "sekret")))
+        data = pathlib.Path(tmp.name, "ki-manifest.js")
+        data.write_text("kiManifest({})")
+        with mock.patch.object(ki_api, "static_file", lambda path: data if path.startswith("/graphify-out/") else None):
+            srv = serve(ThreadingHTTPServer(("127.0.0.1", 0), ki_api.make_handler("127.0.0.1", "sekret")))
             self.addCleanup(stop, srv)
-            url = f"http://127.0.0.1:{srv.server_address[1]}/graphify-out/kb-manifest.js"
+            url = f"http://127.0.0.1:{srv.server_address[1]}/graphify-out/ki-manifest.js"
             with self.assertRaises(urllib.error.HTTPError) as cm:
                 urllib.request.urlopen(url, timeout=10)
             self.assertEqual(cm.exception.code, 401)
             cm.exception.close()
             r = urllib.request.Request(url, headers={"Authorization": "Bearer sekret"})
             with urllib.request.urlopen(r, timeout=10) as resp:
-                self.assertEqual(resp.read(), b"kbManifest({})")
+                self.assertEqual(resp.read(), b"kiManifest({})")
 
 
 # ------------------------------------------------------------------------------------------ 15
@@ -747,7 +1134,7 @@ class IndexHistoryFile(unittest.TestCase):
     def test_a_failed_write_keeps_the_old_history(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        with mock.patch.object(kb_core, "KB", tmp.name):
+        with mock.patch.object(ki_core, "KI", tmp.name):
             admin._history({"built": "2026-11-01 10:00", "nodes": 1})
             with mock.patch.object(admin.json, "dump", side_effect=OSError("disk full")):
                 admin._history({"built": "2026-11-02 10:00", "nodes": 2})
@@ -762,12 +1149,12 @@ if __name__ == "__main__":
 
 class TrustedProxies(unittest.TestCase):
     def test_loopback_and_the_configured_networks_are_trusted(self):
-        # nginx outside a Docker container reaches kb-http from the bridge, not from loopback
-        self.assertTrue(kb_http._trusted_proxy("127.0.0.1"))
-        self.assertTrue(kb_http._trusted_proxy("::ffff:127.0.0.1"))
-        self.assertFalse(kb_http._trusted_proxy("172.17.0.1"))
-        with mock.patch.dict(os.environ, {"KB_TRUSTED_PROXIES": "10.0.0.5, 172.17.0.0/16"}):
-            self.assertTrue(kb_http._trusted_proxy("172.17.0.1"))
-            self.assertTrue(kb_http._trusted_proxy("10.0.0.5"))
-            self.assertFalse(kb_http._trusted_proxy("203.0.113.9"))
-        self.assertFalse(kb_http._trusted_proxy("not an address"))
+        # nginx outside a Docker container reaches ki-http from the bridge, not from loopback
+        self.assertTrue(ki_http._trusted_proxy("127.0.0.1"))
+        self.assertTrue(ki_http._trusted_proxy("::ffff:127.0.0.1"))
+        self.assertFalse(ki_http._trusted_proxy("172.17.0.1"))
+        with mock.patch.dict(os.environ, {"KI_TRUSTED_PROXIES": "10.0.0.5, 172.17.0.0/16"}):
+            self.assertTrue(ki_http._trusted_proxy("172.17.0.1"))
+            self.assertTrue(ki_http._trusted_proxy("10.0.0.5"))
+            self.assertFalse(ki_http._trusted_proxy("203.0.113.9"))
+        self.assertFalse(ki_http._trusted_proxy("not an address"))

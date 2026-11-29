@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
-"""Tool usage counters, shared by every server (kb-http, kb-mcp, kb-api), in SQLite.
+"""Tool usage counters, shared by every server (ki-http, ki-mcp, ki-api), in SQLite.
 
 One row per tool call: when, which tool, who, which projects, ok or not, how long, the main argument.
 The admin pages, `/metrics` and the `usage` tool read sums, per-day and per-hour counts, the most
 frequent arguments and the percentiles from those rows. A local server counts as user "local".
 
-Why SQLite (stdlib `sqlite3`, no dependency): several processes write the same counters — kb-api and
-every Claude session's own kb-mcp. Each used to keep a JSON copy in memory and save it over the file,
+Why SQLite (stdlib `sqlite3`, no dependency): several processes write the same counters — ki-api and
+every Claude session's own ki-mcp. Each used to keep a JSON copy in memory and save it over the file,
 so the last writer won and the others' calls were lost. SQLite in WAL mode takes appends from many
 processes safely, and one row per call gives honest medians and p95 per tool and per project set.
 
 The database sits next to the old JSON path (`usage-local.json` -> `usage-local.sqlite`). A JSON file
 found there is imported once as totals (it has no per-call rows) and renamed `*.json.imported`.
 Rows older than USAGE_DAYS are dropped, at the start and once an hour.
+
+With KI_DATABASE_URL set the rows live in Postgres instead (bin/pg_usage.py), with the same interface.
 """
 from __future__ import annotations
+import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import json
 import os
@@ -49,17 +52,7 @@ CREATE TABLE IF NOT EXISTS legacy (snapshot TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS events (
   ts REAL NOT NULL, user TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS events_ts ON events (ts);
-CREATE TABLE IF NOT EXISTS labels (
-  tool TEXT NOT NULL, arg TEXT NOT NULL, project TEXT NOT NULL,
-  expected TEXT NOT NULL DEFAULT '', no_answer INTEGER NOT NULL DEFAULT 0, skip INTEGER NOT NULL DEFAULT 0,
-  by TEXT NOT NULL DEFAULT '', ts REAL NOT NULL,
-  PRIMARY KEY (tool, arg, project));
 """
-
-# The tools whose main argument is a question with one right answer: the calls of these tools are the
-# questions an admin labels on the Questions page, and the labelled ones are the golden set from real use.
-QUESTION_TOOLS = ("search", "contracts_search", "code_grep")
-
 
 def _log(msg: str) -> None:
     sys.stderr.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
@@ -71,7 +64,14 @@ def db_path(path: str) -> str:
 
 
 class Usage:
-    """Counters of tool calls. `path` is the old JSON name; the database is `db_path(path)`."""
+    """Counters of tool calls. `path` is the old JSON name; the database is `db_path(path)`.
+    With KI_DATABASE_URL set, `Usage(path)` is a `pg_usage.PgUsage`: the same class, rows in Postgres."""
+
+    def __new__(cls, *args, **kwargs):
+        if cls is Usage and os.environ.get("KI_DATABASE_URL", "").strip():
+            import pg_usage
+            return super().__new__(pg_usage.PgUsage)
+        return super().__new__(cls)
 
     def __init__(self, path: str, flush_every: float = 30.0):  # flush_every: kept for callers, unused
         self.path = db_path(path)
@@ -111,7 +111,7 @@ class Usage:
 
     @staticmethod
     def arg_key(args: dict, tool: str = "") -> str:
-        """The main argument of a call, short: what people ask the KB about. One question is one key
+        """The main argument of a call, short: what people ask the KI about. One question is one key
         whatever its page, limit or options: the project has its own column, and a call that only turns a
         page (a cursor) asks no new question, so it has no key. Old rows keep the old key (all string and
         number arguments joined by " | "): they stay readable and count apart."""
@@ -183,61 +183,6 @@ class Usage:
         params.append(limit)
         return [(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)), u, t, p, bool(ok), s, a)
                 for ts, u, t, p, ok, s, a in self._rows(sql, tuple(params))]
-
-    # ------------------------------------------------------------------ questions and their labels
-    def questions(self, limit: int = 200) -> list[dict]:
-        """The questions people asked (calls of QUESTION_TOOLS with an argument), one row per question:
-        how often, when last, by whom, and the label an admin gave it. Not labelled first, then the newest.
-        A labelled question stays in the list after its calls are deleted (calls are kept USAGE_DAYS)."""
-        marks = ",".join("?" * len(QUESTION_TOOLS))
-        asked = self._rows(
-            f"SELECT tool, arg, project, COUNT(*), MAX(ts), GROUP_CONCAT(DISTINCT user) FROM calls "
-            f"WHERE tool IN ({marks}) AND arg != '' GROUP BY tool, arg, project", QUESTION_TOOLS)
-        labels = {(t, a, p): (e, bool(n), bool(k), by, ts) for t, a, p, e, n, k, by, ts in self._rows(
-            "SELECT tool, arg, project, expected, no_answer, skip, by, ts FROM labels")}
-        rows = {(t, a, p): {"tool": t, "arg": a, "project": p, "count": n, "last": ts, "users": u or ""}
-                for t, a, p, n, ts, u in asked}
-        for key, (expected, no_answer, skip, by, ts) in labels.items():
-            row = rows.setdefault(key, {"tool": key[0], "arg": key[1], "project": key[2], "count": 0,
-                                        "last": ts, "users": ""})
-            row.update(expected=expected, no_answer=no_answer, skip=skip, by=by, labelled=True)
-        out = sorted(rows.values(), key=lambda r: (bool(r.get("labelled")), -r["last"]))
-        return out[:limit]
-
-    def unlabelled(self) -> int:
-        """How many asked questions have no label yet: the number beside the Questions tab."""
-        marks = ",".join("?" * len(QUESTION_TOOLS))
-        return self._rows(
-            f"SELECT COUNT(*) FROM (SELECT DISTINCT tool, arg, project FROM calls WHERE tool IN ({marks}) "
-            f"AND arg != '') c WHERE NOT EXISTS (SELECT 1 FROM labels l WHERE l.tool = c.tool AND l.arg = c.arg "
-            f"AND l.project = c.project)", QUESTION_TOOLS)[0][0]
-
-    def label(self, tool: str, arg: str, project: str, expected: str = "", no_answer: bool = False,
-              skip: bool = False, by: str = "") -> bool:
-        """Save the label of one question: the document or symbol that must be found, or "the corpus
-        has no answer", or "not a question, skip". False when nothing of the three is given."""
-        expected = " ".join(expected.split())[:300]
-        if tool not in QUESTION_TOOLS or not arg or not (expected or no_answer or skip):
-            return False
-        with self._lock:
-            self.db.execute(
-                "INSERT INTO labels (tool, arg, project, expected, no_answer, skip, by, ts) VALUES (?,?,?,?,?,?,?,?) "
-                "ON CONFLICT (tool, arg, project) DO UPDATE SET expected = excluded.expected, "
-                "no_answer = excluded.no_answer, skip = excluded.skip, by = excluded.by, ts = excluded.ts",
-                (tool, arg, project or "all", "" if (no_answer or skip) else expected, 1 if no_answer else 0,
-                 1 if skip else 0, by, time.time()))
-        return True
-
-    def unlabel(self, tool: str, arg: str, project: str) -> None:
-        with self._lock:
-            self.db.execute("DELETE FROM labels WHERE tool = ? AND arg = ? AND project = ?",
-                            (tool, arg, project or "all"))
-
-    def golden(self) -> list[dict]:
-        """The labelled questions as a golden set: skipped ones are left out."""
-        return [{"tool": t, "question": a, "project": p, "expected": e, "no_answer": bool(n)}
-                for t, a, p, e, n in self._rows(
-                    "SELECT tool, arg, project, expected, no_answer FROM labels WHERE skip = 0 ORDER BY ts")]
 
     # ------------------------------------------------------------------ reading
     def _rows(self, sql: str, params: tuple = ()) -> list[tuple]:
@@ -332,7 +277,7 @@ class Usage:
             d["args"] = self.own_args(only_user)
         if not d["tools"]:
             return f"(no tool calls since {d['since']})"
-        lines = [f"KB tool usage since {d['since']}", "", "Tool               calls  errors  avg s    p95 s"]
+        lines = [f"KI tool usage since {d['since']}", "", "Tool               calls  errors  avg s    p95 s"]
         for name, t in sorted(d["tools"].items(), key=lambda kv: -kv[1]["calls"]):
             avg = t["seconds"] / t["calls"] if t["calls"] else 0
             p95 = self.p95(name)

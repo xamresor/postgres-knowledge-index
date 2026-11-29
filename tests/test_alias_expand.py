@@ -11,7 +11,7 @@ import os
 import tempfile
 import unittest
 
-from _kbtest import load_script
+from _kitest import load_script
 
 ae = load_script("alias_expand.py")
 

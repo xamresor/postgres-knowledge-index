@@ -8,7 +8,7 @@ import io
 import os
 import unittest
 
-from _kbtest import BIN
+from _kitest import BIN
 
 import mcp_rpc
 
@@ -41,7 +41,7 @@ class ClientGone(unittest.TestCase):
         self.assertIn("ValueError: boom", out)
 
     def test_both_servers_use_it(self):
-        for name in ("kb-http", "kb_api.py"):
+        for name in ("ki-http", "ki_api.py"):
             with open(os.path.join(BIN, name), encoding="utf-8") as f:
                 text = f.read()
             self.assertIn("mcp_rpc.QuietServer", text, name)

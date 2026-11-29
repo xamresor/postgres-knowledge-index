@@ -15,10 +15,10 @@ import tempfile
 import unittest
 from unittest import mock
 
-from _kbtest import BIN, load_script  # noqa: F401
+from _kitest import BIN, load_script  # noqa: F401
 
 import access
-import kb_core
+import ki_core
 from lang import js_ts
 
 link_http = load_script("link_http.py")
@@ -49,12 +49,12 @@ class AffectedSkipsDomainAnchors(unittest.TestCase):
 
             with mock.patch.object(access, "GRAPH", src), \
                     mock.patch.object(access, "FILTERED_DIR", os.path.join(d, "f")), \
-                    mock.patch.object(kb_core, "GRAPH", src), \
-                    mock.patch.object(kb_core, "PROJECTS", {"api": []}), \
-                    mock.patch.object(kb_core, "HOME_PROJECTS", []), \
-                    mock.patch.object(kb_core, "run", fake_run):
-                kb_core.call_tool("graph_affected", {"symbol": "Order"})
-                kb_core.call_tool("graph_explain", {"symbol": "Order"})
+                    mock.patch.object(ki_core, "GRAPH", src), \
+                    mock.patch.object(ki_core, "PROJECTS", {"api": []}), \
+                    mock.patch.object(ki_core, "HOME_PROJECTS", []), \
+                    mock.patch.object(ki_core, "run", fake_run):
+                ki_core.call_tool("graph_affected", {"symbol": "Order"})
+                ki_core.call_tool("graph_explain", {"symbol": "Order"})
         labels = [n["label"] for n in seen[0]["nodes"]]
         self.assertEqual(labels.count("Order"), 1)            # affected: no anchor, no ambiguity
         self.assertIn("domain::Order", {n["id"] for n in seen[1]["nodes"]})  # explain keeps it
@@ -97,19 +97,19 @@ class VersionedPathArguments(unittest.TestCase):
 
 class SearchHint(unittest.TestCase):
     def test_cli_hint_is_replaced(self):
-        out = kb_core._mcp_hint("... (truncated — 152 more nodes cut by ~1800-token budget. Narrow "
+        out = ki_core._mcp_hint("... (truncated — 152 more nodes cut by ~1800-token budget. Narrow "
                                 "with context_filter=['call'] or use get_node for a specific symbol)")
         self.assertNotIn("context_filter", out)
         self.assertNotIn("get_node", out)
         self.assertIn("budget", out)
 
     def test_budget_is_clamped(self):
-        self.assertEqual(kb_core._budget({}), 1800)
-        self.assertEqual(kb_core._budget({"budget": 99999}), kb_core.CODE_BUDGET_MAX)
-        self.assertEqual(kb_core._budget({"budget": 10}), 300)
+        self.assertEqual(ki_core._budget({}), 1800)
+        self.assertEqual(ki_core._budget({"budget": 99999}), ki_core.CODE_BUDGET_MAX)
+        self.assertEqual(ki_core._budget({"budget": 10}), 300)
 
     def test_instructions_name_the_tools(self):
-        text = kb_core.instructions(["api", "shop-web"])
+        text = ki_core.instructions(["api", "shop-web"])
         for word in ("contracts_search", "graph_affected", "in_domain", "INFERRED", "api, shop-web"):
             self.assertIn(word, text)
 

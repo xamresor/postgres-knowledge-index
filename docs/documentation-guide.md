@@ -1,6 +1,6 @@
-# How to write and keep project docs so the KB can use them
+# How to write and keep project docs so the KI can use them
 
-The KB reads every `docs/` folder listed in `kb.projects.toml` (`docs = "…"`). Each Markdown file
+The KI reads every `docs/` folder listed in `ki.projects.toml` (`docs = "…"`). Each Markdown file
 becomes a node of the code graph, next to the classes and files. Three kinds of edges come out of a doc:
 
 - **`links_to`**: a relative Markdown link (`[refunds](refunds.md)`) or a `[[wikilink]]` to
@@ -13,7 +13,7 @@ becomes a node of the code graph, next to the classes and files. Three kinds of 
 So a doc written with these habits is found by `search`, shows up in `graph_explain` of the classes it
 names, appears in `graph_affected` ("change this class, re-read this doc") and in `graph_routes`.
 
-The rules below come from the projects this KB was built on: a Laravel API with two Vue frontends and a
+The rules below come from the projects this KI was built on: a Laravel API with two Vue frontends and a
 support system (about 380 docs), a Unity game (`docs/domains/`, `docs/plans/`) and a personal wiki of
 several hundred pages. They are habits that paid off there, not a standard.
 
@@ -95,11 +95,11 @@ one when you add an outgoing call to another service.
 - Front matter for anything you want to filter: status, owner, dates. The personal wiki uses
   `title`, `kind`, `status`, `updated` on every page and a `_index.md` router in every folder.
 - Short sentences and plain words. A doc an agent quotes is also a doc a new colleague reads.
-- Never put secrets, tokens, passwords or customer personal data in a doc. The KB serves docs to
+- Never put secrets, tokens, passwords or customer personal data in a doc. The KI serves docs to
   everyone with access to the project, and contract docs to everyone.
 - Do not paste code into docs: point to it (Entry points). Pasted code goes stale; a path does not.
 
-## 7. Check it with the KB
+## 7. Check it with the KI
 
 After `make update`:
 

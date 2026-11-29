@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fourth audit round, query side: kb-mcp survives any tool fault, nested calls report any fault in
+"""Fourth audit round, query side: ki-mcp survives any tool fault, nested calls report any fault in
 place, review_context caps diff paths, `contracts: all` opens only the contract docs themselves,
 `problems` hides only the project-name slots, the filtered-copy cut runs in a job slot, and a
 run_code program does not wait past its own time for a slot."""
@@ -19,41 +19,41 @@ import time
 import unittest
 from unittest import mock
 
-from _kbtest import BIN
+from _kitest import BIN
 
 import access
 import contracts
 import docs_grade
-import kb_core
+import ki_core
 import review
 import settings
 
 
-def _load_kb_mcp():
-    loader = importlib.machinery.SourceFileLoader("kb_mcp", os.path.join(BIN, "kb-mcp"))
-    spec = importlib.util.spec_from_loader("kb_mcp", loader)
+def _load_ki_mcp():
+    loader = importlib.machinery.SourceFileLoader("ki_mcp", os.path.join(BIN, "ki-mcp"))
+    spec = importlib.util.spec_from_loader("ki_mcp", loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     return mod
 
 
-kb_mcp = _load_kb_mcp()
+ki_mcp = _load_ki_mcp()
 
 
 def _serve(lines: list) -> list[dict]:
     out = io.StringIO()
-    with mock.patch.object(kb_mcp.sys, "stdout", out):
-        kb_mcp.serve([json.dumps(x) if not isinstance(x, str) else x for x in lines])
+    with mock.patch.object(ki_mcp.sys, "stdout", out):
+        ki_mcp.serve([json.dumps(x) if not isinstance(x, str) else x for x in lines])
     return [json.loads(x) for x in out.getvalue().splitlines()]
 
 
-class KbMcpSurvives(unittest.TestCase):
+class KiMcpSurvives(unittest.TestCase):
     """1: a fault that is not a ToolError is a tool error answer; the server keeps serving."""
 
     def test_unexpected_exception_is_a_tool_error(self):
         def boom(*a, **kw):
             raise ValueError("dictionary update sequence element #0 has length 8")
-        with mock.patch.object(kb_core, "call_tool", boom):
+        with mock.patch.object(ki_core, "call_tool", boom):
             answers = _serve([
                 {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                  "params": {"name": "graph_explain", "arguments": {"symbol": "x"}}},
@@ -72,15 +72,15 @@ class KbMcpSurvives(unittest.TestCase):
 
     def test_tool_error_still_reads_as_bad_request(self):
         def bad(*a, **kw):
-            raise kb_core.ToolError("missing 'symbol'")
-        with mock.patch.object(kb_core, "call_tool", bad):
+            raise ki_core.ToolError("missing 'symbol'")
+        with mock.patch.object(ki_core, "call_tool", bad):
             answers = _serve([{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                                "params": {"name": "graph_explain", "arguments": {}}}])
         self.assertEqual(answers[0]["result"]["content"][0]["text"], "(bad request: missing 'symbol')")
 
 
 class _FakeSandbox:
-    """A sandbox service on a unix socket that sends the given kb() calls and returns the replies."""
+    """A sandbox service on a unix socket that sends the given ki() calls and returns the replies."""
 
     def __init__(self, test, calls, pause=0.0):
         self.tmp = tempfile.TemporaryDirectory()
@@ -114,9 +114,9 @@ class NestedCallsReportAnyFault(unittest.TestCase):
 
         def boom(name, args, *a, **kw):
             raise RuntimeError("no node")
-        with mock.patch.object(kb_core, "SANDBOX_SOCKET", fake.path), \
-                mock.patch.object(kb_core, "call_tool", boom):
-            msg = kb_core._run_sandbox("return 1", None, None)
+        with mock.patch.object(ki_core, "SANDBOX_SOCKET", fake.path), \
+                mock.patch.object(ki_core, "call_tool", boom):
+            msg = ki_core._run_sandbox("return 1", None, None)
         self.assertEqual(msg["value"], "ok")
         self.assertIn("object", fake.replies[0]["error"])
         self.assertIn("RuntimeError", fake.replies[1]["error"])
@@ -128,24 +128,24 @@ class NestedCallsReportAnyFault(unittest.TestCase):
 
         def no_node(*a, **kw):
             raise FileNotFoundError(2, "No such file or directory", "node")
-        with mock.patch.object(kb_core, "SANDBOX_SOCKET", ""), mock.patch.object(kb_core, "SANDBOX", tmp.name), \
-                mock.patch.object(kb_core.subprocess, "Popen", no_node):
-            with self.assertRaises(kb_core.ToolError) as cm:
-                kb_core._run_sandbox("return 1", None, None)
+        with mock.patch.object(ki_core, "SANDBOX_SOCKET", ""), mock.patch.object(ki_core, "SANDBOX", tmp.name), \
+                mock.patch.object(ki_core.subprocess, "Popen", no_node):
+            with self.assertRaises(ki_core.ToolError) as cm:
+                ki_core._run_sandbox("return 1", None, None)
         self.assertIn("cannot start node", str(cm.exception))
 
     def test_batch_reports_a_plain_exception_in_place(self):
-        real = kb_core.call_tool
+        real = ki_core.call_tool
 
         def flaky(name, args, allowed=None, caller=None, nested=False):
             if name == "repo_map":
                 raise OSError("gone")
             return "fine"
-        with mock.patch.object(kb_core, "call_tool", flaky):
-            out = kb_core.batch([{"tool": "repo_map", "args": {}}, {"tool": "version", "args": {}}], None, None)
+        with mock.patch.object(ki_core, "call_tool", flaky):
+            out = ki_core.batch([{"tool": "repo_map", "args": {}}, {"tool": "version", "args": {}}], None, None)
         self.assertIn("OSError", out)
         self.assertIn("fine", out)
-        self.assertIs(kb_core.call_tool, real)
+        self.assertIs(ki_core.call_tool, real)
 
     def test_nested_call_time_does_not_count_against_the_safety_deadline(self):
         fake = _FakeSandbox(self, [{"call": "version", "args": {}}])
@@ -153,10 +153,10 @@ class NestedCallsReportAnyFault(unittest.TestCase):
         def slow(*a, **kw):
             time.sleep(0.6)
             return "v"
-        with mock.patch.object(kb_core, "SANDBOX_SOCKET", fake.path), \
-                mock.patch.object(kb_core, "RUN_SECONDS", 0), mock.patch.object(kb_core, "RUN_SLACK", 0.3), \
-                mock.patch.object(kb_core, "call_tool", slow):
-            msg = kb_core._run_sandbox("return 1", None, None)
+        with mock.patch.object(ki_core, "SANDBOX_SOCKET", fake.path), \
+                mock.patch.object(ki_core, "RUN_SECONDS", 0), mock.patch.object(ki_core, "RUN_SLACK", 0.3), \
+                mock.patch.object(ki_core, "call_tool", slow):
+            msg = ki_core._run_sandbox("return 1", None, None)
         self.assertEqual(msg["value"], "ok")
 
 
@@ -166,15 +166,15 @@ class SlotWaitStopsAtTheProgramDeadline(unittest.TestCase):
     def test_wait_is_bounded(self):
         slots = threading.BoundedSemaphore(1)
         slots.acquire()
-        token = kb_core._WAIT_UNTIL.set(time.monotonic() + 0.2)
+        token = ki_core._WAIT_UNTIL.set(time.monotonic() + 0.2)
         try:
             t0 = time.monotonic()
-            with self.assertRaises(kb_core.ToolError):
-                with kb_core._Job(slots, "graph"):
+            with self.assertRaises(ki_core.ToolError):
+                with ki_core._Job(slots, "graph"):
                     pass
             self.assertLess(time.monotonic() - t0, 5)
         finally:
-            kb_core._WAIT_UNTIL.reset(token)
+            ki_core._WAIT_UNTIL.reset(token)
             slots.release()
 
 
@@ -214,7 +214,7 @@ class _Settings(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         settings._cache.clear()
-        env = mock.patch.dict(os.environ, {"KB_CONTRACTS": "all"})
+        env = mock.patch.dict(os.environ, {"KI_CONTRACTS": "all"})
         env.start()
         self.addCleanup(env.stop)
 
@@ -224,16 +224,16 @@ class OnlyContractDocsOpen(_Settings):
     collection opens (its README and sub-folders are never staged there, test_audit5)."""
 
     def test_doc_allowed(self):
-        ok = ["qmd://kb_contracts-sw/contracts/sw-vraa.md", "qmd://kb_contracts-sw/contracts/sw-vraa.md  #c3",
-              "qmd://kb_contracts-sw/contracts/sw-vraa.md:12"]
-        closed = ["qmd://kb-sw/contracts/sw-vraa.md", "qmd://kb-sw/contracts/README.md",
-                  "qmd://kb-sw/contracts/drafts/x.md", "qmd://kb-sw/secret.md", "qmd://kb_contracts/x.md",
-                  "qmd://kb_contracts-/x.md"]
+        ok = ["qmd://ki_contracts-sw/contracts/sw-vraa.md", "qmd://ki_contracts-sw/contracts/sw-vraa.md  #c3",
+              "qmd://ki_contracts-sw/contracts/sw-vraa.md:12"]
+        closed = ["qmd://ki-sw/contracts/sw-vraa.md", "qmd://ki-sw/contracts/README.md",
+                  "qmd://ki-sw/contracts/drafts/x.md", "qmd://ki-sw/secret.md", "qmd://ki_contracts/x.md",
+                  "qmd://ki_contracts-/x.md"]
         for p in ok:
             self.assertTrue(access.doc_allowed(p, {"web"}), p)
         for p in closed:
             self.assertFalse(access.doc_allowed(p, {"web"}), p)
-        self.assertTrue(access.doc_allowed("qmd://kb-web/contracts/drafts/x.md", {"web"}))
+        self.assertTrue(access.doc_allowed("qmd://ki-web/contracts/drafts/x.md", {"web"}))
 
     def test_grade_counts_only_contract_docs(self):
         path = os.path.join(self.tmp.name, "index.sqlite")
@@ -241,19 +241,19 @@ class OnlyContractDocsOpen(_Settings):
         con.execute("CREATE TABLE documents (id INTEGER PRIMARY KEY, collection TEXT, path TEXT, "
                     "active INTEGER NOT NULL DEFAULT 1)")
         con.execute("CREATE VIRTUAL TABLE documents_fts USING fts5(filepath, title, body)")
-        docs = [("kb-web", "a.md"), ("kb_contracts-sw", "contracts/sw-web.md"), ("kb-sw", "contracts/sw-web.md"),
-                ("kb-sw", "contracts/README.md"), ("kb-sw", "secret.md")]
+        docs = [("ki-web", "a.md"), ("ki_contracts-sw", "contracts/sw-web.md"), ("ki-sw", "contracts/sw-web.md"),
+                ("ki-sw", "contracts/README.md"), ("ki-sw", "secret.md")]
         for i, (c, p) in enumerate(docs, 1):
             con.execute("INSERT INTO documents (id, collection, path) VALUES (?, ?, ?)", (i, c, p))
             con.execute("INSERT INTO documents_fts (rowid, filepath, title, body) VALUES (?, ?, ?, ?)",
                         (i, p, p, "word"))
         con.commit()
         con.close()
-        idx = docs_grade.Index(path, ["kb-web", "kb_contracts-sw"])
+        idx = docs_grade.Index(path, ["ki-web", "ki_contracts-sw"])
         self.addCleanup(idx.close)
         self.assertEqual(idx.size(), 2)
         self.assertEqual(idx.df('"word"'), 2)
-        local = docs_grade.Index(path, None, "kb_contracts-")   # a local caller: no copies counted twice
+        local = docs_grade.Index(path, None, "ki_contracts-")   # a local caller: no copies counted twice
         self.addCleanup(local.close)
         self.assertEqual(local.size(), 4)
 
@@ -318,7 +318,7 @@ class CutInsideAJobSlot(unittest.TestCase):
         self.assertEqual(held, ["in", "cut", "out"])
 
     def test_core_wires_the_graph_slot(self):
-        with mock.patch.object(kb_core, "GRAPH_JOBS", threading.BoundedSemaphore(1)) as sem:
+        with mock.patch.object(ki_core, "GRAPH_JOBS", threading.BoundedSemaphore(1)) as sem:
             with access.job_slot():
                 self.assertFalse(sem.acquire(blocking=False))
             self.assertTrue(sem.acquire(blocking=False))

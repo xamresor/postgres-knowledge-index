@@ -2,7 +2,7 @@
 """The "20 questions about data" check for the `datadict` add-on: recall@5 of tables, off and on.
 
 Each question names the tables that answer it. The script asks the real `search` tool (through
-kb_core.call_tool, page 1, as an agent sees it) twice: once with the add-on off, once with it on.
+ki_core.call_tool, page 1, as an agent sees it) twice: once with the add-on off, once with it on.
 From each answer it takes the first 5 distinct table names, in the order they appear in the text.
 A table name counts when it stands as a whole word and is a table the graph or a dictionary knows.
 A model class counts as its table (the `defines_table` edges of the graph): without the add-on the
@@ -31,8 +31,8 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-KB = os.path.dirname(HERE)
-sys.path.insert(0, os.path.join(KB, "bin"))
+KI = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(KI, "bin"))
 
 K = 5
 DEFAULT_QUESTIONS = os.path.join(HERE, "local", "datadict-questions.json")
@@ -84,13 +84,13 @@ def set_addon(on: bool) -> None:
     names = addons.enabled() - {"datadict"}
     if on:
         names.add("datadict")
-    os.environ["KB_ADDONS"] = ",".join(sorted(names)) or "none"
+    os.environ["KI_ADDONS"] = ",".join(sorted(names)) or "none"
 
 
 def ask(query: str, domain: str, project: str) -> str:
-    import kb_core
+    import ki_core
     try:
-        return kb_core.call_tool("search", {"q": query, "domain": domain, "project": project})
+        return ki_core.call_tool("search", {"q": query, "domain": domain, "project": project})
     except Exception as e:  # noqa: BLE001 — one failed question must not stop the run
         return f"(error: {e})"
 
@@ -110,10 +110,10 @@ def main(argv: list[str]) -> int:
               "write your own questions)", file=sys.stderr)
         return 2
 
-    import kb_core
+    import ki_core
     expected = {t for q in queries for t in q.get("expected_tables", [])}
-    tables = known_tables(kb_core.GRAPH, expected)
-    models = model_tables(kb_core.GRAPH)
+    tables = known_tables(ki_core.GRAPH, expected)
+    models = model_tables(ki_core.GRAPH)
     rows, sums = [], {"off": 0.0, "on": 0.0}
     for q in queries:
         row = {"id": q["id"], "query": q["query"], "expected": q.get("expected_tables", [])}

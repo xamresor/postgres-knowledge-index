@@ -3,7 +3,7 @@
 
 Linkers that crossed projects with the same class names, a self-serving frontend without HTTP edges,
 stale staged projects, a pruned project base class, secrets in the staged code, quiet failures of
-kb-refresh and of the docs staging, a config without checks, and docs read without limits.
+ki-refresh and of the docs staging, a config without checks, and docs read without limits.
 """
 from __future__ import annotations
 
@@ -21,15 +21,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from _kbtest import BIN, load_script
+from _kitest import BIN, load_script
 
 import link_php_calls  # noqa: E402
 from lang import markdown  # noqa: E402
 
 render_viz = load_script("render_viz.py")
-_loader = importlib.machinery.SourceFileLoader("kb_extract_r3", os.path.join(BIN, "extract"))
-extract = importlib.util.module_from_spec(importlib.util.spec_from_loader("kb_extract_r3", _loader))
-sys.modules["kb_extract_r3"] = extract
+_loader = importlib.machinery.SourceFileLoader("ki_extract_r3", os.path.join(BIN, "extract"))
+extract = importlib.util.module_from_spec(importlib.util.spec_from_loader("ki_extract_r3", _loader))
+sys.modules["ki_extract_r3"] = extract
 _loader.exec_module(extract)
 
 
@@ -182,10 +182,10 @@ Collections
   other (qmd://other/)
     Pattern:  **/*.md
     Files:    99 (updated 1h ago)
-  kb-api (qmd://kb-api/)
+  ki-api (qmd://ki-api/)
     Pattern:  **/*.md
     Files:    12 (updated 5m ago)
-  kb-web (qmd://kb-web/)
+  ki-web (qmd://ki-web/)
     Pattern:  **/*.md
     Files:    3 (updated 2h ago)
 """
@@ -195,7 +195,7 @@ class StatusPanel(unittest.TestCase):
     def test_docs_count_sums_the_collections_of_every_project(self):
         out = mock.Mock(stdout=QMD_STATUS)
         with mock.patch.object(render_viz.subprocess, "run", return_value=out):
-            stats = render_viz._qmd_collection_stats("kb")
+            stats = render_viz._qmd_collection_stats("ki")
         self.assertEqual(stats["files"], 15)
         self.assertEqual(stats["collections"], 2)
 
@@ -273,7 +273,7 @@ class DocsReadSafely(unittest.TestCase):
         self.assertNotIn("rderService", words)
 
 
-# --- bin/kb and bin/kb-refresh --------------------------------------------------------------------
+# --- bin/ki and bin/ki-refresh --------------------------------------------------------------------
 SAFE_GRAPHIFY = r"""#!/bin/sh
 echo "$*" >> "$FAKE_LOG"
 case "$1" in
@@ -286,30 +286,30 @@ exit 0
 """
 
 
-class KbBuild(unittest.TestCase):
-    """bin/kb with a fake graphify and qmd (no real tools)."""
+class KiBuild(unittest.TestCase):
+    """bin/ki with a fake graphify and qmd (no real tools)."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.d = d = self._tmp.name
-        self.home, self.fake = os.path.join(d, "kb"), os.path.join(d, "fakebin")
+        self.home, self.fake = os.path.join(d, "ki"), os.path.join(d, "fakebin")
         self.src = os.path.join(d, "app", "src")
         write(os.path.join(self.src, "a.py"), "x = 1\n")
         os.makedirs(self.home)
         exe(os.path.join(self.fake, "graphify"), SAFE_GRAPHIFY)
         exe(os.path.join(self.fake, "qmd"), "#!/bin/sh\nexit 0\n")
         self.log = os.path.join(d, "calls.log")
-        self.env = {**os.environ, "KB_HOME": self.home, "FAKE_LOG": self.log, "KB_ADDONS": "none",
+        self.env = {**os.environ, "KI_HOME": self.home, "FAKE_LOG": self.log, "KI_ADDONS": "none",
                     "PATH": self.fake + os.pathsep + os.environ["PATH"]}
-        self.env.pop("KB_ROUTES_DIR", None)
+        self.env.pop("KI_ROUTES_DIR", None)
         self.config(f'[[project]]\nname = "one"\ncode = ["{self.src}"]\n')
 
     def config(self, text: str) -> None:
-        write(os.path.join(self.home, "kb.projects.toml"), text)
+        write(os.path.join(self.home, "ki.projects.toml"), text)
 
-    def kb(self, cmd: str = "graph", **extra) -> subprocess.CompletedProcess:
-        return subprocess.run(["bash", os.path.join(BIN, "kb"), cmd], env={**self.env, **extra},
+    def ki(self, cmd: str = "graph", **extra) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", os.path.join(BIN, "ki"), cmd], env={**self.env, **extra},
                               capture_output=True, text=True, timeout=120)
 
     def ok(self, p: subprocess.CompletedProcess) -> subprocess.CompletedProcess:
@@ -331,7 +331,7 @@ class KbBuild(unittest.TestCase):
         outside = os.path.join(self.d, "outside")
         write(os.path.join(outside, "keep.txt"), "x\n")
         os.symlink(outside, os.path.join(self.home, "repos", "link"))
-        self.ok(self.kb())
+        self.ok(self.ki())
         self.assertEqual(sorted(os.listdir(os.path.join(self.home, "repos"))), ["one"])
         self.assertTrue(os.path.isfile(os.path.join(outside, "keep.txt")))
 
@@ -342,7 +342,7 @@ class KbBuild(unittest.TestCase):
                     "src/package.json", "src/composer.lock", "src/public/index.php", "src/x.min.js",
                     "src/b.js.map", "src/font.woff2"):
             write(os.path.join(app, rel), "secret\n")
-        self.ok(self.kb())
+        self.ok(self.ki())
         staged = os.path.join(self.home, "repos", "one", "src")
         found = {os.path.relpath(os.path.join(dp, f), staged)
                  for dp, _, fs in os.walk(staged) for f in fs}
@@ -360,7 +360,7 @@ class KbBuild(unittest.TestCase):
         os.chmod(locked, 0)
         self.addCleanup(os.chmod, locked, 0o755)
         self.config(f'[[project]]\nname = "p1"\ndocs = "{d1}"\n\n[[project]]\nname = "p2"\ndocs = "{d2}"\n')
-        p = self.ok(self.kb("kb", KB_QMD_BACKEND="none"))
+        p = self.ok(self.ki("docs", KI_QMD_BACKEND="none"))
         self.assertIn("p1", p.stderr)
         self.assertTrue(os.path.isfile(os.path.join(self.home, ".docs", "p2", "b.md")))
 
@@ -376,29 +376,29 @@ class KbBuild(unittest.TestCase):
         for text, why in cases.items():
             with self.subTest(why=why, text=text):
                 self.config(text)
-                p = self.kb()
+                p = self.ki()
                 self.assertNotEqual(p.returncode, 0)
                 self.assertIn(why, p.stderr)
         self.config(f'[[project]]\nname = "one"\ncode = ["{self.src}"]\nserve = "api"\n')
-        p = self.ok(self.kb())
+        p = self.ok(self.ki())
         self.assertIn("unknown key `serve`", p.stderr)
 
     # 12
-    def test_a_docs_only_kb_builds_its_contract_docs(self):
+    def test_a_docs_only_ki_builds_its_contract_docs(self):
         docs = os.path.join(self.d, "docs")
         write(os.path.join(docs, "contracts", "billing.md"),
               "---\nfrom: manual\nto: billing\nkind: http\n---\n# Billing\n")
         self.config(f'[[project]]\nname = "manual"\ndocs = "{docs}"\n')
-        self.ok(self.kb())
+        self.ok(self.ki())
         out = os.path.join(self.home, "graphify-out")
         self.assertTrue(os.path.isfile(os.path.join(out, "connections.json")))
         self.assertTrue(os.path.isfile(os.path.join(out, "problems.json")))
 
-    def test_the_kb_contract_docs_count_in_the_build_signature(self):
-        self.ok(self.kb())
-        self.assertIn("Inputs unchanged", self.ok(self.kb()).stdout)
-        write(os.path.join(self.home, "docs", "contracts", "kb.md"), "---\nfrom: kb\nto: x\n---\n")
-        self.assertNotIn("Inputs unchanged", self.ok(self.kb()).stdout)
+    def test_the_ki_contract_docs_count_in_the_build_signature(self):
+        self.ok(self.ki())
+        self.assertIn("Inputs unchanged", self.ok(self.ki()).stdout)
+        write(os.path.join(self.home, "docs", "contracts", "ki.md"), "---\nfrom: ki\nto: x\n---\n")
+        self.assertNotIn("Inputs unchanged", self.ok(self.ki()).stdout)
 
     # 13
     def test_scip_root_of_a_json_route_table_is_the_code_parent(self):
@@ -406,7 +406,7 @@ class KbBuild(unittest.TestCase):
         rt = os.path.join(self.d, "routes", "one.json")
         write(rt, "[]")
         self.config(f'[[project]]\nname = "one"\ncode = ["{self.src}"]\nroutes = "{rt}"\n')
-        self.ok(self.kb())
+        self.ok(self.ki())
         with open(log) as f:
             self.assertIn(f"one={os.path.join(self.d, 'app')}", f.read().split())
 
@@ -417,17 +417,17 @@ class KbBuild(unittest.TestCase):
         write(os.path.join(docs, "sub", "deck.pdf"), "%PDF\n")
         write(os.path.join(self.home, ".docs", "manual", "sub", "deck.pdf.md"), "extracted\n")
         self.config(f'[[project]]\nname = "manual"\ndocs = "{docs}"\n')
-        p = self.ok(self.kb("kb", KB_EXTRACT="0", KB_QMD_BACKEND="none"))
+        p = self.ok(self.ki("docs", KI_EXTRACT="0", KI_QMD_BACKEND="none"))
         self.assertNotIn("cannot delete non-empty directory", p.stdout + p.stderr)
 
 
-class KbRefreshBrokenConfig(unittest.TestCase):
+class KiRefreshBrokenConfig(unittest.TestCase):
     def test_a_broken_config_is_one_log_line_not_a_traceback(self):
         with tempfile.TemporaryDirectory() as d:
-            home = os.path.join(d, "kb")
-            write(os.path.join(home, "kb.projects.toml"), '[[project]]\nname = "one\n')
-            env = {**os.environ, "KB_HOME": home}
-            p = subprocess.run(["bash", os.path.join(BIN, "kb-refresh")], env=env,
+            home = os.path.join(d, "ki")
+            write(os.path.join(home, "ki.projects.toml"), '[[project]]\nname = "one\n')
+            env = {**os.environ, "KI_HOME": home}
+            p = subprocess.run(["bash", os.path.join(BIN, "ki-refresh")], env=env,
                                capture_output=True, text=True, timeout=60)
             self.assertNotEqual(p.returncode, 0)
             self.assertNotIn("Traceback", p.stdout + p.stderr)
@@ -435,10 +435,10 @@ class KbRefreshBrokenConfig(unittest.TestCase):
             with open(os.path.join(logs, "refresh.log")) as f:
                 lines = f.read().splitlines()
             self.assertEqual(len(lines), 1)
-            self.assertIn("kb.projects.toml", lines[0])
+            self.assertIn("ki.projects.toml", lines[0])
             with open(os.path.join(logs, "update.log")) as f:
-                self.assertIn("kb.projects.toml", f.read())
-            subprocess.run(["bash", os.path.join(BIN, "kb-refresh")], env=env, capture_output=True, timeout=60)
+                self.assertIn("ki.projects.toml", f.read())
+            subprocess.run(["bash", os.path.join(BIN, "ki-refresh")], env=env, capture_output=True, timeout=60)
             with open(os.path.join(logs, "refresh.log")) as f:
                 self.assertEqual(len(f.read().splitlines()), 1)   # the same error is not logged each minute
 

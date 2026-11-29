@@ -1,7 +1,7 @@
 """Tests for bin/declutter.py — the other destructive transform: it deletes nodes and their edges.
 
 The behaviour worth locking is the *restraint* the script documents: it prunes **only** the curated
-framework symbols listed in `kb.hubs.txt`, with no degree-based auto-detection, because after dedupe
+framework symbols listed in `ki.hubs.txt`, with no degree-based auto-detection, because after dedupe
 a high-degree definition-less node is usually a real domain service whose definition graphify never
 captured. A future "smart" heuristic that starts eating those would pass no test — unless the
 restraint itself is a test.
@@ -15,7 +15,7 @@ import sys
 import tempfile
 import unittest
 
-from _kbtest import BIN
+from _kitest import BIN
 
 DECLUTTER = os.path.join(BIN, "declutter.py")
 

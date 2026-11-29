@@ -21,7 +21,7 @@ Two rules learned the hard way (both from measurements, see the maintainer's not
    query string is what keeps an alias an alias instead of a stopword.
 
 The table is deployment data, not code: it names private projects, products and people. It lives in
-a gitignored `aliases.toml` (see `aliases.toml.example`), exactly like `kb.projects.toml`.
+a gitignored `aliases.toml` (see `aliases.toml.example`), exactly like `ki.projects.toml`.
 
 Usage:
     from alias_expand import load_aliases, expand
@@ -32,6 +32,7 @@ CLI (for measurement and debugging):
     bin/alias_expand.py "some query with an old name"
 """
 from __future__ import annotations
+import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import os
 import re
@@ -53,7 +54,7 @@ def load_aliases(path: Path | str | None = None) -> list[tuple[str, str]]:
         from = "old-name"          # what a human might type
         to   = "new-name newer"    # canonical term(s) appended to the query
     """
-    p = Path(path or os.environ.get("KB_ALIASES", DEFAULT_TABLE))
+    p = Path(path or os.environ.get("KI_ALIASES", DEFAULT_TABLE))
     if not p.is_file():
         return []
     data = tomllib.loads(p.read_text(encoding="utf-8"))

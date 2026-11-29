@@ -129,7 +129,7 @@ def link(g: dict, repos_dir: str) -> int:
                 existing.add((owner, tgt))
                 existing.add((tgt, owner))
                 links.append({"relation": "calls", "confidence": "INFERRED", "confidence_score": 0.8,
-                              "weight": 1.0, "_origin": "kb-php-types", "source": owner, "target": tgt,
+                              "weight": 1.0, "_origin": "ki-php-types", "source": owner, "target": tgt,
                               "source_file": f, "source_location": f"L{line0 + body.count(chr(10), 0, off)}"})
                 added += 1
     return added

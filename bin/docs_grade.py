@@ -19,7 +19,7 @@ One number, from the question's own words and qmd's keyword index (read-only, no
     idf(word) = ln((N + 1) / (df + 0.5))    N = documents the caller may see, df = those with the word
 
 Plainly: how much of the question's *specific* vocabulary the first hit holds. A word that every
-document has ("kb") weighs nearly nothing; a word that no document has ("terraform") weighs most. So
+document has ("ki") weighs nearly nothing; a word that no document has ("terraform") weighs most. So
 a question about a thing the docs never mention gets a low coverage on any hit, and the words that
 no document holds are named in the answer.
 
@@ -31,6 +31,7 @@ Words are the content words of bin/query_build.py, matched the way qmd's own `le
 them (porter stems, prefix match for one word, a phrase for `a-b`, `a.b`, `a/b`).
 """
 from __future__ import annotations
+import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import math
 import os
@@ -60,25 +61,28 @@ class Grade:
     missing: list[str] = field(default_factory=list)   # words that no indexed document holds
     absent: list[str] = field(default_factory=list)    # words the first hit lacks (incl. missing)
     reason: str = ""
+    unknown: list[str] = field(default_factory=list)   # missing words that are no misspelling, form or number
 
     @property
     def weak(self) -> bool:
-        return self.coverage is not None and self.coverage < COVERAGE_MIN
+        return self.coverage is not None and (self.coverage < COVERAGE_MIN or bool(self.unknown))
 
     def label(self) -> str:
         if self.coverage is None:
             return f"not graded ({self.reason})"
         text = f"coverage {self.coverage:.2f} (min {COVERAGE_MIN:.2f})"
-        if self.missing:
+        if self.unknown:
+            text += "; the documents never mention: " + ", ".join(self.unknown)
+        elif self.missing:
             text += "; in no document: " + ", ".join(self.missing)
         elif self.absent:
             text += "; not in the first hit: " + ", ".join(self.absent)
         return text
 
 
-def index_path(kb: str) -> str | None:
-    """The qmd index the `qmd` CLI uses when it runs in `kb` (same order as qmd: env, local, cache)."""
-    for p in (os.environ.get("INDEX_PATH"), os.path.join(kb, ".qmd", "index.sqlite"),
+def index_path(ki: str) -> str | None:
+    """The qmd index the `qmd` CLI uses when it runs in `ki` (same order as qmd: env, local, cache)."""
+    for p in (os.environ.get("INDEX_PATH"), os.path.join(ki, ".qmd", "index.sqlite"),
               os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
                            "qmd", "index.sqlite")):
         if p and os.path.isfile(p):
@@ -104,7 +108,7 @@ class Index:
     """Read-only questions to qmd's keyword index: how many documents hold a word, does one doc.
 
     `collections` limits the counts to the documents a caller may see: its own doc collections and
-    the contract collections it may read (bin/kb_core.py `_visible_collections`). None = the whole
+    the contract collections it may read (bin/ki_core.py `_visible_collections`). None = the whole
     index (a local caller), less the collections whose name starts with `skip_prefix`: the contract
     collections, copies that a local search does not read. Without the limit the counts would tell a
     limited caller which words the docs of hidden projects hold."""
@@ -151,8 +155,21 @@ def coverage(terms: list[str], df: dict[str, int], held: set[str], n: int) -> fl
     return sum(max(weight[t], 0.0) for t in terms if t in held) / total
 
 
-def grade(query: str, out: str, index: Index | None) -> Grade:
-    """Grade the first hit of a docs answer `out` for `query`."""
+def _cyrillic(text: str) -> bool:
+    """Is `text` written mostly in Cyrillic letters (else: Latin or other)?"""
+    cyr = sum(1 for ch in text if "\u0400" <= ch <= "\u04ff")
+    lat = sum(1 for ch in text if ch.isascii() and ch.isalpha())
+    return cyr > lat
+
+
+def grade(query: str, out: str, index: Index | None, words_only: bool = False) -> Grade:
+    """Grade the first hit of a docs answer `out` for `query`.
+
+    `words_only`: the answer came from the vectors alone (bin/pg_docs.py `keywords_count`): the question
+    shares too few words with any page for a coverage to mean anything, so the coverage does not make
+    the answer weak. A word the documents never mention still does, when it is written in the script
+    of the first hit (an English name in a Russian question about English docs); the question's words
+    of another script say nothing about what the documents hold."""
     if index is None:
         return Grade(None, reason="no qmd index")
     if query_build.is_structured(query):
@@ -166,18 +183,66 @@ def grade(query: str, out: str, index: Index | None) -> Grade:
         df = {t: index.df(fts_query(t)) for t in terms}
         doc = index.doc_id(*hit) if hit else None
         held = {t for t in terms if doc is not None and index.holds(doc, fts_query(t))}
-    except sqlite3.Error as e:   # an index of another qmd version: do not judge, do not break search
+    except (sqlite3.Error, *getattr(index, "errors", ())) as e:   # an index of another qmd version,
+        # or a database error in Postgres mode: do not judge, do not break search
         return Grade(None, reason=f"index error: {e}")
     if hit and doc is None:
         return Grade(None, reason="first hit not in the index")
     missing = [t for t in terms if df[t] == 0]
     absent = [t for t in terms if t not in held]
-    return Grade(coverage(terms, df, held, n) if hit else 0.0, missing, absent)
+    try:
+        judged = missing
+        if words_only:
+            script = getattr(index, "cyrillic", None)
+            doc_cyr = script(doc) if script and doc is not None else None
+            judged = [] if doc_cyr is None else [t for t in missing if _cyrillic(t) == doc_cyr]
+        unknown = [t for t in judged if _unknown(t, index)]
+    except tuple(getattr(index, "errors", ())) or (sqlite3.Error,):
+        unknown = []
+    if words_only:
+        return Grade(1.0 if not unknown else 0.0, missing, absent, unknown=unknown,
+                     reason="answered by meaning: the question shares too few words with any page")
+    return Grade(coverage(terms, df, held, n) if hit else 0.0, missing, absent, unknown=unknown)
 
 
-def open_index(kb: str, collections: list[str] | None = None, skip_prefix: str = "") -> Index | None:
-    """qmd's index, its counts limited to `collections` when given (see Index)."""
-    path = index_path(kb)
+_NUMBER = re.compile(r"[\d.,:/-]+")
+
+
+def _unknown(term: str, index) -> bool:
+    """Is `term`, a question word that no document holds, a thing the documents never mention?
+
+    A word in no document weighs most in the coverage, but the coverage alone lets a question pass
+    when the first hit holds its other words ("Terraform state of the Hetzner server": 0.57). So such
+    a word makes the answer weak by itself. Three kinds of missing word are not that, and are left to
+    the coverage: a number or a date; a misspelling or another form of a word the documents hold
+    (`postgress`, `залога` for `залог`), found in the index's vocabulary (`near`); and a joined name
+    (`doc-search`) whose every part is known. An index without a vocabulary (qmd's SQLite file) never
+    says unknown, and KI_REFUSE_UNKNOWN=0 switches the rule off."""
+    near = getattr(index, "near", None)
+    if near is None or os.environ.get("KI_REFUSE_UNKNOWN", "1") == "0":
+        return False
+    parts = [p for p in re.split(r"[^\w']+|_", term.lower()) if p]
+    for part in parts:
+        if _NUMBER.fullmatch(part) or part.isdigit():
+            continue
+        if len(parts) > 1 and index.df(fts_query(part)) > 0:
+            continue
+        if near(part) is None:
+            return True
+    return False
+
+
+def open_index(ki: str, collections: list[str] | None = None, skip_prefix: str = ""):
+    """qmd's index, its counts limited to `collections` when given (see Index). In Postgres mode
+    (KI_DATABASE_URL) the same four questions go to the docs tables (bin/pg_docs.py `PgIndex`)."""
+    import pg_backend  # noqa: PLC0415
+    if pg_backend.on():
+        import pg_docs  # noqa: PLC0415
+        try:
+            return pg_docs.open_index(collections, skip_prefix)
+        except Exception:  # noqa: BLE001 — no grade is better than a broken search
+            return None
+    path = index_path(ki)
     if not path:
         return None
     try:

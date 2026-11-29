@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The Settings page of /admin (bin/admin.py, bin/kb-http, bin/kb_api.py): add-on switches and the
+"""The Settings page of /admin (bin/admin.py, bin/ki-http, bin/ki_api.py): add-on switches and the
 settings of bin/settings.py. Also: the admin pages are part of the core, not an add-on."""
 from __future__ import annotations
 
@@ -18,14 +18,14 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from unittest import mock
 
-from _kbtest import BIN
+from _kitest import BIN
 
 import addons
-import kb_api
-import kb_core
+import ki_api
+import ki_core
 import plugins
 import settings
-from test_oauth import FakeApi, kb_http  # the fake webhooks: user ann, password, then a code
+from test_oauth import FakeApi, ki_http  # the fake webhooks: user ann, password, then a code
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -51,17 +51,17 @@ class SettingsPage(unittest.TestCase):
         cls.api = serve(ThreadingHTTPServer(("127.0.0.1", 0), FakeApi))
         api = f"http://127.0.0.1:{cls.api.server_address[1]}"
         cls.tmp = tempfile.TemporaryDirectory()
-        env = {"KB_LOGIN_URL": f"{api}/login", "KB_HOOK_HEADERS": '{"app":"dev"}'}
-        cls.patches = [mock.patch.object(kb_core, "KB", cls.tmp.name),
-                       mock.patch.object(kb_core, "GRAPH", os.path.join(cls.tmp.name, "graph.json")),
-                       mock.patch.object(kb_core, "PROJECTS", {"api": [], "web": []}),
-                       mock.patch.object(kb_core, "warm_qmd", lambda: None)]
+        env = {"KI_LOGIN_URL": f"{api}/login", "KI_HOOK_HEADERS": '{"app":"dev"}'}
+        cls.patches = [mock.patch.object(ki_core, "KI", cls.tmp.name),
+                       mock.patch.object(ki_core, "GRAPH", os.path.join(cls.tmp.name, "graph.json")),
+                       mock.patch.object(ki_core, "PROJECTS", {"api": [], "web": []}),
+                       mock.patch.object(ki_core, "warm_qmd", lambda: None)]
         for p in cls.patches:
             p.start()
-        auth = kb_http.Authenticator(url=f"{api}/permissions", ttl=0)
-        cls.srv = serve(kb_http.make_server("127.0.0.1", 0, auth, None, oauth_env=env, admins={"ann"},
+        auth = ki_http.Authenticator(url=f"{api}/permissions", ttl=0)
+        cls.srv = serve(ki_http.make_server("127.0.0.1", 0, auth, None, oauth_env=env, admins={"ann"},
                                             access=False))
-        cls.members = serve(kb_http.make_server("127.0.0.1", 0, auth, None, oauth_env=env, admins=set(),
+        cls.members = serve(ki_http.make_server("127.0.0.1", 0, auth, None, oauth_env=env, admins=set(),
                                                 access=member_plugin()))
         cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
         cls.member_base = f"http://127.0.0.1:{cls.members.server_address[1]}"
@@ -85,12 +85,12 @@ class SettingsPage(unittest.TestCase):
                   mock.patch.dict(os.environ)):
             p.start()
             self.addCleanup(p.stop)
-        for k in ("KB_ADDONS", "KB_CONTRACTS"):
+        for k in ("KI_ADDONS", "KI_CONTRACTS"):
             os.environ.pop(k, None)
         addons._cache.clear()
         settings._cache.clear()
         self.audit = []
-        p = mock.patch.object(kb_http, "_audit", lambda user, action, detail="": self.audit.append((user, action, detail)))
+        p = mock.patch.object(ki_http, "_audit", lambda user, action, detail="": self.audit.append((user, action, detail)))
         p.start()
         self.addCleanup(p.stop)
 
@@ -124,12 +124,61 @@ class SettingsPage(unittest.TestCase):
         with open(self.addons_file) as f:
             return set(json.load(f))
 
+    # ---------------------------------------------------------------- license and feedback routes
+    def test_license_and_feedback_forms(self):
+        import feedback
+        import license
+        from test_license import Hello, PUBLIC, make_key
+        lhome = tempfile.TemporaryDirectory()
+        self.addCleanup(lhome.cleanup)
+        os.environ["KI_HOME"] = lhome.name
+        os.environ.pop("KI_LICENSE", None)
+        p = mock.patch.object(license, "PUBLIC_KEY", PUBLIC)
+        p.start()
+        self.addCleanup(p.stop)
+        license._forget()
+        self.addCleanup(license._forget)
+        fake = serve(ThreadingHTTPServer(("127.0.0.1", 0), Hello))
+        self.addCleanup(fake.server_close)
+        self.addCleanup(fake.shutdown)
+        Hello.seen, Hello.answer = [], 201
+        os.environ["KI_FEEDBACK_URL"] = f"http://127.0.0.1:{fake.server_address[1]}/ki/feedback"
+        c = self.sign_in(self.base)
+        token = self.csrf(c)
+        status, _ = self.req(c, "POST", f"{self.base}/admin/settings/license", {"how": "personal", "name": "Ann"})
+        self.assertEqual(status, 403)                                     # no csrf value
+        status, page = self.req(c, "POST", f"{self.base}/admin/settings/license", {"csrf": token, "how": "key", "key": "bad"})
+        self.assertEqual(status, 400)
+        status, page = self.req(c, "POST", f"{self.base}/admin/settings/license",
+                                {"csrf": token, "how": "key", "key": make_key(holder="Acme SIA")})
+        self.assertEqual(status, 200)
+        self.assertIn("Acme SIA", page)
+        self.assertIn(("ann", "license", "license set for Acme SIA"), self.audit)
+        status, page = self.req(c, "GET", f"{self.base}/admin/feedback")
+        self.assertEqual(status, 200)
+        self.assertIn("<textarea", page)
+        status, page = self.req(c, "POST", f"{self.base}/admin/feedback",
+                                {"csrf": token, "message": "works well", "contact": "ann@example.com"})
+        self.assertEqual(status, 200)
+        self.assertIn("Sent", page)
+        self.assertEqual(Hello.seen[0][2], {"message": "works well", "contact": "ann@example.com",
+                                            "version": ki_core.VERSION})
+        status, page = self.req(c, "POST", f"{self.base}/admin/feedback", {"csrf": token, "message": ""})
+        self.assertEqual(status, 400)
+        self.assertEqual(len(Hello.seen), 1)
+        status, _ = self.req(self.client(), "POST", f"{self.base}/admin/feedback", {"message": "x"})
+        self.assertIn(status, (302, 403))                                 # no session, nothing sent
+        self.assertEqual(len(Hello.seen), 1)
+        os.environ["KI_FEEDBACK_URL"] = "off"
+        _, page = self.req(c, "GET", f"{self.base}/admin/feedback")
+        self.assertIn("switched off", page)
+
     # ---------------------------------------------------------------- tests
     def test_admin_sees_the_page(self):
         c = self.sign_in(self.base)
         status, page = self.req(c, "GET", f"{self.base}/admin/settings")
         self.assertEqual(status, 200)
-        for word in ("Add-ons", "code-mode", "tool-multicall", "audit", "contracts", "KB_CONTRACTS",
+        for word in ("Add-ons", "code-mode", "tool-multicall", "audit", "contracts", "KI_CONTRACTS",
                      'class="on">Settings<'):
             self.assertIn(word, page)
         self.assertNotIn("<script", page)
@@ -184,12 +233,12 @@ class SettingsPage(unittest.TestCase):
         self.assertEqual(settings.get("contracts"), "own")
 
     def test_env_locked_values_cannot_be_changed(self):
-        os.environ["KB_CONTRACTS"] = "all"
-        os.environ["KB_ADDONS"] = "metrics"
+        os.environ["KI_CONTRACTS"] = "all"
+        os.environ["KI_ADDONS"] = "metrics"
         c = self.sign_in(self.base)
         _, page = self.req(c, "GET", f"{self.base}/admin/settings")
-        self.assertIn("set by KB_CONTRACTS", page)
-        self.assertIn("KB_ADDONS", page)
+        self.assertIn("set by KI_CONTRACTS", page)
+        self.assertIn("KI_ADDONS", page)
         token = self.csrf(c)
         status, _ = self.req(c, "POST", f"{self.base}/admin/settings/set", {"csrf": token, "name": "contracts", "value": "own"})
         self.assertEqual(status, 409)
@@ -200,7 +249,7 @@ class SettingsPage(unittest.TestCase):
         self.assertEqual(settings.get("contracts"), "all")
 
     def test_admin_pages_are_core(self):
-        os.environ["KB_ADDONS"] = "none"
+        os.environ["KI_ADDONS"] = "none"
         c = self.sign_in(self.base)
         status, _ = self.req(c, "GET", f"{self.base}/admin")
         self.assertEqual(status, 200)
@@ -233,28 +282,28 @@ class RestartAndPieces(unittest.TestCase):
                 f.write("raise SystemExit('the page must not load me')\n"
                         "def login(body, core):\n    pass\ndef permissions(token, projects, core):\n    pass\n")
             with mock.patch.object(plugins, "installed", lambda: {"users": os.path.join(d, "users")}), \
-                    mock.patch.dict(os.environ, {"KB_ADDONS": "none"}):
+                    mock.patch.dict(os.environ, {"KI_ADDONS": "none"}):
                 page = admin.settings_page("", "tok").decode()
         self.assertIn("<code>users</code>", page)
-        self.assertIn("an access plugin: switched only on the server (kb addon on|off), then a restart", page)
+        self.assertIn("an access plugin: switched only on the server (ki addon on|off), then a restart", page)
         self.assertIn("takes effect after a restart", page.split("<code>fast-routes</code>")[1].split("</tr>")[0])
 
     def test_code_mode_without_its_sandbox_misses_a_piece(self):
-        with mock.patch.dict(os.environ, {"KB_SANDBOX_SOCKET": ""}), \
+        with mock.patch.dict(os.environ, {"KI_SANDBOX_SOCKET": ""}), \
                 mock.patch.object(addons, "_sandbox_dirs", lambda: ["/nonexistent"]):
             self.assertIn("sandbox", addons.missing("code-mode"))
-        with mock.patch.dict(os.environ, {"KB_SANDBOX_SOCKET": "/run/sb.sock"}):
+        with mock.patch.dict(os.environ, {"KI_SANDBOX_SOCKET": "/run/sb.sock"}):
             self.assertIsNone(addons.missing("code-mode"))
         self.assertIsNone(addons.missing("metrics"))
 
 
 class LocalPages(unittest.TestCase):
-    """kb-api: the admin pages need no add-on; loopback without a token is still the rule."""
+    """ki-api: the admin pages need no add-on; loopback without a token is still the rule."""
 
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
-        for p in (mock.patch.dict(os.environ, {"KB_ADDONS": "none"}),
+        for p in (mock.patch.dict(os.environ, {"KI_ADDONS": "none"}),
                   mock.patch.object(settings, "state_file", lambda: os.path.join(self.dir.name, "settings.json"))):
             p.start()
             self.addCleanup(p.stop)
@@ -270,19 +319,19 @@ class LocalPages(unittest.TestCase):
             return e.code, e.read().decode()
 
     def test_local_admin_without_the_addon(self):
-        srv = serve(ThreadingHTTPServer(("127.0.0.1", 0), kb_api.make_handler("127.0.0.1", None)))
+        srv = serve(ThreadingHTTPServer(("127.0.0.1", 0), ki_api.make_handler("127.0.0.1", None)))
         try:
             self.assertEqual(self.get(srv, "/admin")[0], 200)
             status, page = self.get(srv, "/admin/settings")
             self.assertEqual(status, 200)
             self.assertIn("contracts", page)
-            form = urllib.parse.urlencode({"csrf": kb_api.CSRF, "name": "contracts", "value": "own"}).encode()
+            form = urllib.parse.urlencode({"csrf": ki_api.CSRF, "name": "contracts", "value": "own"}).encode()
             self.assertEqual(self.get(srv, "/admin/settings/set", form)[0], 200)
             self.assertEqual(settings.get("contracts"), "own")
         finally:
             srv.shutdown()
             srv.server_close()
-        srv = serve(ThreadingHTTPServer(("127.0.0.1", 0), kb_api.make_handler("127.0.0.1", "sekret")))
+        srv = serve(ThreadingHTTPServer(("127.0.0.1", 0), ki_api.make_handler("127.0.0.1", "sekret")))
         try:
             self.assertEqual(self.get(srv, "/admin")[0], 404)       # with a token: no local admin pages
         finally:
@@ -293,10 +342,10 @@ class LocalPages(unittest.TestCase):
 class AddonCommand(unittest.TestCase):
     def test_install_and_remove_admin_say_it_is_core(self):
         with tempfile.TemporaryDirectory() as home:
-            env = {**os.environ, "KB_HOME": home}
-            env.pop("KB_ADDONS", None)
+            env = {**os.environ, "KI_HOME": home}
+            env.pop("KI_ADDONS", None)
             for action in ("install", "remove"):
-                p = subprocess.run(["bash", os.path.join(BIN, "kb"), "addon", action, "admin"],
+                p = subprocess.run(["bash", os.path.join(BIN, "ki"), "addon", action, "admin"],
                                    capture_output=True, text=True, env=env, timeout=60)
                 self.assertEqual(p.returncode, 0, p.stderr)
                 self.assertIn("part of the core", p.stdout + p.stderr)

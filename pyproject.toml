@@ -23,7 +23,7 @@ classifiers = [
 
 # No runtime Python dependencies — standard library only, on purpose: the tool has to run where
 # installing packages is not an option. Its two real dependencies are external CLIs that no Python
-# package manager can deliver (`graphify` via uv/pipx, `qmd` via npm); `kb-install` checks for them.
+# package manager can deliver (`graphify` via uv/pipx, `qmd` via npm); `ki-install` checks for them.
 dependencies = []
 
 [project.urls]
@@ -32,14 +32,15 @@ Documentation = "https://knowledge-index.sereda.lv"
 Changelog = "https://github.com/xamresor/knowledge-index/blob/main/CHANGELOG.md"
 
 [project.scripts]
-kb = "knowledge_index.cli:kb"
-kb-mcp = "knowledge_index.cli:kb_mcp"
-kb-api = "knowledge_index.cli:kb_api"
-kb-http = "knowledge_index.cli:kb_http"
-kb-login = "knowledge_index.cli:kb_login"
-kb-refresh = "knowledge_index.cli:kb_refresh"
-kb-install = "knowledge_index.cli:kb_install"
-kb-extract = "knowledge_index.cli:kb_extract"
+ki = "knowledge_index.cli:ki"
+ki-mcp = "knowledge_index.cli:ki_mcp"
+ki-api = "knowledge_index.cli:ki_api"
+ki-http = "knowledge_index.cli:ki_http"
+ki-login = "knowledge_index.cli:ki_login"
+ki-refresh = "knowledge_index.cli:ki_refresh"
+ki-claude-setup = "knowledge_index.cli:ki_claude_setup"
+ki-install = "knowledge_index.cli:ki_install"
+ki-extract = "knowledge_index.cli:ki_extract"
 
 [tool.hatch.version]
 path = "VERSION"
@@ -57,10 +58,10 @@ include = [
   "skills",
   "VERSION",
   "Makefile",
-  "kb.projects.toml.example",
+  "ki.projects.toml.example",
   "aliases.toml.example",
   "datadict.toml.example",
-  "kb.hubs.txt",
+  "ki.hubs.txt",
   "sandbox/package.json",
   "sandbox/package-lock.json",
   "sandbox/runner.mjs",
@@ -71,13 +72,13 @@ exclude = ["web/vendor", "sandbox/node_modules", "**/__pycache__"]
 [tool.hatch.build.targets.wheel.force-include]
 bin = "bin"
 web = "web"
-contrib = "contrib"                  # the access plugin `kb addon install contrib/users` names
+contrib = "contrib"                  # the access plugin `ki addon install contrib/users` names
 skills = "skills"                    # the how-to page offers them for download
 VERSION = "VERSION"
-"kb.projects.toml.example" = "kb.projects.toml.example"
+"ki.projects.toml.example" = "ki.projects.toml.example"
 "aliases.toml.example" = "aliases.toml.example"
 "datadict.toml.example" = "datadict.toml.example"
-"kb.hubs.txt" = "kb.hubs.txt"
+"ki.hubs.txt" = "ki.hubs.txt"
 "sandbox/package.json" = "sandbox/package.json"
 "sandbox/package-lock.json" = "sandbox/package-lock.json"
 "sandbox/runner.mjs" = "sandbox/runner.mjs"
@@ -86,7 +87,7 @@ VERSION = "VERSION"
 [tool.hatch.build.targets.sdist]
 include = ["bin", "web", "contrib", "tests", "knowledge_index", "VERSION", "Makefile", "README.md",
            "Dockerfile", ".dockerignore", "docker",
-           "CHANGELOG.md", "LICENSE", "*.example", "kb.hubs.txt", "docs", "skills", "examples",
+           "CHANGELOG.md", "LICENSE", "*.example", "ki.hubs.txt", "docs", "skills", "examples",
            "sandbox/package.json", "sandbox/package-lock.json", "sandbox/runner.mjs",
            "sandbox/socket-server.mjs"]
 exclude = ["web/vendor", "graphify-out", "repos", ".docs", "sandbox/node_modules", "**/__pycache__"]

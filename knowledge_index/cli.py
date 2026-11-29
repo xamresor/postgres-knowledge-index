@@ -3,11 +3,11 @@
 Each function locates the shipped script and hands the process over to it with `os.execv`, so:
 
   * there is **one implementation** (the script) rather than a packaged fork of it;
-  * signals, exit codes, stdin/stdout stay exactly as they are — which matters for `kb-mcp`, whose
-    whole protocol is a stdio pipe, and for `kb-api`, which must die on Ctrl-C.
+  * signals, exit codes, stdin/stdout stay exactly as they are — which matters for `ki-mcp`, whose
+    whole protocol is a stdio pipe, and for `ki-api`, which must die on Ctrl-C.
 
 `bin/` is added to `PYTHONPATH` before handing over, because the scripts import their siblings
-(`kb_core`, `graph`, `paths`) the way a directly executed script does.
+(`ki_core`, `graph`, `paths`) the way a directly executed script does.
 """
 from __future__ import annotations
 
@@ -16,6 +16,11 @@ import sys
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parent.parent / "bin"
+
+# The old KB_* names still work: a KB_X with no KI_X becomes KI_X. The scripts handed over to inherit it
+# (bin/ki_env.py does the same for a script run on its own).
+for _name in [n for n in os.environ if n.startswith("KB_")]:
+    os.environ.setdefault("KI_" + _name[3:], os.environ[_name])
 
 
 def _exec(script: str) -> None:
@@ -40,42 +45,47 @@ def _is_python(path: Path) -> bool:
         return False
 
 
-def kb() -> None:
-    """`kb` — build and inspect the index (bash: drives rsync, graphify and qmd)."""
-    _exec("kb")
+def ki() -> None:
+    """`ki` — build and inspect the index (bash: drives rsync, graphify and qmd)."""
+    _exec("ki")
 
 
-def kb_mcp() -> None:
-    """`kb-mcp` — MCP server over stdio, for agents."""
-    _exec("kb-mcp")
+def ki_mcp() -> None:
+    """`ki-mcp` — MCP server over stdio, for agents."""
+    _exec("ki-mcp")
 
 
-def kb_api() -> None:
-    """`kb-api` — HTTP API, for scripts."""
-    _exec("kb-api")
+def ki_api() -> None:
+    """`ki-api` — HTTP API, for scripts."""
+    _exec("ki-api")
 
 
-def kb_http() -> None:
-    """`kb-http` — shared MCP server over HTTP for a team (off unless KB_SERVER=on)."""
-    _exec("kb-http")
+def ki_http() -> None:
+    """`ki-http` — shared MCP server over HTTP for a team (off unless KI_SERVER=on)."""
+    _exec("ki-http")
 
 
-def kb_login() -> None:
-    """`kb-login` — get a token for a shared KB server and write it into .mcp.json."""
-    _exec("kb-login")
+def ki_login() -> None:
+    """`ki-login` — get a token for a shared KI server and write it into .mcp.json."""
+    _exec("ki-login")
 
 
 
-def kb_refresh() -> None:
-    """`kb-refresh` — rebuild when an indexed checkout has a new HEAD (for cron)."""
-    _exec("kb-refresh")
+def ki_claude_setup() -> None:
+    """`ki-claude-setup` — write the zip with the skills, the hooks and install.py for Claude Code."""
+    _exec("ki-claude-setup")
 
 
-def kb_install() -> None:
-    """`kb-install` — first-run setup: requirements, config, the MCP snippet."""
+def ki_refresh() -> None:
+    """`ki-refresh` — rebuild when an indexed checkout has a new HEAD (for cron)."""
+    _exec("ki-refresh")
+
+
+def ki_install() -> None:
+    """`ki-install` — first-run setup: requirements, config, the MCP snippet."""
     _exec("install")
 
 
-def kb_extract() -> None:
-    """`kb-extract` — turn a non-markdown document into markdown (one plugin per format)."""
+def ki_extract() -> None:
+    """`ki-extract` — turn a non-markdown document into markdown (one plugin per format)."""
     _exec("extract")

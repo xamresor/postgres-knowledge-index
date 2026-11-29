@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 """Extract documents that are not markdown into markdown, so the doc index can see them.
 
-    kb-extract <file> [...]            print the extracted markdown (with provenance) to stdout
-    kb-extract --into <dir> [--root <docs>] [--prune] [--from0] <file>...
-                                       write <dir>/<path>.md instead (bin/kb uses this)
-    kb-extract --list                  which formats can be extracted on this machine, and why not
+    ki-extract <file> [...]            print the extracted markdown (with provenance) to stdout
+    ki-extract --into <dir> [--root <docs>] [--prune] [--from0] <file>...
+                                       write <dir>/<path>.md instead (bin/ki uses this)
+    ki-extract --list                  which formats can be extracted on this machine, and why not
 
 --into writes each file to <dir>/<path relative to --root><suffix>.md, e.g. docs/guide.pdf becomes
 <dir>/docs/guide.pdf.md: the suffix stays, so guide.pdf never overwrites an authored guide.md, and
 a/x.pdf and b/x.pdf stay apart. Without --root the path is the bare file name. --from0 reads more
 file names from stdin, separated by NUL (find -print0). A file whose size and mtime did not change
-is not extracted again: <dir>/.kb-extracted.json remembers what was written, and also a file whose
+is not extracted again: <dir>/.ki-extracted.json remembers what was written, and also a file whose
 extraction failed, so a broken PDF is tried again only when it changes or a new parser for it is
 installed. When a parser cannot read a file (a PDF without a text layer), the next one tries (OCR).
 A timeout is not remembered: the next run tries again, and the old text stays until then. A source
-over KB_EXTRACT_MAX_MB (default 200) is skipped. --prune removes the
+over KI_EXTRACT_MAX_MB (default 200) is skipped. --prune removes the
 files written by an earlier run whose source is not in this run. A write never follows a symlink:
 it goes to a temp file and replaces the target, and a target outside <dir> is refused.
 
@@ -23,6 +23,7 @@ means the format is unsupported — reported, never fatal. Every output carries 
 an OCR'd scan can never be mistaken for something a human wrote.
 """
 from __future__ import annotations
+import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import json
 import os
@@ -35,14 +36,14 @@ from pathlib import Path
 
 import parsers
 
-MANIFEST = ".kb-extracted.json"   # in the --into dir: target -> source, size, mtime, parser
+MANIFEST = ".ki-extracted.json"   # in the --into dir: target -> source, size, mtime, parser
 _STAMP = re.compile(r"(?m)^extracted_at: .*$")
-DEFAULT_MAX_MB = 200               # KB_EXTRACT_MAX_MB: a larger source is not extracted
+DEFAULT_MAX_MB = 200               # KI_EXTRACT_MAX_MB: a larger source is not extracted
 
 
 def _max_bytes() -> float:
     try:
-        return float(os.environ.get("KB_EXTRACT_MAX_MB", DEFAULT_MAX_MB)) * 2**20
+        return float(os.environ.get("KI_EXTRACT_MAX_MB", DEFAULT_MAX_MB)) * 2**20
     except ValueError:
         return DEFAULT_MAX_MB * 2**20
 
@@ -67,7 +68,7 @@ def _write(target: Path, text: str, into: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     if not _inside(target.parent, into):
         raise OSError(f"{target} is outside {into}")
-    fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".kb-extract-", suffix=".tmp")
+    fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".ki-extract-", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
@@ -188,8 +189,8 @@ def main(argv: list[str]) -> int:
             print(f"skip {path.name}: {why}", file=sys.stderr)
             continue
         if st.st_size > _max_bytes():
-            print(f"skip {path.name}: {st.st_size // 2**20} MB is over KB_EXTRACT_MAX_MB "
-                  f"({os.environ.get('KB_EXTRACT_MAX_MB', DEFAULT_MAX_MB)})", file=sys.stderr)
+            print(f"skip {path.name}: {st.st_size // 2**20} MB is over KI_EXTRACT_MAX_MB "
+                  f"({os.environ.get('KI_EXTRACT_MAX_MB', DEFAULT_MAX_MB)})", file=sys.stderr)
             _remove(target, into)           # not remembered: a raised limit takes effect at once
             continue
         # Best parser first; an ExtractError ("no text layer, needs OCR") goes on to the next one.

@@ -1,0 +1,89 @@
+# Knowledge Index on Postgres: the database, the embedding server and the KI in one command.
+# docs/docker.md, "Postgres". Put this file, a .env (docker/postgres.env.example) and a config/ folder
+# with ki.projects.toml (paths under /code) in one folder, then:
+#   docker build -t knowledge-index:local /path/to/knowledge-index
+#   docker compose -f compose.postgres.yml up -d
+#   (the first build runs by itself in the refresh service; to start one now:
+#   docker compose -f compose.postgres.yml exec ki ki build)
+# The KI answers on http://127.0.0.1:8899 (MCP at /mcp) with the token from .env.
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg17-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${KI_DB_USER:-ki}
+      POSTGRES_DB: ${KI_DB_NAME:-ki}
+      POSTGRES_PASSWORD: ${KI_DB_PASSWORD:?set KI_DB_PASSWORD in .env}
+    volumes:
+      - ki-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${KI_DB_USER:-ki} -d ${KI_DB_NAME:-ki}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 1g
+
+  # Vectors for the docs search, on qmd's engine (bin/embed_server.mjs). The first start downloads
+  # the model (about 330 MB) into its own volume. Not published: only the KI talks to it.
+  embed:
+    image: knowledge-index:local
+    command: ["node", "/opt/ki/scripts/embed_server.mjs"]
+    init: true
+    restart: unless-stopped
+    environment:
+      KI_EMBED_HOST: 0.0.0.0
+      KI_EMBED_PORT: "11435"
+    volumes:
+      - ki-models:/var/lib/knowledge-index         # the model cache (the image's folder, owned by the user ki)
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:11435/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 120s
+    mem_limit: 3g
+
+  ki:
+    image: knowledge-index:local
+    # Bring the schema up to date (numbered migrations), then serve.
+    command: ["sh", "-c", "python3 /opt/ki/scripts/pg.py migrate && exec ki-api --bind 0.0.0.0 --port 8899"]
+    init: true                     # reaps the graphify child processes of a build
+    restart: unless-stopped
+    depends_on:
+      db: {condition: service_healthy}
+      embed: {condition: service_started}
+    ports:
+      - "127.0.0.1:8899:8899"      # loopback only: put a TLS proxy in front to serve a team
+    environment: &ki-env
+      KI_DATABASE_URL: postgresql://${KI_DB_USER:-ki}:${KI_DB_PASSWORD}@db:5432/${KI_DB_NAME:-ki}
+      KI_EMBED_URL: http://embed:11435/v1
+      KI_API_TOKEN: ${KI_API_TOKEN:?set KI_API_TOKEN in .env}
+    volumes: &ki-volumes
+      - ki-data:/var/lib/knowledge-index           # staged code, build logs
+      - ${KI_CONFIG_DIR:-./config}:/etc/knowledge-index:ro
+      - ${KI_CODE_DIR:-./code}:/code:ro            # the indexed code, read-only
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('127.0.0.1', 8899), 3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+    mem_limit: 2g
+
+  # Keeps the index fresh: every KI_REFRESH_EVERY seconds (default 60) ki-refresh compares the git HEADs
+  # of the checkouts under /code with the last build and rebuilds only when one has a new commit.
+  # A tick without a change costs a few `git rev-parse`. The first build after `up` happens here too.
+  refresh:
+    image: knowledge-index:local
+    command: ["sh", "-c", "while :; do ki-refresh || true; sleep ${KI_REFRESH_EVERY:-60}; done"]
+    init: true
+    restart: unless-stopped
+    depends_on:
+      ki: {condition: service_started}
+    environment: *ki-env
+    volumes: *ki-volumes
+    mem_limit: 2g
+
+volumes:
+  ki-pgdata:
+  ki-models:
+  ki-data:

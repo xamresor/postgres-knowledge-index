@@ -1,4 +1,4 @@
-"""Fourth audit round, the server side: KB_PUBLIC_URL from smtp.env and a refused start for a permission
+"""Fourth audit round, the server side: KI_PUBLIC_URL from smtp.env and a refused start for a permission
 URL that is not this server, a stable login id in usage and logs, the "forgot" mail off the request,
 sign-in tokens of unfinished browser sign-ins, the reset page after a reload, a broken users file at
 sign-in, a failed save that must not stay in memory, and the Rebuild button while a build runs."""
@@ -17,16 +17,16 @@ import urllib.parse
 import urllib.request
 from unittest import mock
 
-from _kbtest import BIN
+from _kitest import BIN
 
 import admin
-import kb_core
+import ki_core
 import oauth
 import plugins
-from test_oauth import kb_http
+from test_oauth import ki_http
 
 _spec = importlib.util.spec_from_file_location(
-    "kb_plugin_users_audit4", os.path.join(os.path.dirname(BIN), "contrib", "users", "plugin.py"))
+    "ki_plugin_users_audit4", os.path.join(os.path.dirname(BIN), "contrib", "users", "plugin.py"))
 users = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(users)
 
@@ -48,43 +48,43 @@ class StoreTmp(unittest.TestCase):
 
 
 class PublicUrl(unittest.TestCase):
-    """Finding 1: KB_PUBLIC_URL in <data>/smtp.env names this server too, and a permission URL of the
+    """Finding 1: KI_PUBLIC_URL in <data>/smtp.env names this server too, and a permission URL of the
     /local/ form that is not this server stops the start."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        p = mock.patch.object(kb_core, "KB", self.tmp.name)
+        p = mock.patch.object(ki_core, "KI", self.tmp.name)
         p.start()
         self.addCleanup(p.stop)
 
     def test_public_url_comes_from_smtp_env(self):
         with open(os.path.join(self.tmp.name, "smtp.env"), "w", encoding="utf-8") as f:
-            f.write("# mail\nKB_SMTP_HOST=mail.example.com\nKB_PUBLIC_URL='https://kb.example.test/kb'\n")
+            f.write("# mail\nKB_SMTP_HOST=mail.example.com\nKB_PUBLIC_URL='https://ki.example.test/ki'\n")
         env: dict = {}
-        kb_http.load_public_urls(env)
-        self.assertEqual(env, {"KB_PUBLIC_URL": "https://kb.example.test/kb"})
-        env = {"KB_PUBLIC_URL": "https://unit.example.test"}
-        kb_http.load_public_urls(env)
-        self.assertEqual(env["KB_PUBLIC_URL"], "https://unit.example.test")   # the environment wins
+        ki_http.load_public_urls(env)
+        self.assertEqual(env, {"KI_PUBLIC_URL": "https://ki.example.test/ki"})
+        env = {"KI_PUBLIC_URL": "https://unit.example.test"}
+        ki_http.load_public_urls(env)
+        self.assertEqual(env["KI_PUBLIC_URL"], "https://unit.example.test")   # the environment wins
 
     def test_a_permission_url_that_is_not_this_server_refuses_the_start(self):
-        env = {"KB_SERVER": "on", "KB_PERMISSION_URL": "https://kb.example.test/kb/local/permissions"}
+        env = {"KI_SERVER": "on", "KI_PERMISSION_URL": "https://ki.example.test/ki/local/permissions"}
         with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("KB_PUBLIC_URL", None)
-            os.environ.pop("KB_PUBLIC_LOGIN_URL", None)
-            self.assertIn("KB_PUBLIC_URL", kb_http.refuse_reason(env, access=object()) or "")
-            os.environ["KB_PUBLIC_URL"] = "https://kb.example.test/kb"
-            self.assertIsNone(kb_http.refuse_reason(env, access=object()))
+            os.environ.pop("KI_PUBLIC_URL", None)
+            os.environ.pop("KI_PUBLIC_LOGIN_URL", None)
+            self.assertIn("KI_PUBLIC_URL", ki_http.refuse_reason(env, access=object()) or "")
+            os.environ["KI_PUBLIC_URL"] = "https://ki.example.test/ki"
+            self.assertIsNone(ki_http.refuse_reason(env, access=object()))
 
 
 class StableName(unittest.TestCase):
     """Finding 3: usage, the call log and the cursor owner use the stable login id, not a display name."""
 
     def test_login_id_before_display_name(self):
-        self.assertEqual(kb_http.Identity({"name": "Roman", "uname": "rsereda"}, ["api"]).name, "rsereda")
-        self.assertEqual(kb_http.Identity({"name": "Roman", "id": 7}, ["api"]).name, "7")
-        self.assertEqual(kb_http.Identity({"name": "ann"}, ["api"]).name, "ann")   # the users plugin
+        self.assertEqual(ki_http.Identity({"name": "Roman", "uname": "rsereda"}, ["api"]).name, "rsereda")
+        self.assertEqual(ki_http.Identity({"name": "Roman", "id": 7}, ["api"]).name, "7")
+        self.assertEqual(ki_http.Identity({"name": "ann"}, ["api"]).name, "ann")   # the users plugin
 
 
 class ForgotInBackground(StoreTmp):
@@ -92,7 +92,7 @@ class ForgotInBackground(StoreTmp):
 
     def test_the_answer_does_not_wait_for_the_mail(self):
         self.store.add("kate@example.com", ["api"], key=False)
-        cfg = {"KB_SMTP_HOST": "h", "KB_SMTP_FROM": "f", "KB_PUBLIC_URL": "https://kb.test"}
+        cfg = {"KI_SMTP_HOST": "h", "KI_SMTP_FROM": "f", "KI_PUBLIC_URL": "https://ki.test"}
         release, sent = threading.Event(), threading.Event()
 
         def slow_mail(to, subject, text, cfg):
@@ -119,7 +119,7 @@ class UnfinishedSignIns(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()
         self.ended: list[str] = []
-        self.srv = oauth.Server({"KB_LOGIN_URL": "http://127.0.0.1:1/x"}, lambda t: None, now=self.clock)
+        self.srv = oauth.Server({"KI_LOGIN_URL": "http://127.0.0.1:1/x"}, lambda t: None, now=self.clock)
         self.srv.on_drop = self.ended.append
         self.srv.login_post = lambda url, body, headers, ip: {"token": f"up-{body['username']}"}
         self.client = self.srv.register({"redirect_uris": ["http://127.0.0.1:5000/cb"]})
@@ -201,13 +201,13 @@ class FailedSave(StoreTmp):
 
 
 class RebuildBusy(unittest.TestCase):
-    """The Rebuild button: kb-refresh --force exits 75 when another build holds the lock."""
+    """The Rebuild button: ki-refresh --force exits 75 when another build holds the lock."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         os.makedirs(os.path.join(self.tmp.name, "logs"))
-        p = mock.patch.object(kb_core, "KB", self.tmp.name)
+        p = mock.patch.object(ki_core, "KI", self.tmp.name)
         p.start()
         self.addCleanup(p.stop)
         admin._rebuild_proc = None
@@ -225,7 +225,7 @@ class RebuildBusy(unittest.TestCase):
 
     def test_a_build_that_takes_the_lock_is_started(self):
         lock = os.path.join(self.tmp.name, "logs", "update.lock")
-        msg = admin.rebuild(self._script(f'exec 8>"{lock}"; flock -n 8 || exit 75; echo $$ >"$KB_REFRESH_ACK"; sleep 1'))
+        msg = admin.rebuild(self._script(f'exec 8>"{lock}"; flock -n 8 || exit 75; echo $$ >"$KI_REFRESH_ACK"; sleep 1'))
         self.assertIn("Rebuild started", msg)
         admin._rebuild_proc.wait(5)
 
@@ -241,17 +241,17 @@ class AdminWithoutProject(StoreTmp):
         self.assertEqual(self.store.permissions(ann, ["api"])[0], 403)
 
     def test_an_empty_grant_is_refused_for_mcp_and_allowed_for_the_admin_pages(self):
-        auth = kb_http.Authenticator(url="http://127.0.0.1:1/x")
+        auth = ki_http.Authenticator(url="http://127.0.0.1:1/x")
         auth.access = type("P", (), {"permissions": staticmethod(
             lambda token, known, core: (200, {"user": {"name": "boss"}, "projects": []}))})()
-        with mock.patch.object(kb_http, "is_self_url", lambda url: True), \
-                mock.patch.object(kb_core, "PROJECTS", {"api": []}):
-            with self.assertRaises(kb_http.AuthError) as e:
+        with mock.patch.object(ki_http, "is_self_url", lambda url: True), \
+                mock.patch.object(ki_core, "PROJECTS", {"api": []}):
+            with self.assertRaises(ki_http.AuthError) as e:
                 auth.check("Bearer tok")
             self.assertEqual(e.exception.status, 403)
             ident = auth.check("Bearer tok", admin_pages=True)   # the cached verdict, a second time
             self.assertEqual((ident.name, set(ident.projects)), ("boss", set()))
-            with self.assertRaises(kb_http.AuthError):
+            with self.assertRaises(ki_http.AuthError):
                 auth.check("Bearer tok")
 
 
@@ -266,11 +266,11 @@ class AdminWithoutProjectHttp(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.patches = [mock.patch.object(kb_core, "KB", cls.tmp.name),
-                       mock.patch.object(kb_core, "GRAPH", os.path.join(cls.tmp.name, "graph.json")),
-                       mock.patch.object(kb_core, "PROJECTS", {"api": []}),
-                       mock.patch.object(kb_core, "warm_qmd", lambda: None),
-                       mock.patch.dict(os.environ, {"KB_ADDONS": "none"}),
+        cls.patches = [mock.patch.object(ki_core, "KI", cls.tmp.name),
+                       mock.patch.object(ki_core, "GRAPH", os.path.join(cls.tmp.name, "graph.json")),
+                       mock.patch.object(ki_core, "PROJECTS", {"api": []}),
+                       mock.patch.object(ki_core, "warm_qmd", lambda: None),
+                       mock.patch.dict(os.environ, {"KI_ADDONS": "none"}),
                        mock.patch.object(plugins, "access", lambda enabled: users),
                        mock.patch.object(users, "STORE", users.Store(os.path.join(cls.tmp.name, "users.json"))),
                        mock.patch.object(users, "mail_config", lambda core=None: {})]
@@ -278,12 +278,12 @@ class AdminWithoutProjectHttp(unittest.TestCase):
             p.start()
         cls.boss = users.STORE.add("boss", ["gone"], admin=True)
         cls.ann = users.STORE.add("ann", [])
-        auth = kb_http.Authenticator(url="http://127.0.0.1:1/unset", ttl=60)
-        env = {"KB_LOGIN_URL": "http://127.0.0.1:1/unset"}
-        cls.srv = kb_http.make_server("127.0.0.1", 0, auth, None, oauth_env=env, admins=set())
+        auth = ki_http.Authenticator(url="http://127.0.0.1:1/unset", ttl=60)
+        env = {"KI_LOGIN_URL": "http://127.0.0.1:1/unset"}
+        cls.srv = ki_http.make_server("127.0.0.1", 0, auth, None, oauth_env=env, admins=set())
         cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
         auth.url = f"{cls.base}/local/permissions"
-        env["KB_LOGIN_URL"] = f"{cls.base}/local/login"
+        env["KI_LOGIN_URL"] = f"{cls.base}/local/login"
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
 
     @classmethod
@@ -332,13 +332,13 @@ class AdminWithoutProjectHttp(unittest.TestCase):
 
 
 class ResetPerDay(StoreTmp):
-    """A cap of "forgot" mails per name and day (KB_RESET_PER_DAY, default 3), on top of RESET_EVERY."""
+    """A cap of "forgot" mails per name and day (KI_RESET_PER_DAY, default 3), on top of RESET_EVERY."""
 
     def setUp(self):
         super().setUp()
         self.store.add("kate@example.com", ["api"], key=False)
         self.sent: list[str] = []
-        cfg = {"KB_SMTP_HOST": "h", "KB_SMTP_FROM": "f", "KB_PUBLIC_URL": "https://kb.test"}
+        cfg = {"KI_SMTP_HOST": "h", "KI_SMTP_FROM": "f", "KI_PUBLIC_URL": "https://ki.test"}
         for p in (mock.patch.object(users, "store", lambda core=None: self.store),
                   mock.patch.object(users, "mail_config", lambda core=None: cfg),
                   mock.patch.object(users, "send_mail", lambda to, subject, text, cfg: self.sent.append(to))):
@@ -354,7 +354,7 @@ class ResetPerDay(StoreTmp):
 
     def test_the_fourth_mail_of_a_day_does_not_go(self):
         with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("KB_RESET_PER_DAY", None)
+            os.environ.pop("KI_RESET_PER_DAY", None)
             answers = []
             for _ in range(4):
                 answers.append(self.forgot())
@@ -367,7 +367,7 @@ class ResetPerDay(StoreTmp):
             self.assertEqual(len(self.sent), 4)                 # a new day: mail again
 
     def test_the_cap_comes_from_the_environment(self):
-        with mock.patch.dict(os.environ, {"KB_RESET_PER_DAY": "1"}):
+        with mock.patch.dict(os.environ, {"KI_RESET_PER_DAY": "1"}):
             self.forgot()
             self.clock.t += users.RESET_EVERY + 1
             self.forgot()

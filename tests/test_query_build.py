@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import unittest
 
-from _kbtest import BIN  # noqa: F401  (puts bin/ on sys.path)
+from _kitest import BIN  # noqa: F401  (puts bin/ on sys.path)
 
 import query_build as qb
 
@@ -85,12 +85,12 @@ class BuildTest(unittest.TestCase):
 
 class IntegrationTest(unittest.TestCase):
     def test_core_uses_a_document_for_auto_and_hybrid_but_not_for_explicit_modes(self):
-        import kb_core
-        auto = kb_core._qmd_cmd({"mode": "auto"}, "на каком порту работает doc-search")[2]
+        import ki_core
+        auto = ki_core._qmd_cmd({"mode": "auto"}, "на каком порту работает doc-search")[2]
         self.assertIn("lex: порту", auto)
-        lex = kb_core._qmd_cmd({"mode": "lex"}, "на каком порту работает doc-search")[2]
+        lex = ki_core._qmd_cmd({"mode": "lex"}, "на каком порту работает doc-search")[2]
         self.assertNotIn("lex: ", lex, "an explicit mode is the caller's decision, not ours")
-        vec = kb_core._qmd_cmd({"mode": "vec"}, "на каком порту")[2]
+        vec = ki_core._qmd_cmd({"mode": "vec"}, "на каком порту")[2]
         self.assertNotIn("lex: ", vec)
 
 

@@ -1,24 +1,29 @@
 # Docker
 
-One image runs the shared server (`kb-http`) with everything it needs: Python, graphify with rustworkx, and
-qmd. The indexed code comes in read-only. A local single-user install does not need Docker: use
-`uv tool install knowledge-index` ([install](install.md)).
+Knowledge Index (KI) runs as a Docker stack. One image carries everything KI needs: Python, graphify with
+rustworkx, Node and qmd's embedding engine. The indexed code comes in read-only. Docker is the only install
+path. (The earlier file-based prototype, one developer and no Docker, is a separate repository:
+[github.com/xamresor/knowledge-index](https://github.com/xamresor/knowledge-index).)
+
+The stack is [`docker/compose.postgres.yml`](../docker/compose.postgres.yml) with four services: `db`, `embed`,
+`ki` and `refresh`. How to start it is in [the Postgres section](#postgres-database-embedding-server-and-ki-in-one-command);
+the rest of this page is the image, the volumes and the options.
 
 ## What is in the image
 
 | Part | Version | Where |
 |---|---|---|
 | Python | 3.13.18 (`python:3.13.18-slim-bookworm`) | the base image |
-| graphify | `graphifyy==0.9.25`, with `rustworkx==0.18.1` | the venv `/opt/kb` |
-| knowledge-index | this checkout | the venv `/opt/kb` |
+| graphify | `graphifyy==0.9.25`, with `rustworkx==0.18.1` | the venv `/opt/ki` |
+| knowledge-index | this checkout, with the Postgres driver (`psycopg`) | the venv `/opt/ki` |
 | Node | 24.22.2 (from `node:24.22.2-bookworm-slim`) | `/usr/local/bin/node` |
-| qmd | `@tobilu/qmd@2.5.3` | `/usr/local/bin/qmd` |
-| run_code sandbox | `sandbox/` with its packages | `/opt/kb/sandbox` |
+| qmd (embedding engine) | `@tobilu/qmd@2.5.3` | `/usr/local/bin/qmd` |
+| run_code sandbox | `sandbox/` with its packages | `/opt/ki/sandbox` |
 | rsync, git, ripgrep | Debian bookworm | system packages |
 
 The `Dockerfile` pins every version. `tests/test_docker.py` fails when a pin is missing.
 
-The server runs as the user `kb` (uid 10001), not as root.
+The server runs as the user `ki` (uid 10001), not as root.
 
 ## Build
 
@@ -26,7 +31,7 @@ The server runs as the user `kb` (uid 10001), not as root.
 docker build -t knowledge-index:local .
 ```
 
-Run it in the root of the checkout. `.dockerignore` is an allow-list: your `kb.projects.toml`, `aliases.toml`,
+Run it in the root of the checkout. `.dockerignore` is an allow-list: your `ki.projects.toml`, `aliases.toml`,
 `users.json`, `smtp.env` and the built index never go into the image.
 
 The image has no text extractors for PDF, DOCX and scans. Add them with a build argument:
@@ -38,32 +43,54 @@ docker build --build-arg EXTRA_PACKAGES="poppler-utils pandoc tesseract-ocr" -t 
 The image leaves out the CUDA and Vulkan builds of llama.cpp (about 670 MB). For a GPU host, keep them with
 `--build-arg KEEP_GPU=1` and run the container with `QMD_FORCE_CPU=0`.
 
-## Run
+## Postgres: database, embedding server and KI in one command
 
-Start from [`docker/compose.example.yml`](../docker/compose.example.yml). Copy it, then replace the `/srv`
-paths and the webhook addresses.
+[`docker/compose.postgres.yml`](../docker/compose.postgres.yml) starts three containers: `db` (Postgres 17 with
+pgvector 0.8.7), `embed` (vectors for the docs search on qmd's engine, `bin/embed_server.mjs`) and `ki` (the KI
+on the Postgres backend). The same image runs `embed` and `ki`; it carries the Postgres driver (`psycopg` 3.3.9).
 
-```bash
-docker compose -f compose.yml up -d
-docker compose -f compose.yml exec kb kb build     # the first build
-```
+1. Put three things in one folder: `compose.postgres.yml`, a `.env` made from
+   [`docker/postgres.env.example`](../docker/postgres.env.example) (a database password and an API token), and
+   `config/ki.projects.toml` with paths under `/code`. The code itself goes in `./code`, or set `KI_CODE_DIR`.
+2. Build the image and start:
 
-`kb-http` starts only with `KB_SERVER=on` and a permission webhook (`KB_PERMISSION_URL`), as outside Docker
-([shared server](server.md)). Without them, `kb-http` exits with a message that says what is missing.
+   ```bash
+   docker build -t knowledge-index:local /path/to/knowledge-index
+   docker compose -f compose.postgres.yml up -d
+   docker compose -f compose.postgres.yml exec ki ki build     # the first build
+   ```
 
-The image listens on `0.0.0.0:8790` inside the container. The example publishes the port on `127.0.0.1` of
-the host only. Put a TLS proxy in front of it (`examples/server/nginx-kb.conf`).
+3. Connect the agent to `http://127.0.0.1:8899/mcp` with the header `Authorization: Bearer <KI_API_TOKEN>`.
+
+The first start of `embed` downloads the embedding model (about 330 MB) into the `ki-models` volume. The `ki` container
+brings the schema up to date (`pg.py migrate`) each time it starts. All data lives in the `ki-pgdata` volume; back it up with
+`docker compose exec db pg_dump -U ki ki > ki.sql` (user and database are `ki` in an install made before the rename).
+
+The port is published on `127.0.0.1` of the host only. To serve a team, put a TLS proxy in front of it.
+For sign-in per person instead of one shared token, run `ki-http` as in [shared server](server.md).
+
+## One token, or sign-in per person
+
+The stack serves MCP with `ki-api`, on port 8899 inside the container, with one shared token (`KI_API_TOKEN`).
+The compose file publishes the port on `127.0.0.1` of the host only. Put a TLS proxy in front of it to serve a
+team (`examples/server/nginx-ki.conf`).
+
+For sign-in per person, run `ki-http` instead ([shared server](server.md)). It starts only with `KI_SERVER=on` and
+a permission webhook (`KI_PERMISSION_URL`), or an access plugin; without them it exits with a message that says
+what is missing. It listens on `0.0.0.0:8790` inside the container.
 
 ## Volumes
 
 | Path in the container | Mode | Holds |
 |---|---|---|
-| `/var/lib/knowledge-index` | read-write, a named volume | the graph, the staged code, the docs index, the qmd model, logs, usage, `addons.json`, `admins.txt`, `users.json` |
-| `/etc/knowledge-index` | read-only | `kb.projects.toml`, `kb.hubs.txt` |
-| `/code/<project>` | read-only | the indexed code, one mount per project |
-| `/routes` | read-only | the route tables of the Laravel apps |
+| `/var/lib/knowledge-index` | read-write, a named volume | the staged code, build logs, the embedding model cache, and the files of the optional pieces (`admins.txt`, `users.json`) |
+| `/etc/knowledge-index` | read-only | `ki.projects.toml`, `ki.hubs.txt` (the `config/` folder next to the compose file) |
+| `/code/<project>` | read-only | the indexed code, one mount per project (`./code` in the compose file). Mount git checkouts with their `.git`, so `refresh` sees new commits |
+| `/routes` | read-only | the route tables of the Laravel apps (not in the compose file; add the mount, see below) |
 
-Write the paths in `kb.projects.toml` as the container sees them:
+The index itself is in the `ki-pgdata` volume, in Postgres. The `ki-models` volume holds the embedding model.
+
+Write the paths in `ki.projects.toml` as the container sees them:
 
 ```toml
 [[project]]
@@ -81,114 +108,122 @@ serves = "api"
 
 ## Environment
 
-All `KB_*` variables work as described in the [configuration reference](configuration.md). The image sets
+All `KI_*` variables work as described in the [configuration reference](configuration.md). The image sets
 these:
 
 | Variable | Value in the image | Why |
 |---|---|---|
-| `KB_HTTP_HOST` | `0.0.0.0` | the port must be reachable from outside the container |
-| `KB_HTTP_PORT` | `8790` | |
+| `KI_HTTP_HOST` | `0.0.0.0` | for `ki-http`: the port must be reachable from outside the container |
+| `KI_HTTP_PORT` | `8790` | for `ki-http` (the stack's `ki-api` gets `--port 8899`) |
 | `XDG_DATA_HOME` | `/var/lib` | data goes to `/var/lib/knowledge-index` |
 | `XDG_CONFIG_HOME` | `/etc` | config comes from `/etc/knowledge-index` |
 | `XDG_CACHE_HOME` | `/var/lib/knowledge-index/cache` | the qmd index and model stay in the data volume |
 | `QMD_CONFIG_DIR` | `/var/lib/knowledge-index/qmd` | the qmd collection list stays in the data volume |
 | `QMD_FORCE_CPU` | `1` | embeddings run on the CPU; the image has no GPU builds of llama.cpp |
 
-Set `KB_QMD_BACKEND` (`llama`, `none` or `other`) in the compose file. A build in a container cannot answer
-the question that it asks otherwise. With `llama`, the first build downloads a small model into the data
-volume.
+The `ki` and `refresh` services take `KI_DATABASE_URL`, `KI_EMBED_URL` and `KI_API_TOKEN` from the compose file. A build
+in a container cannot answer a question, so a setting that is otherwise asked once is set here.
 
 ## Add-ons
 
-`KB_ADDONS` switches add-ons on, comma-separated. It overrides `addons.json`:
+`KI_ADDONS` switches add-ons on, comma-separated. It overrides `addons.json`:
 
 ```yaml
-KB_ADDONS: tool-multicall,fast-routes,metrics
+KI_ADDONS: tool-multicall,fast-routes,metrics
 ```
 
-The admin pages need no add-on: they are part of the core.
+The admin pages need no add-on: they are part of the core. `code-grep` and `docs-text` keep text on the server and are
+off by default ([tools](tools.md)). The BSL add-ons (`co-change`, `api-breaking`, `review`) are in `addons/`; see [pricing](pricing.md).
+Call logs and the `audit` add-on stay on your server, and they hold the arguments of the queries.
 
 - `fast-routes` works at once: rustworkx is in the image.
-- `code-mode` needs the sandbox container (below).
-- A plugin needs its folder in the data volume. For the KB's own users, the image has the plugin.
-  Without a permission webhook, `kb-http` does not start, so `exec` has no container to enter. Use a
-  one-off container, before the first `up` or with the `kb` service stopped:
+- `code-mode` works in the `ki` container (Node and the packages are in the image); the separate sandbox container is below.
+- A plugin needs its folder in the data volume. For KI's own users, the image has the plugin. A `ki-http` that has
+  no access plugin and no permission webhook does not start, so `exec` may have no container to enter. Use a
+  one-off container, before the first `up` or with the `ki` service stopped:
 
   ```bash
-  docker compose -f compose.yml run --rm --no-deps kb kb addon install /opt/kb/contrib/users
-  docker compose -f compose.yml run --rm --no-deps kb python3 /opt/kb/contrib/users/plugin.py add admin --admin
+  docker compose -f compose.postgres.yml run --rm --no-deps ki ki addon install /opt/ki/contrib/users
+  docker compose -f compose.postgres.yml run --rm --no-deps ki python3 /opt/ki/contrib/users/plugin.py add admin --admin
   ```
 
-  The second command prints the key of the first admin. `kb addon install` writes `addons.json`;
-  when `KB_ADDONS` is set, add `users` to it too.
+  The second command prints the key of the first admin. `ki addon install` writes `addons.json`;
+  when `KI_ADDONS` is set, add `users` to it too.
 
-Restart the container after a change: `docker compose restart kb`.
+Restart the container after a change: `docker compose -f compose.postgres.yml restart ki`.
 
 ## Route tables from the app's container
 
-There is no PHP in the image, so `bin/kb` cannot run `php artisan route:list`. The Laravel app writes its
-route table in its own container, and the KB reads the file.
+There is no PHP in the image, so `bin/ki` cannot run `php artisan route:list`. The Laravel app writes its
+route table in its own container, and the KI reads the file.
 
 1. In the app's deploy step (or in a cron job on the host), write the table:
 
    ```bash
-   docker compose -f /srv/shop/compose.yml exec -T api php artisan route:list --json > /srv/kb/routes/api.json.new \
-     && mv /srv/kb/routes/api.json.new /srv/kb/routes/api.json
+   docker compose -f /srv/shop/compose.yml exec -T api php artisan route:list --json > /srv/ki/routes/api.json.new \
+     && mv /srv/ki/routes/api.json.new /srv/ki/routes/api.json
    ```
 
-2. Mount that folder read-only at `/routes` and set `KB_ROUTES_DIR=/routes`.
+2. Mount that folder read-only at `/routes` and set `KI_ROUTES_DIR=/routes`.
 
-For each project with `routes` in `kb.projects.toml`, `bin/kb` reads `$KB_ROUTES_DIR/<name>.json`. A
+For each project with `routes` in `ki.projects.toml`, `bin/ki` reads `$KI_ROUTES_DIR/<name>.json`. A
 `routes` value that ends in `.json` is read as the table itself, also outside Docker. A broken or missing
 file keeps the previous table, as a failed `artisan` run does.
 
 ## Update and rebuild
 
-The index follows the code. Run an update after the indexed checkouts change:
+The index follows the code. With `compose.postgres.yml` the `refresh` service does it for you: once a minute
+(`KI_REFRESH_EVERY` in `.env`, in seconds) it runs `ki-refresh`, which rebuilds only when a checkout under
+`/code` has a new commit, or the config changed. It also makes the first build after `up`. Mount git checkouts
+(with their `.git`) so it can see new commits; a folder without git is rebuilt only when the config changes.
+
+By hand, or with the older `compose.yml`, run an update after the indexed checkouts change:
 
 ```bash
-docker compose -f compose.yml exec -T kb kb-refresh        # only when a checkout has a new HEAD
-docker compose -f compose.yml exec -T kb kb update         # always
+docker compose -f compose.yml exec -T ki ki-refresh        # only when a checkout has a new HEAD
+docker compose -f compose.yml exec -T ki ki update         # always
 ```
 
-For a server, put the first line in the host crontab, once a minute, as in `examples/server/crontab.txt`.
+Without the `refresh` service, put the first line in the host crontab, once a minute, as in
+`examples/server/crontab.txt`.
 The server sees the new graph without a restart. One build runs at a time: while another build runs,
-`kb update` stops at once with exit code 75 and `busy`. Run it again when the build ends.
+`ki update` stops at once with exit code 75 and `busy`. Run it again when the build ends.
 
-A new version of the KB, graphify or qmd is a new image:
+A new version of the KI, graphify or qmd is a new image:
 
 ```bash
 git pull && docker build -t knowledge-index:local .
 docker compose -f compose.yml up -d                        # recreates the containers
-docker compose -f compose.yml exec -T kb kb update
+docker compose -f compose.yml exec -T ki ki update
 ```
 
 The data volume stays. A new graphify version rebuilds the graphs of every project on the next update.
 
 ## The sandbox container (code-mode)
 
-`run_code` runs an agent's program in QuickJS inside Node. On a server without Docker, the KB starts that
+`run_code` runs an agent's program in QuickJS inside Node. On a server without Docker, the KI starts that
 Node process itself. With Docker, the sandbox can live in its own container:
 
 - no network (`network_mode: none`);
 - a read-only root, no Linux capabilities, `no-new-privileges`;
-- none of the KB volumes: no index, no config, no code;
+- none of the KI volumes: no index, no config, no code;
 - limits on memory, processes and CPU.
 
 The two containers share one volume with a Unix socket. The sandbox container runs
 `sandbox/socket-server.mjs`. It listens on the socket and starts one `runner.mjs` for each connection, with
-the same limits as outside Docker: the Node permission model, CPU seconds and open files. The KB server
-connects to the socket when `KB_SANDBOX_SOCKET` is set. Each `kb()` call of the program comes back over the
-socket and runs in the KB server with the caller's own rights.
+the same limits as outside Docker: the Node permission model, CPU seconds and open files. The KI server
+connects to the socket when `KI_SANDBOX_SOCKET` is set. Each `ki()` call of the program comes back over the
+socket and runs in the KI server with the caller's own rights.
 
-To switch it on:
+The separate container is defined in [`docker/compose.example.yml`](../docker/compose.example.yml) (the profile
+`code-mode`); `compose.postgres.yml` does not have it. Copy the service from there into your compose file. To switch it on:
 
-1. Add `code-mode` to `KB_ADDONS` of the `kb` service.
-2. Start with the profile: `docker compose -f compose.yml --profile code-mode up -d`.
+1. Add `code-mode` to `KI_ADDONS` of the `ki` service.
+2. Start with the profile: `docker compose -f compose.postgres.yml --profile code-mode up -d`.
 
-Without `KB_SANDBOX_SOCKET`, the KB server starts the runner in its own container. The image has Node and the
-sandbox packages, so that works too, with less isolation. When `KB_SANDBOX_SOCKET` is set and the sandbox
+Without `KI_SANDBOX_SOCKET`, the KI server starts the runner in its own container. The image has Node and the
+sandbox packages, so that works too, with less isolation. When `KI_SANDBOX_SOCKET` is set and the sandbox
 container is down, `run_code` answers that the sandbox service does not answer.
 
-`KB_SANDBOX_MAX` (default `4`) limits the programs that run at once. Keep `KB_RUN_SECONDS` the same in
+`KI_SANDBOX_MAX` (default `4`) limits the programs that run at once. Keep `KI_RUN_SECONDS` the same in
 both containers.

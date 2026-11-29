@@ -11,8 +11,8 @@ import os
 import tempfile
 import unittest
 
-from _kbtest import BIN  # noqa: F401
-import graph  # noqa: E402  (path set up by _kbtest)
+from _kitest import BIN  # noqa: F401
+import graph  # noqa: E402  (path set up by _kitest)
 
 
 GRAPH = {"nodes": [{"id": "api::a.php::A", "label": "A"}], "links": []}
@@ -25,7 +25,7 @@ class NodeIdTest(unittest.TestCase):
         self.assertEqual(graph.node_id("api", "docs/a.md"), "api::docs/a.md")
 
     def test_repo_file_splits_a_staged_path(self):
-        self.assertEqual(graph.repo_file("/kb/repos/web/src/a.js", "/kb/repos"), ("web", "src/a.js"))
+        self.assertEqual(graph.repo_file("/ki/repos/web/src/a.js", "/ki/repos"), ("web", "src/a.js"))
 
     def test_repo_of_is_the_cheap_question(self):
         self.assertEqual(graph.repo_of("web::src/api.ts::call()"), "web")
@@ -92,7 +92,7 @@ if __name__ == "__main__":
 
 class TagRepo(unittest.TestCase):
     def test_a_one_project_graph_gets_the_merged_shape(self):
-        # the linkers look nodes up by (repo, source_file); a one-project KB had no repo tags
+        # the linkers look nodes up by (repo, source_file); a one-project KI had no repo tags
         g = {"nodes": [{"id": "a_b", "label": "B", "source_file": "a/b.php"}],
              "links": [{"source": "a_b", "target": "a_b", "relation": "calls"}]}
         out = graph.tag_repo(g, "shop")

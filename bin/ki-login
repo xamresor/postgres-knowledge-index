@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Get a token for a shared KI server (bin/ki-http) and connect Claude Code to it.
+
+The token comes from your login webhook (access protocol v1, docs/access-protocol.md). This helper asks
+for the user name, the password and, when the webhook wants it, the code; keeps the token in a private
+file; and registers the `ki` server once in Claude Code's user scope:
+
+    { "ki": { "type": "http", "url": "<ki url>",
+              "headersHelper": "<python> ki-login --headers --token-file ~/.claude/ki/token" } }
+
+Usage:
+  ki-login --env-file ki-login.env --add-to-claude      first time: login + register the server
+  ki-login --env-file ki-login.env                      later: refresh the token only
+  ki-login --headers                                    what Claude Code's headersHelper runs
+
+The token goes to ~/.claude/ki/token (owner-only), not into a project's .mcp.json: that file is often in
+git, and the server would work in one project only.
+
+Environment (or --env-file with these KEY=VALUE lines):
+  KI_LOGIN_URL      the login webhook (or --login-url)
+  KI_URL            the KI's MCP endpoint (or --ki-url)
+  KI_HOOK_HEADERS   extra request headers as a JSON object, e.g. {"X-Client": "ki"}
+  KI_LOGIN_TIMEOUT  seconds to wait for the login webhook (30); ki-http uses it for its sign-in pages too
+"""
+from __future__ import annotations
+import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
+
+import argparse
+import getpass
+import http.client
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+
+
+class LoginError(Exception):
+    pass
+
+
+def hook_headers(env: dict | None = None) -> dict[str, str]:
+    """KI_HOOK_HEADERS: extra headers for the webhooks, a JSON object."""
+    env = os.environ if env is None else env
+    raw = env.get("KI_HOOK_HEADERS", "").strip()
+    if not raw:
+        return {}
+    try:
+        h = json.loads(raw)
+    except ValueError:
+        raise LoginError("KI_HOOK_HEADERS must be a JSON object") from None
+    if not isinstance(h, dict):
+        raise LoginError("KI_HOOK_HEADERS must be a JSON object")
+    return {str(k): str(v) for k, v in h.items()}
+
+
+def login_timeout(env: dict | None = None) -> float:
+    """KI_LOGIN_TIMEOUT: how long a call of the login webhook may take, in seconds (default 30)."""
+    env = os.environ if env is None else env
+    try:
+        return float(env.get("KI_LOGIN_TIMEOUT") or 30)
+    except ValueError:
+        return 30.0
+
+
+def post(url: str, body: dict, timeout: float | None = None, headers: dict | None = None) -> dict:
+    """One webhook call with `"protocol": 1`; the JSON answer, or LoginError with the reason. Every failure
+    of the network or of the answer is a LoginError: a caller never sees another exception."""
+    req = urllib.request.Request(
+        url, data=json.dumps({"protocol": 1, **body}).encode(), method="POST",
+        headers={"Content-Type": "application/json", "Accept": "application/json",
+                 "User-Agent": "ki-login/1.0", **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=login_timeout() if timeout is None else timeout) as r:
+            data = json.loads(r.read(1024 * 1024) or b"{}")
+            return data if isinstance(data, dict) else {}
+    except urllib.error.HTTPError as e:
+        try:
+            raw = e.read(64 * 1024)
+        except (OSError, http.client.HTTPException):
+            raw = b""
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            data = {}
+        msg = (data.get("message") if isinstance(data, dict) else None) or raw[:200].decode(errors="replace")
+        if e.code == 429 and e.headers.get("Retry-After"):
+            msg = f"{msg} (retry after {e.headers['Retry-After']} s)"
+        raise LoginError(f"HTTP {e.code}: {msg}") from None
+    except urllib.error.URLError as e:
+        raise LoginError(f"cannot reach {url}: {e.reason}") from None
+    except ValueError:
+        raise LoginError("the login webhook gave an answer that is not JSON") from None
+    except (OSError, http.client.HTTPException) as e:  # a reset, a read timeout, a broken answer
+        raise LoginError(f"the login webhook did not answer: {type(e).__name__}") from None
+
+
+def challenge_of(data: dict) -> str | None:
+    """The challenge of a second step, or None. `two_factor` counts only as an object with a string."""
+    tf = data.get("two_factor") if isinstance(data, dict) else None
+    ch = tf.get("challenge") if isinstance(tf, dict) else None
+    return ch if isinstance(ch, str) and ch else None
+
+
+def login(url: str, username: str, password: str, ask=input, env: dict | None = None) -> str:
+    """The login of access protocol v1: the password, then the code when the webhook asks. -> token"""
+    h = hook_headers(env)
+    data = post(url, {"username": username, "password": password}, headers=h)
+    challenge = challenge_of(data)
+    if challenge:
+        code = ask("Authenticator code (or a recovery code): ").strip()
+        data = post(url, {"challenge": challenge, "code": code}, headers=h)
+    token = data.get("token")
+    if not isinstance(token, str) or not token:
+        raise LoginError("the login webhook answered without a token")
+    return token
+
+
+def in_git_and_not_ignored(path: str) -> bool:
+    d = os.path.dirname(os.path.abspath(path))
+    try:
+        inside = subprocess.run(["git", "-C", d, "rev-parse", "--is-inside-work-tree"],
+                                capture_output=True, text=True).stdout.strip() == "true"
+        if not inside:
+            return False
+        return subprocess.run(["git", "-C", d, "check-ignore", "-q", os.path.abspath(path)],
+                              capture_output=True).returncode != 0
+    except OSError:
+        return False
+
+
+def write_mcp_json(path: str, token: str, ki_url: str, name: str = "ki") -> None:
+    """Add or replace the `name` server in an .mcp.json; keep every other key."""
+    if not ki_url:
+        raise LoginError("no KI URL: pass --ki-url or set KI_URL")
+    cfg: dict = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        if text.strip():
+            cfg = json.loads(text)
+    if not isinstance(cfg, dict):
+        raise LoginError(f"{path} does not hold a JSON object")
+    servers = cfg.setdefault("mcpServers", {})
+    if not isinstance(servers, dict):
+        raise LoginError(f"{path}: mcpServers is not an object")
+    servers[name] = {"type": "http", "url": ki_url,
+                     "headers": {"Authorization": f"Bearer {token}"}}
+    # It holds a token: the temporary file is owner-only from its first byte, and the file keeps that mode
+    # after the rename, also when it was readable by others before.
+    folder = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", suffix=".tmp", dir=folder)
+    try:   # mkstemp makes the file 0600
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2)
+            f.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+DEFAULT_TOKEN_FILE = os.path.join("~", ".claude", "ki", "token")
+
+
+def load_env_file(path: str, env: dict | None = None) -> None:
+    """KEY=VALUE lines (a `deploy/ki-login.env`) into the environment, without a shell: on Windows
+    `set -a; . file` is not available. Quotes around a value are dropped; `#` lines are skipped."""
+    env = os.environ if env is None else env
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                value = value[1:-1]
+            key = key.strip()
+            if key.startswith("KB_"):                 # the old names of an old env file still work
+                key = "KI_" + key[3:]
+                if key in env:
+                    continue
+            env.setdefault(key, value)
+
+
+def save_token(path: str, token: str) -> None:
+    """The token alone, readable by its owner only (written to a temp file, then moved)."""
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = f"{path}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(token + "\n")
+    os.replace(tmp, path)
+
+
+def headers_json(path: str) -> str:
+    """What an MCP client's `headersHelper` prints: the Authorization header from the token file."""
+    with open(path, encoding="utf-8") as f:
+        token = f.read().strip()
+    if not token:
+        raise LoginError(f"{path} is empty")
+    return json.dumps({"Authorization": f"Bearer {token}"})
+
+
+def server_entry(ki_url: str, token_file: str) -> dict:
+    """The `ki` entry for Claude Code's user scope. The token is not in it: `headersHelper` reads the
+    token file on each connection, so a new login needs no config change and nothing lands in git."""
+    helper = f'"{sys.executable}" "{os.path.abspath(__file__)}" --headers --token-file "{token_file}"'
+    return {"type": "http", "url": ki_url, "headersHelper": helper}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Log in to your API and get a token for a shared KI.")
+    ap.add_argument("--env-file", help="read KI_LOGIN_URL, KI_URL and KI_HOOK_HEADERS from this KEY=VALUE file")
+    ap.add_argument("--login-url", help="the login webhook (env KI_LOGIN_URL)")
+    ap.add_argument("--username", help="API user name")
+    ap.add_argument("--ki-url", dest="ki_url", help="KI MCP endpoint (env KI_URL)")
+    ap.add_argument("--name", default="ki", help="MCP server name (default ki)")
+    ap.add_argument("--token-file", default=DEFAULT_TOKEN_FILE,
+                    help=f"where the token is kept (default {DEFAULT_TOKEN_FILE})")
+    ap.add_argument("--headers", action="store_true",
+                    help="print the Authorization header from the token file (for headersHelper)")
+    ap.add_argument("--add-to-claude", action="store_true",
+                    help="also register the server in Claude Code's user scope (claude mcp add-json)")
+    ap.add_argument("--mcp-json", help="old way: write the token into this .mcp.json instead "
+                                       "(never one that git tracks)")
+    args = ap.parse_args(argv)
+    token_file = os.path.expanduser(args.token_file)
+
+    if args.headers:
+        try:
+            print(headers_json(token_file))
+        except (OSError, LoginError) as e:
+            print(f"No KI token ({e}). Run ki-login again.", file=sys.stderr)
+            return 1
+        return 0
+
+    if args.env_file:
+        try:
+            load_env_file(os.path.expanduser(args.env_file))
+        except OSError as e:
+            print(f"Cannot read {args.env_file}: {e}", file=sys.stderr)
+            return 2
+    url = args.login_url or os.environ.get("KI_LOGIN_URL", "") or input("Login webhook URL: ").strip()
+    ki_url = args.ki_url or os.environ.get("KI_URL", "")
+    if not url:
+        print("No login webhook (--login-url, KI_LOGIN_URL or --env-file).", file=sys.stderr)
+        return 2
+    username = args.username or input("Username: ").strip()
+    password = getpass.getpass("Password: ")
+    try:
+        token = login(url, username, password)
+    except LoginError as e:
+        print(f"Login failed: {e}", file=sys.stderr)
+        return 1
+
+    if args.mcp_json:
+        path = os.path.expanduser(args.mcp_json)
+        if in_git_and_not_ignored(path):
+            print(f"Refused: {path} is tracked or trackable by git, and the token would land in a "
+                  "commit. Run without --mcp-json: the token goes to a private file instead.",
+                  file=sys.stderr)
+            return 1
+        try:
+            write_mcp_json(path, token, ki_url, args.name)
+        except (LoginError, ValueError, OSError) as e:
+            print(f"Could not update {path}: {e}", file=sys.stderr)
+            return 1
+        print(f"Wrote the '{args.name}' server to {path}. Restart the agent session to load it.")
+        return 0
+
+    try:
+        save_token(token_file, token)
+    except OSError as e:
+        print(f"Could not save the token to {token_file}: {e}", file=sys.stderr)
+        return 1
+    print(f"Token saved to {token_file} (readable by you only).")
+    if not ki_url:
+        print("No KI URL (--ki-url, KI_URL or --env-file): add the server by hand.")
+        return 0
+    entry = json.dumps(server_entry(ki_url, token_file))
+    if args.add_to_claude:
+        cmd = ["claude", "mcp", "add-json", args.name, entry, "--scope", "user"]
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"Could not run claude ({e}). Add the server by hand, see below.", file=sys.stderr)
+        else:
+            if p.returncode == 0:
+                print(f"Added the '{args.name}' server to Claude Code (user scope). "
+                      "Restart the session to load it. Next time only the login is needed.")
+                return 0
+            print((p.stderr or p.stdout).strip(), file=sys.stderr)
+    print("\nRegister the server once (all projects, nothing in git):\n")
+    print(f"  claude mcp add-json {args.name} '{entry}' --scope user\n")
+    print("Later logins only refresh the token file; the server entry stays as it is.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

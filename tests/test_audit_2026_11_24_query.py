@@ -14,12 +14,12 @@ import time
 import unittest
 from unittest import mock
 
-from _kbtest import BIN  # noqa: F401
+from _kitest import BIN  # noqa: F401
 
 import access
 import contracts
 import datadict
-import kb_core
+import ki_core
 import repomap
 import review
 import warm
@@ -28,7 +28,7 @@ import warm
 def _projects(test, projects=("api", "web"), docs=("api", "web")):
     for name, value in (("PROJECTS", {p: [] for p in projects}), ("DOC_PROJECTS", set(docs)),
                         ("HOME_PROJECTS", [])):
-        p = mock.patch.object(kb_core, name, value)
+        p = mock.patch.object(ki_core, name, value)
         p.start()
         test.addCleanup(p.stop)
 
@@ -40,29 +40,29 @@ def _graph_file(test, nodes, links=()) -> str:
     with open(path, "w") as f:
         json.dump({"directed": False, "multigraph": False, "graph": {}, "nodes": list(nodes),
                    "links": list(links)}, f)
-    p = mock.patch.object(kb_core, "GRAPH", path)
+    p = mock.patch.object(ki_core, "GRAPH", path)
     p.start()
     test.addCleanup(p.stop)
-    kb_core._LABELS.clear()
+    ki_core._LABELS.clear()
     return path
 
 
 class ReviewInputCaps(unittest.TestCase):
-    """1: `files` is capped by items and by expanded lines; the diff limit matches kb-http's body limit."""
+    """1: `files` is capped by items and by expanded lines; the diff limit matches ki-http's body limit."""
 
     def test_many_wide_ranges_are_refused(self):
         with self.assertRaises(ValueError):
             review.parse_files([f"a{i}:1-9999" for i in range(2000)])
         _projects(self)
-        with self.assertRaises(kb_core.ToolError):
-            kb_core.call_tool("review_context", {"files": [f"a{i}:1-9999" for i in range(2000)]})
+        with self.assertRaises(ki_core.ToolError):
+            ki_core.call_tool("review_context", {"files": [f"a{i}:1-9999" for i in range(2000)]})
 
     def test_small_input_still_parses(self):
         self.assertEqual(review.parse_files(["a.php:3-4"]), {"a.php": {3, 4}})
 
     def test_diff_limit_is_what_the_server_accepts(self):
         self.assertLessEqual(review.MAX_DIFF, 1024 * 1024)
-        desc = kb_core.TOOLS_BY_NAME["review_context"]["inputSchema"]["properties"]["diff"]["description"]
+        desc = ki_core.TOOLS_BY_NAME["review_context"]["inputSchema"]["properties"]["diff"]["description"]
         self.assertNotIn("2 MB", desc)
 
 
@@ -73,17 +73,17 @@ class FullViewNeedsEveryGraphRepo(unittest.TestCase):
         _projects(self, ("api", "web"))
         _graph_file(self, [{"id": "a", "label": "A", "repo": "api"}, {"id": "w", "label": "W", "repo": "web"},
                            {"id": "n", "label": "N", "repo": "newproj"}])
-        self.assertFalse(kb_core._full({"api", "web"}))
-        self.assertFalse(kb_core._full({"api", "web", "newproj"}))   # a list never skips the filter
-        self.assertTrue(kb_core._full(None))
+        self.assertFalse(ki_core._full({"api", "web"}))
+        self.assertFalse(ki_core._full({"api", "web", "newproj"}))   # a list never skips the filter
+        self.assertTrue(ki_core._full(None))
         seen = []
 
         class Worker:
             def run(self, argv, view=None, _remember=True):
                 seen.append(view)
                 return "Node: X"
-        with mock.patch.object(kb_core.warm, "graph", lambda: Worker()):
-            kb_core.call_tool("graph_explain", {"symbol": "Zzz", "project": "all"}, {"api", "web"})
+        with mock.patch.object(ki_core.warm, "graph", lambda: Worker()):
+            ki_core.call_tool("graph_explain", {"symbol": "Zzz", "project": "all"}, {"api", "web"})
         self.assertTrue(seen)
         self.assertEqual(seen[0]["allowed"], ["api", "web"])
 
@@ -91,7 +91,7 @@ class FullViewNeedsEveryGraphRepo(unittest.TestCase):
         _projects(self, ("api",))
         _graph_file(self, [{"id": "a", "label": "A", "repo": "api"}, {"id": "n", "label": "N", "repo": "newproj"}])
         with mock.patch.object(access, "graph_for", lambda allowed, known: (sorted(allowed), sorted(known))):
-            self.assertEqual(kb_core.graph_for({"api", "newproj"}), (["api", "newproj"], []))
+            self.assertEqual(ki_core.graph_for({"api", "newproj"}), (["api", "newproj"], []))
 
 
 class SearchPageWithoutCursor(unittest.TestCase):
@@ -104,17 +104,17 @@ class SearchPageWithoutCursor(unittest.TestCase):
         def docs(args, allowed=None):
             docs_args.append(dict(args))
             n = int(args.get("limit") or 5)
-            return "[projects: api]\n\n" + "".join(f"qmd://kb-api/d{i}.md:1 #{i}\nTitle: D{i}\n\n" + "t" * 300 + "\n\n"
+            return "[projects: api]\n\n" + "".join(f"qmd://ki-api/d{i}.md:1 #{i}\nTitle: D{i}\n\n" + "t" * 300 + "\n\n"
                                                  for i in range(n))
 
         def code(args, allowed=None):
             n = int(args.get("_wide") or args.get("budget") or 1800) // 20
             return "[projects: api]\n\n" + "\n".join(f"NODE n{i} " + "x" * 60 for i in range(n))
-        with mock.patch.object(kb_core, "search_docs", docs), mock.patch.object(kb_core, "search_code", code):
-            first = kb_core.call_tool("search", {"q": "x", "limit": 8, "page_length": 1000})
+        with mock.patch.object(ki_core, "search_docs", docs), mock.patch.object(ki_core, "search_code", code):
+            first = ki_core.call_tool("search", {"q": "x", "limit": 8, "page_length": 1000})
             cursor = first.rsplit('cursor: "', 1)[1].split('"', 1)[0]
-            pages_by_cursor = [kb_core.call_tool("search", {"cursor": cursor}) for _ in range(3)]
-            pages_by_number = [kb_core.call_tool("search", {"q": "x", "limit": 8, "page_length": 1000, "page": n})
+            pages_by_cursor = [ki_core.call_tool("search", {"cursor": cursor}) for _ in range(3)]
+            pages_by_number = [ki_core.call_tool("search", {"q": "x", "limit": 8, "page_length": 1000, "page": n})
                                for n in (2, 3, 4)]
         body = lambda s: s.split("\n\n[page ")[0]  # noqa: E731
         self.assertEqual([body(p) for p in pages_by_cursor], [body(p) for p in pages_by_number])
@@ -125,22 +125,22 @@ class SearchPageWithoutCursor(unittest.TestCase):
 
 
 class NestedCallsAreWhole(unittest.TestCase):
-    """4: kb() in run_code and the calls of batch get the whole answer and store no cursor."""
+    """4: ki() in run_code and the calls of batch get the whole answer and store no cursor."""
 
     def test_batch_call_gets_all_and_keeps_no_cursor(self):
         long_text = "\n".join("row %d" % i for i in range(3000))
-        before = len(kb_core.CURSORS.items)
-        with mock.patch.object(kb_core, "_index", lambda fn, *a: long_text):
-            out = kb_core.call_tool("contracts_search", {"query": "x"}, {"api"}, "ann", nested=True)
-            stored = len(kb_core.CURSORS.items)
-            via_batch = kb_core.batch([{"tool": "contracts_search", "args": {"query": "x"}}], {"api"}, "ann2")
+        before = len(ki_core.CURSORS.items)
+        with mock.patch.object(ki_core, "_index", lambda fn, *a: long_text):
+            out = ki_core.call_tool("contracts_search", {"query": "x"}, {"api"}, "ann", nested=True)
+            stored = len(ki_core.CURSORS.items)
+            via_batch = ki_core.batch([{"tool": "contracts_search", "args": {"query": "x"}}], {"api"}, "ann2")
         self.assertEqual(out, long_text)
         self.assertEqual(stored, before)
         self.assertIn("row 2999", via_batch)
 
     def test_whole_is_capped(self):
-        out = kb_core._whole("x" * (kb_core.MAX_OUT + 10), None, None)
-        self.assertLess(len(out), kb_core.MAX_OUT + 100)
+        out = ki_core._whole("x" * (ki_core.MAX_OUT + 10), None, None)
+        self.assertLess(len(out), ki_core.MAX_OUT + 100)
 
 
 class UnusedNamesPerProject(unittest.TestCase):
@@ -185,11 +185,11 @@ class ClassMember(unittest.TestCase):
         _graph_file(self, self.NODES, self.LINKS)
         for term in ("OrderService::create", "OrderService.create", "OrderService.create()"):
             asked = []
-            with mock.patch.object(kb_core.warm, "graph", lambda: None), \
-                    mock.patch.object(kb_core.warm, "graph_once",
+            with mock.patch.object(ki_core.warm, "graph", lambda: None), \
+                    mock.patch.object(ki_core.warm, "graph_once",
                                       lambda argv, view: asked.append(argv[1]) or "All connections (0):"), \
-                    mock.patch.object(kb_core, "run", return_value="No node matching"):
-                out = kb_core.call_tool("graph_explain", {"symbol": term})
+                    mock.patch.object(ki_core, "run", return_value="No node matching"):
+                out = ki_core.call_tool("graph_explain", {"symbol": term})
             self.assertEqual(asked, ["m1"], term)
             self.assertIn("ID:        m1", out)
 
@@ -217,18 +217,18 @@ class UnusedScanLimits(unittest.TestCase):
         def scan(found, roots, deadline=None):
             calls.append(deadline)
             return {}, True
-        kb_core._UNUSED_CACHE.clear()
+        ki_core._UNUSED_CACHE.clear()
         with mock.patch.object(repomap, "scan_names", scan):
-            kb_core._unused_scan({"api:a.php": ["Aaaa"]}, {"api": "/nowhere"})
-            kb_core._unused_scan({"api:a.php": ["Aaaa"]}, {"api": "/nowhere"})
+            ki_core._unused_scan({"api:a.php": ["Aaaa"]}, {"api": "/nowhere"})
+            ki_core._unused_scan({"api:a.php": ["Aaaa"]}, {"api": "/nowhere"})
             self.assertEqual(len(calls), 1)
             self.assertIsNotNone(calls[0])
-            kb_core._UNUSED_CACHE.clear()
-            with mock.patch.object(kb_core, "GRAPH_JOBS", threading.BoundedSemaphore(1)) as slots, \
-                    mock.patch.object(kb_core, "JOB_WAIT", 0.05):
+            ki_core._UNUSED_CACHE.clear()
+            with mock.patch.object(ki_core, "GRAPH_JOBS", threading.BoundedSemaphore(1)) as slots, \
+                    mock.patch.object(ki_core, "JOB_WAIT", 0.05):
                 slots.acquire()
-                with self.assertRaises(kb_core.ToolError):
-                    kb_core._unused_scan({"api:a.php": ["Aaaa"]}, {"api": "/nowhere"})
+                with self.assertRaises(ki_core.ToolError):
+                    ki_core._unused_scan({"api:a.php": ["Aaaa"]}, {"api": "/nowhere"})
 
     def test_deadline_stops_the_walk(self):
         with tempfile.TemporaryDirectory() as d:
@@ -249,30 +249,30 @@ class SearchBounds(unittest.TestCase):
         def docs(args, allowed=None):
             seen.append(args.get("limit"))
             return "(no results)"
-        with mock.patch.object(kb_core, "search_docs", docs):
-            kb_core.call_tool("search", {"q": "x", "domain": "docs", "limit": -3})
-            kb_core.call_tool("search", {"q": "x", "domain": "docs", "limit": 999})
+        with mock.patch.object(ki_core, "search_docs", docs):
+            ki_core.call_tool("search", {"q": "x", "domain": "docs", "limit": -3})
+            ki_core.call_tool("search", {"q": "x", "domain": "docs", "limit": 999})
         self.assertEqual(seen, [1, 50])
-        with self.assertRaises(kb_core.ToolError):
-            kb_core.call_tool("search", {"q": "x", "page": kb_core.SEARCH_PAGE_MAX + 1})
+        with self.assertRaises(ki_core.ToolError):
+            ki_core.call_tool("search", {"q": "x", "page": ki_core.SEARCH_PAGE_MAX + 1})
 
 
 class ContractsTextAndWideBudget(unittest.TestCase):
     """9: the contracts_search text names the setting; page 1's code budget really is 4x."""
 
     def test_description_does_not_promise_every_project(self):
-        desc = kb_core.TOOLS_BY_NAME["contracts_search"]["description"]
+        desc = ki_core.TOOLS_BY_NAME["contracts_search"]["description"]
         self.assertNotIn("whatever the caller's project access", desc)
         self.assertIn("contracts: own", desc)
 
     def test_widened_budget_reaches_graphify(self):
         _projects(self)
         argv = []
-        with mock.patch.object(kb_core.warm, "graph", lambda: None), \
+        with mock.patch.object(ki_core.warm, "graph", lambda: None), \
                 mock.patch.object(access, "path_graph", lambda g: g), \
-                mock.patch.object(kb_core, "run", lambda cmd, **kw: argv.append(cmd) or "NODE x"):
-            kb_core.call_tool("search", {"q": "x", "domain": "code", "budget": 8000})
-        self.assertEqual(argv[0][argv[0].index("--budget") + 1], str(8000 * kb_core.CURSOR_WIDEN))
+                mock.patch.object(ki_core, "run", lambda cmd, **kw: argv.append(cmd) or "NODE x"):
+            ki_core.call_tool("search", {"q": "x", "domain": "code", "budget": 8000})
+        self.assertEqual(argv[0][argv[0].index("--budget") + 1], str(8000 * ki_core.CURSOR_WIDEN))
 
 
 class DatadictNoOracle(unittest.TestCase):
@@ -281,14 +281,14 @@ class DatadictNoOracle(unittest.TestCase):
     def test_explain_ignores_hidden_nodes(self):
         rows = [("payout", "class", "hidden", "app/P.php", "h1")]
         asked = []
-        with mock.patch.object(kb_core, "labels", lambda graph=None: rows), \
-                mock.patch.object(kb_core.addons, "on", lambda name: name == "datadict"), \
+        with mock.patch.object(ki_core, "labels", lambda graph=None: rows), \
+                mock.patch.object(ki_core.addons, "on", lambda name: name == "datadict"), \
                 mock.patch.object(datadict, "entries", lambda scope: {"api": {"payouts": {}}}), \
                 mock.patch.object(datadict, "term_tables", lambda symbol, book: ["payouts"]), \
                 mock.patch.object(datadict, "with_explain", lambda out, book: out), \
-                mock.patch.object(kb_core, "graph_call", lambda cmd, args, allowed, *t: asked.append(cmd[2]) or "x"):
-            kb_core._explain({"symbol": "payout"}, {"api"})
-            kb_core._explain({"symbol": "payout"}, None)
+                mock.patch.object(ki_core, "graph_call", lambda cmd, args, allowed, *t: asked.append(cmd[2]) or "x"):
+            ki_core._explain({"symbol": "payout"}, {"api"})
+            ki_core._explain({"symbol": "payout"}, None)
         self.assertEqual(asked, ["payouts", "payout"])
 
     def test_problems_hide_tables_of_hidden_projects(self):
@@ -415,16 +415,17 @@ class GrepFallbackHidesSecrets(unittest.TestCase):
     """15: without ripgrep, .env files and bootstrap/cache stay out too."""
 
     def test_grep_fallback(self):
-        with tempfile.TemporaryDirectory() as kb:
-            root = os.path.join(kb, "repos", "api")
+        with tempfile.TemporaryDirectory() as ki:
+            root = os.path.join(ki, "repos", "api")
             for rel in (".env", ".env.production", "bootstrap/cache/config.php",
                         "packages/x/bootstrap/cache/r.php", "app/ok.php"):
                 os.makedirs(os.path.dirname(os.path.join(root, rel)) or root, exist_ok=True)
                 with open(os.path.join(root, rel), "w") as f:
                     f.write("DB_PASSWORD=hit\n")
-            with mock.patch.object(kb_core, "KB", kb), mock.patch.object(kb_core, "PROJECTS", {"api": []}), \
-                    mock.patch.object(kb_core.shutil, "which", return_value=None):
-                out = kb_core.call_tool("code_grep", {"pattern": "DB_PASSWORD"})
+            with mock.patch.object(ki_core, "KI", ki), mock.patch.object(ki_core, "PROJECTS", {"api": []}), \
+                    mock.patch.object(ki_core.shutil, "which", return_value=None), \
+                    mock.patch.dict(os.environ, {"KI_ADDONS": "code-grep"}):
+                out = ki_core.call_tool("code_grep", {"pattern": "DB_PASSWORD"})
         self.assertIn("app/ok.php", out)
         self.assertNotIn(".env", out)
         self.assertNotIn("bootstrap/cache", out)

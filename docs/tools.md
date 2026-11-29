@@ -10,8 +10,13 @@
 | `graph_routes` | several ways from A to B, with the routes on the way |
 | `review_context` | a diff: what changed, what depends on it, the routes and screens it reaches, the docs to check |
 | `search` | docs and code by meaning |
-| `code_grep` | exact text with a regular expression: config keys, SQL, error messages |
 | `repo_map` | a first look at a project: what most of the code leans on; with `unused`, dead-code candidates |
+
+Exact text search is the `code-grep` add-on (see Add-ons below), off by default: the server then keeps no copy of
+your code text. Without it, the agent searches exact text in its own checkout with `grep` or `rg`.
+
+Document text is the `docs-text` add-on (Postgres mode), off by default: `search` then returns path, title and score
+without a snippet, and `docs_get` asks the agent to read the file in its own checkout.
 
 Long answers come in pages with a cursor; `connections` and `problems` show the service map and its gaps.
 
@@ -24,8 +29,8 @@ A few rules that hold for every tool:
 - **Calls inside `run_code` and `batch`** get the whole answer (up to 200000 characters), not page 1,
   and keep no cursor: a program never pushes its caller's own cursors out.
 - **Faults.** A tool that fails inside the server (not a bad request) gives an error answer. The
-  server keeps serving: `kb-mcp`, `kb-api` and `kb-http` alike. Inside `batch` and `run_code` the
-  error takes the place of that one call. `kb()` arguments that are not an object are an error too.
+  server keeps serving: `ki-mcp`, `ki-api` and `ki-http` alike. Inside `batch` and `run_code` the
+  error takes the place of that one call. `ki()` arguments that are not an object are an error too.
 - **`Class::method`** (or `Class.method`, `Class.method()`) names the method of that class:
   `graph_explain`, `graph_affected`, `graph_path` and `graph_routes` find it through the class's
   `method`/`contains` edge.
@@ -50,29 +55,29 @@ A few rules that hold for every tool:
 - **`repo_map` with `unused`** lists candidates of the mapped project, but counts the uses from
   every project the caller may see. The scan for their names in the files keeps a candidate alive
   when its name stands in another file of its own project, or of a project that has no candidate of
-  that name. The scan takes a graph job slot and at most `KB_UNUSED_SCAN_SECONDS` (20) seconds; a
+  that name. The scan takes a graph job slot and at most `KI_UNUSED_SCAN_SECONDS` (20) seconds; a
   complete scan is cached per build.
 - **`review_context`** takes a diff up to 1 MB (the shared server refuses larger request bodies) or
   `files` up to 1000 items and 200000 lines in all. A diff names at most 1000 files. A larger input
   is refused.
-- **`code_grep`** never shows `.env*` files or `bootstrap/cache/`, with ripgrep or with grep. A file
+- **`code_grep`** (add-on `code-grep`, off by default) never shows `.env*` files or `bootstrap/cache/`, with ripgrep or with grep. A file
   it cannot read adds a note; the matches of the other files stay.
 - **`problems`** under `contracts: own` writes another project that the caller may not see as
   `(hidden)`, as `connections` does. Only the places where a row names a project change: a path or
   a URI that holds the same word (`src/api/users.ts`, `api/v1/users`) stays as it is.
 - **Contract docs** are indexed only from inside their project's docs root: a symlink in
   `contracts/` (or a symlinked `contracts/` folder) that leaves it is skipped.
-- **Limits.** At most `KB_MAX_GRAPH_JOBS` (3) graphify or grep processes and `KB_MAX_DOCS_JOBS` (1)
-  qmd processes run at once, and `KB_MAX_RUN_JOBS` (2) `run_code` programs. A call that waits more
-  than `KB_JOB_WAIT` (120) seconds for a slot gets a "busy" error. The warm workers take no slot.
+- **Limits.** At most `KI_MAX_GRAPH_JOBS` (3) graphify or grep processes and `KI_MAX_DOCS_JOBS` (1)
+  qmd processes run at once, and `KI_MAX_RUN_JOBS` (2) `run_code` programs. A call that waits more
+  than `KI_JOB_WAIT` (120) seconds for a slot gets a "busy" error. The warm workers take no slot.
   The filtered copy of the graph for a limited caller is cut in a graph slot too, and the wait for
-  its lock ends after `KB_JOB_WAIT` with the same error. A `kb()` call of a `run_code` program waits
-  for a slot only until the program's own time (`KB_RUN_SECONDS`) is up.
-  Cursors keep at most `KB_CURSOR_BYTES` (64 MB) of answers; one caller keeps at most
-  `KB_CURSOR_PER_OWNER` (50) answers and an eighth of the bytes, and when the budget is full the
+  its lock ends after `KI_JOB_WAIT` with the same error. A `ki()` call of a `run_code` program waits
+  for a slot only until the program's own time (`KI_RUN_SECONDS`) is up.
+  Cursors keep at most `KI_CURSOR_BYTES` (64 MB) of answers; one caller keeps at most
+  `KI_CURSOR_PER_OWNER` (50) answers and an eighth of the bytes, and when the budget is full the
   caller's own oldest answers go first. A cursor ends when the caller's grant, the `contracts`
   setting or (where the server has it) any saved setting changes. A qmd or graphify process is
-  stopped when its output passes the answer limit. `run_code` cuts its output and its returned value at `KB_RUN_MAX_OUTPUT` (60000)
+  stopped when its output passes the answer limit. `run_code` cuts its output and its returned value at `KI_RUN_MAX_OUTPUT` (60000)
   characters each. `code_grep` stops reading at `limit` lines (1 to 500), sorted by path.
 
 ## When `search` finds nothing that fits
@@ -101,21 +106,24 @@ How well this works on one corpus, and what it costs: [design, "Docs search: an 
 
 Off until you install them; an add-on that is off adds no tool, page or route.
 
-| Add-on | `kb addon install …` gives | Needs |
+| Add-on | `ki addon install …` gives | Needs |
 |---|---|---|
 | `tool-multicall` | `batch`: several tool calls in one request | — |
+| `code-grep` | `code_grep`: exact text with a regular expression (config keys, SQL, error messages). With Postgres the server keeps a copy of the code text in the database | — |
+| `docs-text` | Postgres only: the server keeps the document text and word positions, so `search` shows snippets with line numbers, `docs_get` returns the text, and a quoted phrase matches in order. Off, the index holds only paths, titles and term counts: `search` gives path, title and score, `docs_get` tells the agent to read the file in its own checkout, and a phrase matches when all its words are in the document | — |
 | `code-mode` | `run_code`: a small program that calls the tools, in a sandbox | Node 22+ |
 | `fast-routes` | `graph_routes` on a Rust core, 2-3x faster | graphify via uv or pipx |
 | `metrics` | `GET /metrics` for Prometheus, Grafana or PMM | — |
 | `audit` | an Audit tab: sign-ins, admin actions, every tool call with user and argument | the admin pages |
-| `questions` | a Questions tab: the asked questions and a label with the right answer for each | the admin pages |
-| `scip` | precise `calls` edges from a SCIP index at each `kb update` | `scip-php` or a ready `index.scip` |
+| `scip` | precise `calls` edges from a SCIP index at each `ki update` | `scip-php` or a ready `index.scip` |
 | `datadict` | the meaning of each table (term, grain, columns to sum) in `search`, `graph_explain` and `problems`: [data dictionary](data-dictionary.md) | a `datadict/<project>.toml` file |
 
-`kb addon list` shows what is on, `kb addon remove <name>` switches one off. An admin can also switch
+The paid add-ons `co-change` and `api-breaking` need a license or a personal-use declaration: [licenses](licenses.md).
+
+`ki addon list` shows what is on, `ki addon remove <name>` switches one off. An admin can also switch
 them on the Settings page of `/admin`. The admin pages themselves are part of the core, not an add-on:
-`kb addon install admin` only says so. An add-on can also live
-outside this repository, under its own licence: `kb addon install <folder with plugin.py>` (see
+`ki addon install admin` only says so. An add-on can also live
+outside this repository, under its own licence: `ki addon install <folder with plugin.py>` (see
 `bin/plugins.py` for the four names a plugin defines). A team server with browser
 sign-in and access per project: [the shared server](server.md); it asks your own system who may see
 what through two webhooks, [access protocol](access-protocol.md).
@@ -127,14 +135,14 @@ The AST graph links a call only when it sees the class. A call through a typed p
 interface needs the types. A SCIP index has them. On one Laravel API, `scip-php` found 125 cross-file
 method calls; the AST graph found 40.
 
-With the add-on on, `kb update` reads a SCIP index of each project and adds `calls` edges between
-methods the graph already has. The edges are `EXTRACTED`, with `_origin: kb-scip`. A symbol that
+With the add-on on, `ki update` reads a SCIP index of each project and adds `calls` edges between
+methods the graph already has. The edges are `EXTRACTED`, with `_origin: ki-scip`. A symbol that
 does not map to a graph node is skipped. A pair of nodes that already has an edge gets no second one.
 The step runs before the typed-call linker, so that linker does not add an `INFERRED` copy.
 
 Where the index comes from, in this order:
 
-1. The indexer. When `KB_SCIP_PHP` is set or `scip-php` is on the `PATH`, and the project root has
+1. The indexer. When `KI_SCIP_PHP` is set or `scip-php` is on the `PATH`, and the project root has
    `composer.json`, the indexer runs in the staged copy `repos/<project>`. The step links
    `composer.json`, `composer.lock` and `vendor/` from the project root into the copy for the run,
    then removes them. The index goes to `<data>/scip/<project>.scip`.
@@ -144,14 +152,14 @@ Where the index comes from, in this order:
 Without any of them the step writes one line and skips the project. The project root is the
 `routes` folder of the project, or else the parent of its first `code` folder.
 
-Switch it on with `kb addon install scip`, then run `kb update`.
+Switch it on with `ki addon install scip`, then run `ki update`.
 
-**Install `scip-php`.** The KB does not install it. `scip-php` (github.com/davidrjenni/scip-php) is
+**Install `scip-php`.** The KI does not install it. `scip-php` (github.com/davidrjenni/scip-php) is
 a Composer package. Install it as a standalone project, not as a dependency of the indexed project:
 
 ```bash
 composer create-project --no-dev --stability=dev davidrjenni/scip-php /opt/scip-php dev-main
-export KB_SCIP_PHP=/opt/scip-php/bin/scip-php
+export KI_SCIP_PHP=/opt/scip-php/bin/scip-php
 ```
 
 Use `dev-main`. The tags v0.0.1 and v0.0.2 need `google/protobuf` ^3.22, and Composer blocks that
@@ -178,7 +186,7 @@ Known limits:
 - It misses calls to Eloquent model methods (magic `__call` and static forwarding).
 - It writes no enclosing range. The caller of a reference is the last method definition at or
   before its line.
-- `KB_SCIP_TIMEOUT` (default 600 seconds) stops a hung indexer.
+- `KI_SCIP_TIMEOUT` (default 600 seconds) stops a hung indexer.
 
 TypeScript: `scip-typescript` (npm `@sourcegraph/scip-typescript`, maintained) writes the same
 format. The step does not run it. Run `scip-typescript index` in the project root yourself, and the

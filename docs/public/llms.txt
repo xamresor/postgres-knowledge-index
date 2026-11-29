@@ -1,0 +1,22 @@
+# Knowledge Index
+
+> GraphRAG for code: one search over related code repositories and their docs, for AI agents (MCP). It runs
+> as a Docker stack with Postgres and pgvector, self-hosted, no API keys.
+
+To install and set it up for a person, read and follow one page, in one task:
+
+- [Set up Knowledge Index (for an AI agent)](https://knowledge-index.sereda.lv/agent-setup.md): install the Docker stack, configure, build, connect the agent, set the rules, check
+  (Claude Code: step 5 runs an installer; Codex and Cursor: the sections "If you are Codex" and "If you are Cursor" on the same page)
+
+## Docs
+
+- [Getting started](https://knowledge-index.sereda.lv/getting-started): what it is and the first run
+- [Docker](https://knowledge-index.sereda.lv/docker): the image and the Postgres compose file
+- [Install and configure](https://knowledge-index.sereda.lv/install): wiring the agent, in detail
+- [Configuration reference](https://knowledge-index.sereda.lv/configuration): every `KI_*` setting and `ki.projects.toml` key
+- [Tools and add-ons](https://knowledge-index.sereda.lv/tools): the MCP tools and what each answers
+- [Pricing](https://knowledge-index.sereda.lv/pricing): free core, add-ons, license
+
+## Earlier prototype
+
+- [github.com/xamresor/knowledge-index](https://github.com/xamresor/knowledge-index): file-based version for one developer, no Docker. Not the product.

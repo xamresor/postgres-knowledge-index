@@ -1,4 +1,4 @@
-.PHONY: install check build graph kb update label status open vendor demo demo-build qmd-backend serve test mutation help
+.PHONY: install check build graph docs update label status open vendor demo demo-build qmd-backend serve test test-all mutation help
 .DEFAULT_GOAL := help
 
 install: ## First-run setup: check requirements, create config, print the MCP snippet
@@ -7,32 +7,32 @@ install: ## First-run setup: check requirements, create config, print the MCP sn
 check:  ## Report what is missing without writing anything
 	@bin/install --check
 
-build:  ## Full build: cross-repo graph + qmd KB
-	@bin/kb build
+build:  ## Full build: cross-repo graph + qmd KI
+	@bin/ki build
 
 graph:  ## Rebuild the merged code graph only
-	@bin/kb graph
+	@bin/ki graph
 
-kb:     ## Reindex docs into the qmd collection only
-	@bin/kb kb
+docs:     ## Reindex docs into the qmd collection only
+	@bin/ki docs
 
-update: ## Refresh graph + KB (AST + embeddings, no API cost)
-	@bin/kb update
+update: ## Refresh graph + KI (AST + embeddings, no API cost)
+	@bin/ki update
 
 label:  ## (Re)name communities by namespace/domain (deterministic, no API cost)
-	@bin/kb label
+	@bin/ki label
 
 status: ## Graph diagnostics + qmd index health
-	@bin/kb status
+	@bin/ki status
 
 open:   ## Open the dashboard (graph + status) in a browser
-	@bin/kb open
+	@bin/ki open
 
 vendor: ## Download the renderer once for offline use (git-ignored; works installed too)
-	@bin/kb vendor
+	@bin/ki vendor
 
 demo:   ## Open the bundled demo dashboard (a fictional shop) — no build, no config needed
-	@KB_HOME="$(CURDIR)/examples/demo" python3 -c "import sys; sys.path.insert(0,'bin'); import paths; paths.stage_web()"
+	@KI_HOME="$(CURDIR)/examples/demo" python3 -c "import sys; sys.path.insert(0,'bin'); import paths; paths.stage_web()"
 	@if [ -f web/vendor/vis-network.min.js ]; then mkdir -p examples/demo/web/vendor && \
 		cp web/vendor/vis-network.min.js examples/demo/web/vendor/; fi
 	@xdg-open examples/demo/web/index.html 2>/dev/null || echo "open examples/demo/web/index.html"
@@ -41,13 +41,16 @@ demo-build: ## Rebuild the demo graph from examples/demo/src (needs graphify + p
 	@examples/demo/build.sh
 
 qmd-backend: ## Re-pick the qmd embedding backend (none|llama|other)
-	@bin/kb qmd-backend
+	@bin/ki qmd-backend
 
 serve:  ## HTTP API on 127.0.0.1:8899 (same core as MCP; PORT=… TOKEN=… to override)
-	@bin/kb-api --port $${PORT:-8899} $${TOKEN:+--token $$TOKEN}
+	@bin/ki-api --port $${PORT:-8899} $${TOKEN:+--token $$TOKEN}
 
 test:   ## Run the unit tests (stdlib unittest, no deps)
 	@python3 -m unittest discover -s tests
+
+test-all:   ## Run every test in both modes (files, Postgres); fails when a test ran in no mode
+	@.venv/bin/python tests/run_all.py
 
 mutation: ## Break the link_http matcher on purpose; every mutant must fail the tests
 	@python3 bench/mutation.py

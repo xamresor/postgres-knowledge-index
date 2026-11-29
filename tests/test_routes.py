@@ -8,9 +8,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from _kbtest import BIN  # noqa: F401
+from _kitest import BIN  # noqa: F401
 
-import kb_core
+import ki_core
 import warm
 
 
@@ -57,15 +57,15 @@ class GraphRoutes(unittest.TestCase):
         path = os.path.join(self._tmp.name, "graph.json")
         with open(path, "w") as f:
             json.dump(fixture(), f)
-        for target, name, value in ((kb_core, "GRAPH", path),
-                                    (kb_core, "PROJECTS", {"api": [], "billing-api": [], "shop-web": [], "admin": []}),
+        for target, name, value in ((ki_core, "GRAPH", path),
+                                    (ki_core, "PROJECTS", {"api": [], "billing-api": [], "shop-web": [], "admin": []}),
                                     (warm, "ENABLED", False)):  # the one-shot path; the worker runs the same code
             p = mock.patch.object(target, name, value)
             p.start()
             self.addCleanup(p.stop)
 
     def test_real_chain_with_its_route_beats_the_shortcuts(self):
-        out = kb_core.call_tool("graph_routes", {"from": "api:Customer", "to": "TicketController"},
+        out = ki_core.call_tool("graph_routes", {"from": "api:Customer", "to": "TicketController"},
                                 {"api", "billing-api", "shop-web"})
         first = out.split("Path 2")[0]
         self.assertIn("GET v1/sw-bridge/clients", first)
@@ -74,14 +74,14 @@ class GraphRoutes(unittest.TestCase):
         self.assertNotIn("in_domain", out)      # the domain grouping is not a path
 
     def test_hidden_project_never_appears(self):
-        out = kb_core.call_tool("graph_routes", {"from": "Customer", "to": "TicketController"},
+        out = ki_core.call_tool("graph_routes", {"from": "Customer", "to": "TicketController"},
                                 {"api", "billing-api", "shop-web"})
         self.assertNotIn("Secret", out)
-        with self.assertRaises(kb_core.ToolError):
-            kb_core.call_tool("graph_routes", {"from": "admin:Secret", "to": "Customer"}, {"api"})
+        with self.assertRaises(ki_core.ToolError):
+            ki_core.call_tool("graph_routes", {"from": "admin:Secret", "to": "Customer"}, {"api"})
 
     def test_unknown_name(self):
-        out = kb_core.call_tool("graph_routes", {"from": "Nope", "to": "Customer"})
+        out = ki_core.call_tool("graph_routes", {"from": "Nope", "to": "Customer"})
         self.assertIn('No node matches "Nope"', out)
 
 

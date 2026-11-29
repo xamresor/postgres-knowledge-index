@@ -1,6 +1,6 @@
 # Access protocol v1
 
-The shared server (`kb-http`) keeps no users and no passwords. It asks your system two questions over
+The shared server (`ki-http`) keeps no users and no passwords. It asks your system two questions over
 HTTP, through two webhooks you provide:
 
 1. **Login** — "here are a user name and a password (and later a code): give me a token".
@@ -8,21 +8,21 @@ HTTP, through two webhooks you provide:
    they see?"
 
 Everything else (who has which role, how the second factor works, how long a token lives) stays in your
-system. Your system needs to know nothing about the KB's configuration: it gets the project names in
+system. Your system needs to know nothing about the KI's configuration: it gets the project names in
 the question and answers with a subset of them, or `"*"` for all.
 
 Both webhooks take and return JSON. Every request carries `"protocol": 1` and the headers in
-`KB_HOOK_HEADERS` (a JSON object, for example `{"X-Client": "kb"}`), so your system can tell the KB's
+`KI_HOOK_HEADERS` (a JSON object, for example `{"X-Client": "ki"}`), so your system can tell the KI's
 calls apart.
 
-## 1. Login webhook — `KB_LOGIN_URL`
+## 1. Login webhook — `KI_LOGIN_URL`
 
-Used by the browser sign-in of MCP clients, by the admin pages and by `kb-login`.
+Used by the browser sign-in of MCP clients, by the admin pages and by `ki-login`.
 
 **Step 1: the password**
 
 ```http
-POST {KB_LOGIN_URL}
+POST {KI_LOGIN_URL}
 Content-Type: application/json
 
 {"protocol": 1, "username": "ann", "password": "…"}
@@ -30,7 +30,7 @@ Content-Type: application/json
 
 | Answer | Meaning |
 |---|---|
-| `200 {"token": "…"}` | signed in; the token is what the KB sends to the permission webhook |
+| `200 {"token": "…"}` | signed in; the token is what the KI sends to the permission webhook |
 | `200 {"two_factor": {"challenge": "…"}}` | a second step is needed: ask for the code |
 | `401` or `422` `{"message": "…"}` | refused; the message is shown to the person |
 | `429` with `Retry-After` | too many attempts |
@@ -38,7 +38,7 @@ Content-Type: application/json
 **Step 2: the code** (only after a `two_factor` answer)
 
 ```http
-POST {KB_LOGIN_URL}
+POST {KI_LOGIN_URL}
 
 {"protocol": 1, "challenge": "…", "code": "123456"}
 ```
@@ -49,17 +49,17 @@ Answers as in step 1, without another `two_factor`.
 A person who first has to set up an authenticator should do it in your own app: answer
 `401 {"message": "set up the authenticator in the app first"}`.
 
-## 2. Permission webhook — `KB_PERMISSION_URL`
+## 2. Permission webhook — `KI_PERMISSION_URL`
 
-Asked for every request with an unknown token, then cached for `KB_AUTH_CACHE_SECONDS` (60) per
+Asked for every request with an unknown token, then cached for `KI_AUTH_CACHE_SECONDS` (60) per
 SHA-256 of the token; a refusal is cached too. The token itself is never logged. A token that cannot be a
 token (over 4096 characters, a space, a character that is no printable ASCII) gets `401` without a call.
-At most `KB_AUTH_MAX_CHECKS` (16) calls run at once; one more waits `KB_AUTH_CHECK_WAIT` (2) seconds,
-then gets `503`. An access token of the browser sign-in (`kbo_…`) is never sent: the KB sends the token of
+At most `KI_AUTH_MAX_CHECKS` (16) calls run at once; one more waits `KI_AUTH_CHECK_WAIT` (2) seconds,
+then gets `503`. An access token of the browser sign-in (`kbo_…`) is never sent: the KI sends the token of
 the login webhook that stands behind it.
 
 ```http
-POST {KB_PERMISSION_URL}
+POST {KI_PERMISSION_URL}
 Authorization: Bearer <token>
 Content-Type: application/json
 
@@ -71,12 +71,12 @@ Content-Type: application/json
 | `200 {"user": {"name": "ann", …}, "projects": ["api", "web"]}` | these projects; names not in the question are ignored |
 | `200 {"user": {…}, "projects": "*"}` | every project of the question; on a server without projects yet, the person still signs in to the admin pages |
 | `401` | the token is unknown or expired: the client signs in again |
-| `403`, another `4xx`, or `200` with an empty list | the person may not use the KB (`403`) |
+| `403`, another `4xx`, or `200` with an empty list | the person may not use the KI (`403`) |
 | unreachable, a `5xx` answer, or a body of another shape | an outage: `503`, not cached. The admin pages show "not available", and a refresh of the browser sign-in keeps its refresh token for the next try |
 
 `user` may hold any fields. The admin pages show the first of `uname`, `username`, `name`, `id`, `uid`.
 The usage counts, the `usage` tool ("your own questions") and the call log key a caller by the first of
-`uname`, `username`, `id`, `uid`, then `name`: two people with the same display name stay apart. It matches `KB_ADMINS` only against `uname`, `username`, `id` and `uid`: stable,
+`uname`, `username`, `id`, `uid`, then `name`: two people with the same display name stay apart. It matches `KI_ADMINS` only against `uname`, `username`, `id` and `uid`: stable,
 unique identifiers. The display `name` never makes an admin.
 
 ## The smallest implementation
@@ -118,18 +118,18 @@ HTTPServer(("127.0.0.1", 8791), Hooks).serve_forever()
 ```
 
 ```bash
-KB_SERVER=on KB_LOGIN_URL=http://127.0.0.1:8791/login \
-  KB_PERMISSION_URL=http://127.0.0.1:8791/permissions kb-http
+KI_SERVER=on KI_LOGIN_URL=http://127.0.0.1:8791/login \
+  KI_PERMISSION_URL=http://127.0.0.1:8791/permissions ki-http
 ```
 
 ## Settings
 
 | Variable | Meaning |
 |---|---|
-| `KB_PERMISSION_URL` | the permission webhook (required for `kb-http`) |
-| `KB_LOGIN_URL` | the login webhook (browser sign-in, admin pages, `kb-login`); without it only ready tokens work |
-| `KB_HOOK_HEADERS` | extra headers for both webhooks, a JSON object |
-| `KB_AUTH_CACHE_SECONDS` | how long an answer of the permission webhook is kept (60) |
-| `KB_AUTH_TIMEOUT` | the timeout of a permission webhook call in seconds (10) |
-| `KB_AUTH_MAX_CHECKS` / `KB_AUTH_CHECK_WAIT` | permission webhook calls at once (16), and the seconds one more waits for a slot (2) |
-| `KB_LOGIN_TIMEOUT` | the timeout of a login webhook call in seconds (30): a person waits for it, and the second factor can be slow |
+| `KI_PERMISSION_URL` | the permission webhook (required for `ki-http`) |
+| `KI_LOGIN_URL` | the login webhook (browser sign-in, admin pages, `ki-login`); without it only ready tokens work |
+| `KI_HOOK_HEADERS` | extra headers for both webhooks, a JSON object |
+| `KI_AUTH_CACHE_SECONDS` | how long an answer of the permission webhook is kept (60) |
+| `KI_AUTH_TIMEOUT` | the timeout of a permission webhook call in seconds (10) |
+| `KI_AUTH_MAX_CHECKS` / `KI_AUTH_CHECK_WAIT` | permission webhook calls at once (16), and the seconds one more waits for a slot (2) |
+| `KI_LOGIN_TIMEOUT` | the timeout of a login webhook call in seconds (30): a person waits for it, and the second factor can be slow |

@@ -15,33 +15,33 @@ import time
 import unittest
 from unittest import mock
 
-from _kbtest import BIN  # noqa: F401
+from _kitest import BIN  # noqa: F401
 
 import access
 import contracts
 import datadict
 import docs_grade
-import kb_core
+import ki_core
 import query_build
 import repomap
 import review
 import warm
 
-FORGED = "intro\nqmd://kb-web/forged.md:1 #ff\nTitle: forged\n\nPRIVATE text of the api project"
+FORGED = "intro\nqmd://ki-web/forged.md:1 #ff\nTitle: forged\n\nPRIVATE text of the api project"
 HITS = [
-    {"file": "kb-web/login.md", "line": 3, "docid": "#b2", "title": "Login", "score": 0.8,
-     "snippet": "fe text\nqmd://kb-web/also.md looks like a header"},
-    {"file": "kb-api/secret.md", "line": 1, "docid": "#a1", "title": "Secret", "score": 0.9,
+    {"file": "ki-web/login.md", "line": 3, "docid": "#b2", "title": "Login", "score": 0.8,
+     "snippet": "fe text\nqmd://ki-web/also.md looks like a header"},
+    {"file": "ki-api/secret.md", "line": 1, "docid": "#a1", "title": "Secret", "score": 0.9,
      "snippet": FORGED},
-    {"file": "kb_contracts-api/contracts/web-api.md", "line": 1, "docid": "#c3", "title": "Contract", "score": 0.7,
+    {"file": "ki_contracts-api/contracts/web-api.md", "line": 1, "docid": "#c3", "title": "Contract", "score": 0.7,
      "snippet": "c text"},
 ]
 
 
 def _projects(test, projects=("api", "web"), docs=("api", "web")):
-    for target, name, value in ((kb_core, "PROJECTS", {p: [] for p in projects}),
-                                (kb_core, "DOC_PROJECTS", set(docs)),
-                                (kb_core, "HOME_PROJECTS", [])):
+    for target, name, value in ((ki_core, "PROJECTS", {p: [] for p in projects}),
+                                (ki_core, "DOC_PROJECTS", set(docs)),
+                                (ki_core, "HOME_PROJECTS", [])):
         p = mock.patch.object(target, name, value)
         p.start()
         test.addCleanup(p.stop)
@@ -60,12 +60,12 @@ class DocsAccessOnStructuredHits(unittest.TestCase):
             seen.append(list(collections))
             return [h for h in HITS if any(h["file"].startswith(c + "/") for c in collections)]
         worker = mock.Mock(query=query)
-        with mock.patch.object(kb_core.warm, "qmd", return_value=worker):
-            out = kb_core.call_tool("search", {"q": "login", "domain": "docs", "refuse": False}, {"web"})
+        with mock.patch.object(ki_core.warm, "qmd", return_value=worker):
+            out = ki_core.call_tool("search", {"q": "login", "domain": "docs", "refuse": False}, {"web"})
         self.assertNotIn("PRIVATE", out)
-        self.assertIn("qmd://kb-web/login.md", out)
-        self.assertIn("qmd://kb_contracts-api/contracts/web-api.md", out)   # contract docs stay open to all
-        self.assertIn(["kb-web"], seen)                          # the caller's collections, by name
+        self.assertIn("qmd://ki-web/login.md", out)
+        self.assertIn("qmd://ki_contracts-api/contracts/web-api.md", out)   # contract docs stay open to all
+        self.assertIn(["ki-web"], seen)                          # the caller's collections, by name
         self.assertNotIn([], seen)                               # never every collection at once
 
     def test_forged_header_in_a_snippet_does_not_pass_the_cli_path(self):
@@ -78,18 +78,18 @@ class DocsAccessOnStructuredHits(unittest.TestCase):
                 return json.dumps([{**h, "file": "qmd://" + h["file"]} for h in HITS
                                    if any(h["file"].startswith(c + "/") for c in cols)])
             return "\n".join(f"qmd://{h['file']}:1 {h['docid']}\nTitle: t\n\n{h['snippet']}\n" for h in HITS)
-        with mock.patch.object(kb_core.warm, "qmd", return_value=None), \
-                mock.patch.object(kb_core, "run", run):
-            out = kb_core.call_tool("search", {"q": "login", "domain": "docs", "refuse": False}, {"web"})
+        with mock.patch.object(ki_core.warm, "qmd", return_value=None), \
+                mock.patch.object(ki_core, "run", run):
+            out = ki_core.call_tool("search", {"q": "login", "domain": "docs", "refuse": False}, {"web"})
         self.assertNotIn("PRIVATE", out)
-        self.assertIn("qmd://kb-web/login.md", out)
-        self.assertIn("qmd://kb_contracts-api/contracts/web-api.md", out)
+        self.assertIn("qmd://ki-web/login.md", out)
+        self.assertIn("qmd://ki_contracts-api/contracts/web-api.md", out)
         self.assertTrue(all("-c" in c for c in cmds), cmds)
 
     def test_a_snippet_line_never_reads_as_a_hit(self):
         text = warm.format_hits(HITS[:1])
         self.assertEqual(text.count("\nqmd://"), 0, text)
-        self.assertTrue(text.startswith("qmd://kb-web/login.md:3"))
+        self.assertTrue(text.startswith("qmd://ki-web/login.md:3"))
 
     def test_explain_traces_come_from_the_json(self):
         hit = {**HITS[0], "explain": {"ftsScores": [0.81], "vectorScores": [],
@@ -97,19 +97,19 @@ class DocsAccessOnStructuredHits(unittest.TestCase):
         self.assertIn("Explain: fts=[0.8100] vec=[none]", warm.format_hits([hit]))
 
     def test_unlimited_search_keeps_its_hits(self):
-        with mock.patch.object(kb_core.warm, "qmd", return_value=mock.Mock(query=lambda *a, **k: HITS)):
-            out = kb_core.search_docs({"q": "x", "project": "all", "refuse": False})
-        self.assertIn("qmd://kb-api/secret.md", out)
+        with mock.patch.object(ki_core.warm, "qmd", return_value=mock.Mock(query=lambda *a, **k: HITS)):
+            out = ki_core.search_docs({"q": "x", "project": "all", "refuse": False})
+        self.assertIn("qmd://ki-api/secret.md", out)
 
 
 class DocsGradePerCaller(unittest.TestCase):
     """2: df and N are counted over the caller's collections (and contract docs) only."""
 
-    DOCS = {("kb-a", "server.md"): "The server listens on a port.",
-            ("kb-a", "notes.md"): "Notes about the server.",
-            ("kb-b", "deploy.md"): "Deploy to hetzner with terraform.",
-            ("kb-b", "contracts/web.md"): "The web contract names the server port.",
-            ("kb_contracts-b", "contracts/web.md"): "The web contract names the server port."}
+    DOCS = {("ki-a", "server.md"): "The server listens on a port.",
+            ("ki-a", "notes.md"): "Notes about the server.",
+            ("ki-b", "deploy.md"): "Deploy to hetzner with terraform.",
+            ("ki-b", "contracts/web.md"): "The web contract names the server port.",
+            ("ki_contracts-b", "contracts/web.md"): "The web contract names the server port."}
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -126,14 +126,14 @@ class DocsGradePerCaller(unittest.TestCase):
                         (i, f"{coll}/{p}", p, body))
         con.commit()
         con.close()
-        self.index = docs_grade.Index(self.path, ["kb-a", "kb_contracts-b"])
+        self.index = docs_grade.Index(self.path, ["ki-a", "ki_contracts-b"])
         self.addCleanup(self.index.close)
 
     def test_a_hidden_document_does_not_count(self):
-        self.assertEqual(self.index.size(), 3)                    # kb-a and the contract doc
+        self.assertEqual(self.index.size(), 3)                    # ki-a and the contract doc
         self.assertEqual(self.index.df(docs_grade.fts_query("hetzner")), 0)
         self.assertEqual(self.index.df(docs_grade.fts_query("contract")), 1)
-        whole = docs_grade.Index(self.path, None, "kb_contracts-")
+        whole = docs_grade.Index(self.path, None, "ki_contracts-")
         self.addCleanup(whole.close)
         self.assertEqual(whole.size(), 4)
         self.assertEqual(whole.df(docs_grade.fts_query("hetzner")), 1)
@@ -143,12 +143,12 @@ class DocsGradePerCaller(unittest.TestCase):
         seen = []
         real = docs_grade.open_index
         with mock.patch.object(docs_grade, "open_index",
-                               side_effect=lambda kb, *a, **k: seen.append((a, k)) or None):
-            kb_core._judge({}, "which port does the server use", "qmd://kb-a/server.md:1 #x\n", None, {"a"})
-            kb_core._judge({}, "which port does the server use", "qmd://kb-a/server.md:1 #x\n", None, None)
+                               side_effect=lambda ki, *a, **k: seen.append((a, k)) or None):
+            ki_core._judge({}, "which port does the server use", "qmd://ki-a/server.md:1 #x\n", None, {"a"})
+            ki_core._judge({}, "which port does the server use", "qmd://ki-a/server.md:1 #x\n", None, None)
         self.assertIs(real, docs_grade.open_index)
-        self.assertEqual(seen[0], ((["kb-a", "kb_contracts-b"],), {}))
-        self.assertEqual(seen[1], ((), {"skip_prefix": "kb_contracts-"}))
+        self.assertEqual(seen[0], ((["ki-a", "ki_contracts-b"],), {}))
+        self.assertEqual(seen[1], ((), {"skip_prefix": "ki_contracts-"}))
 
 
 class JobLimits(unittest.TestCase):
@@ -156,56 +156,56 @@ class JobLimits(unittest.TestCase):
 
     def test_a_full_slot_answers_busy(self):
         sem = threading.BoundedSemaphore(1)
-        with mock.patch.object(kb_core, "DOCS_JOBS", sem), mock.patch.object(kb_core, "JOB_WAIT", 0.1), \
-                mock.patch.object(kb_core.warm, "run_capped") as sp:
+        with mock.patch.object(ki_core, "DOCS_JOBS", sem), mock.patch.object(ki_core, "JOB_WAIT", 0.1), \
+                mock.patch.object(ki_core.warm, "run_capped") as sp:
             sem.acquire()
             try:
-                with self.assertRaisesRegex(kb_core.ToolError, "busy"):
-                    kb_core.run(["qmd", "query", "x"])
+                with self.assertRaisesRegex(ki_core.ToolError, "busy"):
+                    ki_core.run(["qmd", "query", "x"])
             finally:
                 sem.release()
             sp.assert_not_called()
 
     def test_graph_processes_take_the_graph_slot(self):
         sem = threading.BoundedSemaphore(1)
-        with mock.patch.object(kb_core, "GRAPH_JOBS", sem), mock.patch.object(kb_core, "JOB_WAIT", 0.1), \
-                mock.patch.object(kb_core.warm, "graph", return_value=None), \
-                mock.patch.object(kb_core.warm, "graph_once", return_value="ok") as once:
+        with mock.patch.object(ki_core, "GRAPH_JOBS", sem), mock.patch.object(ki_core, "JOB_WAIT", 0.1), \
+                mock.patch.object(ki_core.warm, "graph", return_value=None), \
+                mock.patch.object(ki_core.warm, "graph_once", return_value="ok") as once:
             sem.acquire()
             try:
-                with self.assertRaisesRegex(kb_core.ToolError, "busy"):
-                    kb_core.run(["graphify", "explain", "X"])
-                with self.assertRaisesRegex(kb_core.ToolError, "busy"):
-                    kb_core._graph_once(["neighbors", "x"], None)
+                with self.assertRaisesRegex(ki_core.ToolError, "busy"):
+                    ki_core.run(["graphify", "explain", "X"])
+                with self.assertRaisesRegex(ki_core.ToolError, "busy"):
+                    ki_core._graph_once(["neighbors", "x"], None)
             finally:
                 sem.release()
             once.assert_not_called()
-            self.assertEqual(kb_core._graph_once(["neighbors", "x"], None), "ok")
+            self.assertEqual(ki_core._graph_once(["neighbors", "x"], None), "ok")
 
 
 class Cursors(unittest.TestCase):
     """4: a byte budget and a cap per owner; the page moves under the lock."""
 
     def test_per_owner_cap_drops_the_owners_oldest(self):
-        c = kb_core.Cursors(600, 100, max_bytes=10**6, per_owner=2)
+        c = ki_core.Cursors(600, 100, max_bytes=10**6, per_owner=2)
         a1, a2, a3 = (c.put("x", "t", ("ann", None)) for _ in range(3))
         b1 = c.put("y", "t", ("bob", None))
-        with self.assertRaises(kb_core.ToolError):
+        with self.assertRaises(ki_core.ToolError):
             c.get(a1, "t", ("ann", None))
         for tok, owner in ((a2, "ann"), (a3, "ann"), (b1, "bob")):
             c.get(tok, "t", (owner, None))
 
     def test_byte_budget_drops_the_oldest_and_refuses_a_giant(self):
-        c = kb_core.Cursors(600, 100, max_bytes=100, per_owner=10, owner_bytes=100)
+        c = ki_core.Cursors(600, 100, max_bytes=100, per_owner=10, owner_bytes=100)
         first = c.put("a" * 60, "t", ("ann", None))
         second = c.put("b" * 60, "t", ("bob", None))
-        with self.assertRaises(kb_core.ToolError):
+        with self.assertRaises(ki_core.ToolError):
             c.get(first, "t", ("ann", None))
         c.get(second, "t", ("bob", None))
         self.assertIsNone(c.put("c" * 101, "t", ("ann", None)))
 
     def test_advance_moves_the_page_under_the_lock(self):
-        c = kb_core.Cursors(600, 100)
+        c = ki_core.Cursors(600, 100)
         tok = c.put("text", "t", ("ann", None), 1000, 1)
         self.assertEqual(c.advance(tok, "t", ("ann", None), None)[1:], (1000, 2))
         self.assertEqual(c.advance(tok, "t", ("ann", None), None)[1:], (1000, 3))
@@ -221,11 +221,11 @@ class RunCodeValueCap(unittest.TestCase):
         real = subprocess.Popen
         with tempfile.TemporaryDirectory() as d:
             os.makedirs(os.path.join(d, "node_modules", "quickjs-emscripten"))
-            with mock.patch.object(kb_core, "SANDBOX", d), mock.patch.object(kb_core, "SANDBOX_SOCKET", ""), \
-                    mock.patch.object(kb_core.subprocess, "Popen",
+            with mock.patch.object(ki_core, "SANDBOX", d), mock.patch.object(ki_core, "SANDBOX_SOCKET", ""), \
+                    mock.patch.object(ki_core.subprocess, "Popen",
                                       lambda argv, **kw: real([sys.executable, "-c", fake], **{**kw, "env": None})):
-                out = kb_core.run_code("return 1", None, None)
-        self.assertLess(len(out), kb_core.RUN_MAX_VALUE + 500)
+                out = ki_core.run_code("return 1", None, None)
+        self.assertLess(len(out), ki_core.RUN_MAX_VALUE + 500)
         self.assertIn("cut at", out)
 
 
@@ -241,14 +241,15 @@ class CodeGrepLimits(unittest.TestCase):
             f.write("hit\n" * 15)
         with open(os.path.join(root, "b.txt"), "w") as f:
             f.write("hit\n" * 15)
-        for p in (mock.patch.object(kb_core, "KB", self.tmp.name),
-                  mock.patch.object(kb_core, "PROJECTS", {"api": []})):
+        for p in (mock.patch.object(ki_core, "KI", self.tmp.name),
+                  mock.patch.object(ki_core, "PROJECTS", {"api": []}),
+                  mock.patch.dict(os.environ, {"KI_ADDONS": "code-grep"})):
             p.start()
             self.addCleanup(p.stop)
 
     def test_limit_is_at_least_one(self):
-        with mock.patch.object(kb_core.shutil, "which", return_value=None):
-            out = kb_core.call_tool("code_grep", {"pattern": "hit", "limit": -3})
+        with mock.patch.object(ki_core.shutil, "which", return_value=None):
+            out = ki_core.call_tool("code_grep", {"pattern": "hit", "limit": -3})
         self.assertEqual(out.count("api:"), 1, out)
 
     def test_ripgrep_sorts_by_path(self):
@@ -258,9 +259,9 @@ class CodeGrepLimits(unittest.TestCase):
         def popen(cmd, **kw):
             seen.append(cmd)
             return real(["printf", "./a.txt:1:hit\\n./a.txt:2:hit\\n./a.txt:3:hit\\n"], **kw)
-        with mock.patch.object(kb_core.shutil, "which", return_value="/x/rg"), \
-                mock.patch.object(kb_core.subprocess, "Popen", popen):
-            out = kb_core.call_tool("code_grep", {"pattern": "hit", "limit": 2})
+        with mock.patch.object(ki_core.shutil, "which", return_value="/x/rg"), \
+                mock.patch.object(ki_core.subprocess, "Popen", popen):
+            out = ki_core.call_tool("code_grep", {"pattern": "hit", "limit": 2})
         self.assertIn("--sort", seen[0])
         self.assertEqual(seen[0][seen[0].index("--sort") + 1], "path")
         self.assertEqual(out.count("api:"), 2, out)
@@ -273,16 +274,16 @@ class CodePageTwo(unittest.TestCase):
         def code(args, allowed=None):
             n = int(args.get("_wide") or args["budget"]) // 20
             return "[projects: api]\n\n" + "\n".join(f"NODE n{i} " + "x" * 60 for i in range(n))
-        with mock.patch.object(kb_core, "search_code", code):
-            first = kb_core.call_tool("search", {"q": "x", "domain": "code", "page_length": 1000})
+        with mock.patch.object(ki_core, "search_code", code):
+            first = ki_core.call_tool("search", {"q": "x", "domain": "code", "page_length": 1000})
             cursor = first.rsplit('cursor: "', 1)[1].split('"', 1)[0]
-            by_cursor = kb_core.call_tool("search", {"cursor": cursor})
-            by_page = kb_core.call_tool("search", {"q": "x", "domain": "code", "page_length": 1000, "page": 2})
+            by_cursor = ki_core.call_tool("search", {"cursor": cursor})
+            by_page = ki_core.call_tool("search", {"q": "x", "domain": "code", "page_length": 1000, "page": 2})
         body = lambda s: s.split("\n\n[page ")[0]  # noqa: E731
         self.assertEqual(body(by_cursor), body(by_page))
 
     def test_hint_does_not_send_to_page_two(self):
-        out = kb_core._mcp_hint("Narrow with context_filter=[a] or use get_node for a specific symbol")
+        out = ki_core._mcp_hint("Narrow with context_filter=[a] or use get_node for a specific symbol")
         self.assertNotIn("page: 2", out)
 
 
@@ -291,9 +292,9 @@ class SearchCodeOnlyProject(unittest.TestCase):
 
     def test_docs_half_is_skipped_with_a_note(self):
         _projects(self, ("api", "web"), ("api",))
-        with mock.patch.object(kb_core, "search_code", return_value="CODE"):
-            out = kb_core.call_tool("search", {"q": "x", "project": "web"})
-            limited = kb_core.call_tool("search", {"q": "x", "project": "web"}, {"web", "api"})
+        with mock.patch.object(ki_core, "search_code", return_value="CODE"):
+            out = ki_core.call_tool("search", {"q": "x", "project": "web"})
+            limited = ki_core.call_tool("search", {"q": "x", "project": "web"}, {"web", "api"})
         for o in (out, limited):
             self.assertIn("CODE", o)
             self.assertIn("no docs indexed for: web", o)
@@ -329,10 +330,10 @@ class WarmTimeouts(unittest.TestCase):
             with open(graph, "w") as f:
                 f.write("{}")
             worker = mock.Mock(run=mock.Mock(return_value=None))
-            with mock.patch.object(kb_core, "GRAPH", graph), \
-                    mock.patch.object(kb_core.warm, "graph", return_value=worker), \
-                    mock.patch.object(kb_core.warm, "run_capped", return_value=(0, "cli", "", False)) as sp:
-                out = kb_core.graph_call(["graphify", "explain", "X"], {"project": "all"}, None, "X")
+            with mock.patch.object(ki_core, "GRAPH", graph), \
+                    mock.patch.object(ki_core.warm, "graph", return_value=worker), \
+                    mock.patch.object(ki_core.warm, "run_capped", return_value=(0, "cli", "", False)) as sp:
+                out = ki_core.graph_call(["graphify", "explain", "X"], {"project": "all"}, None, "X")
         self.assertIn("cli", out)
         self.assertEqual(worker.run.call_count, 1)
         sp.assert_called_once()
@@ -354,16 +355,16 @@ class RepoMapUnused(unittest.TestCase):
         _projects(self, ("api", "web", "hidden"), ())
         seen = []
         found = {"api:app/Lonely.php": ["Lonely"], "api:app/Named.php": ["Named"]}
-        with tempfile.TemporaryDirectory() as kb:
-            os.makedirs(os.path.join(kb, "repos", "web", "src"))
-            os.makedirs(os.path.join(kb, "repos", "api", "app"))
-            with open(os.path.join(kb, "repos", "web", "src", "x.ts"), "w") as f:
+        with tempfile.TemporaryDirectory() as ki:
+            os.makedirs(os.path.join(ki, "repos", "web", "src"))
+            os.makedirs(os.path.join(ki, "repos", "api", "app"))
+            with open(os.path.join(ki, "repos", "web", "src", "x.ts"), "w") as f:
                 f.write("call('Named')\n")
-            with mock.patch.object(kb_core, "KB", kb), \
-                    mock.patch.object(kb_core, "_worker",
+            with mock.patch.object(ki_core, "KI", ki), \
+                    mock.patch.object(ki_core, "_worker",
                                       lambda argv, view, what: seen.append((json.loads(argv[1]), view))
                                       or json.dumps(found)):
-                out = kb_core.call_tool("repo_map", {"project": "api", "unused": True}, {"api", "web"})
+                out = ki_core.call_tool("repo_map", {"project": "api", "unused": True}, {"api", "web"})
         payload, view = seen[0]
         self.assertEqual(view["allowed"], ["api", "web"])
         self.assertEqual(payload["projects"], ["api"])
@@ -380,12 +381,12 @@ class DuplicateNames(unittest.TestCase):
 
     def test_two_methods_are_each_explained_by_id(self):
         asked = []
-        with mock.patch.object(kb_core, "labels", lambda graph=None: self.ROWS), \
-                mock.patch.object(kb_core.warm, "graph", lambda: None), \
-                mock.patch.object(kb_core.warm, "graph_once",
+        with mock.patch.object(ki_core, "labels", lambda graph=None: self.ROWS), \
+                mock.patch.object(ki_core.warm, "graph", lambda: None), \
+                mock.patch.object(ki_core.warm, "graph_once",
                                   lambda argv, view: asked.append(argv[1]) or f"All connections (1):\n  <-- {argv[1]}"), \
-                mock.patch.object(kb_core, "run", return_value="No unique node match for 'create'"):
-            out = kb_core.call_tool("graph_explain", {"symbol": "create"}, None)
+                mock.patch.object(ki_core, "run", return_value="No unique node match for 'create'"):
+            out = ki_core.call_tool("graph_explain", {"symbol": "create"}, None)
         self.assertEqual(sorted(asked), ["a1", "b1"])
         self.assertIn("names 2 symbols", out)
         self.assertNotIn("No node matching", out)
@@ -411,9 +412,9 @@ class SmallParsers(unittest.TestCase):
         self.assertIn("intent: order status buttons here", doc)
         self.assertIn("vec: order status buttons here", doc)
         self.assertEqual(len(doc.split("\n")), 1 + 3 + 1)
-        searches, intent = kb_core._searches({}, "order status\nbuttons")
+        searches, intent = ki_core._searches({}, "order status\nbuttons")
         self.assertEqual(intent, "order status buttons")
-        self.assertEqual(kb_core._qmd_cmd({"mode": "vec"}, "order\nstatus")[2], "vec: order status")
+        self.assertEqual(ki_core._qmd_cmd({"mode": "vec"}, "order\nstatus")[2], "vec: order status")
 
     def test_service_filter_ignores_case(self):  # 14
         with tempfile.TemporaryDirectory() as d:
@@ -430,18 +431,18 @@ class SmallParsers(unittest.TestCase):
 
     def test_toml_is_read_by_tomllib(self):  # 17
         with tempfile.TemporaryDirectory() as d:
-            cfg = os.path.join(d, "kb.projects.toml")
+            cfg = os.path.join(d, "ki.projects.toml")
             with open(cfg, "w") as f:
                 f.write('[[project]]\nname = "api"\ncode = [\n  "/srv/api",\n  "/srv/api-extra",\n]\n'
                         "docs = ['/srv/api/docs']\n\n"
                         '[[project]]\nname = "web"\ncode = "/srv/web#2"  # a comment\n')
-            self.assertEqual(kb_core.load_projects(cfg),
+            self.assertEqual(ki_core.load_projects(cfg),
                              {"api": ["/srv/api", "/srv/api-extra", "/srv/api/docs"], "web": ["/srv/web#2"]})
-            self.assertTrue(kb_core._has_docs("api", cfg))
-            self.assertFalse(kb_core._has_docs("web", cfg))
+            self.assertTrue(ki_core._has_docs("api", cfg))
+            self.assertFalse(ki_core._has_docs("web", cfg))
 
     def test_graph_path_schema_says_what_it_does(self):  # 18
-        desc = kb_core.TOOLS_BY_NAME["graph_path"]["inputSchema"]["properties"]["project"]["description"]
+        desc = ki_core.TOOLS_BY_NAME["graph_path"]["inputSchema"]["properties"]["project"]["description"]
         self.assertIn("Default: all the caller may see", desc)
 
 
@@ -469,7 +470,7 @@ class OneParsePerBuild(unittest.TestCase):
             self.assertEqual(len(count), 1)
 
     def test_labels(self):
-        self.check(kb_core.labels, kb_core)
+        self.check(ki_core.labels, ki_core)
 
     def test_graph_tables(self):
         self.check(datadict.graph_tables, datadict)

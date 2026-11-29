@@ -4,11 +4,11 @@
  * bin/render_viz.py, rendered into a git-ignored directory, which meant the interface could not be
  * diffed, linted or tested. Now the generator emits **data only** and this shell consumes it:
  *
- *   ../graphify-out/kb-manifest.js  -> kbManifest({domains, superNodes, fileMap, dataPath, ...})
- *   ../graphify-out/kb-status.js    -> kbStatus({graph, docs, aliases, quality, versions, takenAt})
- *   <dataPath>/<domain>.js          -> kbRecv(domain, {nodes, edges})   loaded on demand
- *   <dataPath>/_cross.js            -> kbCross([[from, fromDomain, to, toDomain, relation], …])
- *   <dataPath>/_index.js            -> kbIndex([[label, id, domain], …])  loaded on first search
+ *   ../graphify-out/ki-manifest.js  -> kiManifest({domains, superNodes, fileMap, dataPath, ...})
+ *   ../graphify-out/ki-status.js    -> kiStatus({graph, docs, aliases, quality, versions, takenAt})
+ *   <dataPath>/<domain>.js          -> kiRecv(domain, {nodes, edges})   loaded on demand
+ *   <dataPath>/_cross.js            -> kiCross([[from, fromDomain, to, toDomain, relation], …])
+ *   <dataPath>/_index.js            -> kiIndex([[label, id, domain], …])  loaded on first search
  *
  * Data arrives as `.js` calls rather than JSON + fetch on purpose: a page opened from `file://`
  * cannot fetch a sibling file, but it can load a sibling <script>. That keeps the whole thing working
@@ -34,9 +34,9 @@ const LEGEND = [
   ["ellipse", "doc (markdown file in the graph)"],
 ];
 
-let MANIFEST = null;   // set by kbManifest()
+let MANIFEST = null;   // set by kiManifest()
 const hidden = new Set();   // domains unticked in the Domains list
-let STATUS = null;     // set by kbStatus()
+let STATUS = null;     // set by kiStatus()
 let net = null, nodes = null, edges = null;
 const loaded = {};     // domain -> {nodeIds, edgeIds}
 let CROSS = null, crossIds = [], pendingFocus = null;
@@ -70,12 +70,12 @@ function defList(target, pairs) {
 }
 
 /* --- data callbacks ---------------------------------------------------------------------------- */
-window.kbManifest = (m) => { MANIFEST = m; };
-window.kbStatus = (s) => { STATUS = s; };
-window.kbCross = (arr) => { CROSS = arr; rebuildCross(); };
-window.kbIndex = (arr) => { IDX = arr; };
+window.kiManifest = (m) => { MANIFEST = m; };
+window.kiStatus = (s) => { STATUS = s; };
+window.kiCross = (arr) => { CROSS = arr; rebuildCross(); };
+window.kiIndex = (arr) => { IDX = arr; };
 
-window.kbRecv = (domain, data) => {
+window.kiRecv = (domain, data) => {
   const spot = pendingPos[domain];
   delete pendingPos[domain];
   if (spot) {                                   // seed members around the domain's own position
@@ -249,7 +249,7 @@ function showAll(shown) {
 
 /* --- ask the index (needs `make serve`) ---------------------------------------------------------
  * graphify query and qmd docs search run as processes, so they cannot work from file://. Opened from
- * kb-api the page shares its origin and calls /search directly; opened as a file it says how to get
+ * ki-api the page shares its origin and calls /search directly; opened as a file it says how to get
  * there. The answer is plain text from the same core the MCP tools use. */
 function wireAsk() {
   const answer = el("answer");
@@ -344,7 +344,7 @@ function start() {
   wireTabs();
   renderLegend();
 
-  if (window.__kbManifestMissing || !MANIFEST) {
+  if (window.__kiManifestMissing || !MANIFEST) {
     banner("no generated data — run `make build`");
     el("summary").textContent = "no graph data";
     renderStatus();
@@ -403,6 +403,6 @@ function start() {
 }
 
 window.addEventListener("load", () => {
-  if (window.__kbVendorMissing || typeof vis === "undefined") loadVendorFallback();
+  if (window.__kiVendorMissing || typeof vis === "undefined") loadVendorFallback();
   else start();
 });

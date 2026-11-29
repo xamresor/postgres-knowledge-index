@@ -5,23 +5,23 @@ The graph knows where the code uses a table. It does not know what the table mea
 of it as a label on each box in a store room: the code graph says where the box is, the label says
 what is inside.
 
-With the add-on on, the KB can answer "which table holds revenue per customer", not only "where is
+With the add-on on, the KI can answer "which table holds revenue per customer", not only "where is
 the `orders` table in the code".
 
 ## Switch it on
 
 ```sh
-kb addon install datadict      # or KB_ADDONS=...,datadict
+ki addon install datadict      # or KI_ADDONS=...,datadict
 ```
 
-Restart the KB server after that. With the add-on off, `search`, `graph_explain` and `problems` work
+Restart the KI server after that. With the add-on off, `search`, `graph_explain` and `problems` work
 as before.
 
 ## Write the file
 
-Put one file per project in the `datadict/` folder of the KB config (in a checkout: the checkout
-root; installed: `~/.config/knowledge-index/datadict/`). `KB_DATADICT_DIR` points to another folder.
-Name the file after the project in `kb.projects.toml`: `datadict/shop-api.toml` for `shop-api`.
+Put one file per project in the `datadict/` folder of the KI config (in a checkout: the checkout
+root; installed: `~/.config/knowledge-index/datadict/`). `KI_DATADICT_DIR` points to another folder.
+Name the file after the project in `ki.projects.toml`: `datadict/shop-api.toml` for `shop-api`.
 The folder is git-ignored, like `aliases.toml`: it names real tables.
 
 ```sh
@@ -51,7 +51,7 @@ synonyms = ["sale", "purchase", "revenue"]
 notes = "Cancelled orders stay in the table: filter status != 'cancelled' before you sum revenue."
 ```
 
-The KB reads the file on every call. An edit needs no rebuild.
+The KI reads the file on every call. An edit needs no rebuild.
 
 Write the words people really type into `term` and `synonyms`. Search matches them as whole words.
 The grain, the column names and the notes count less.

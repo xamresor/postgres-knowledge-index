@@ -9,12 +9,12 @@ Laravel API (2026-11-20) found 125 cross-file method calls with `scip-php` and 4
 What this step does, for each project, when the add-on is on:
   1. Get an `index.scip`: reuse the last run's index when the staged code did not change
      (`<data>/scip/<project>.scip.key`), else run the indexer on the staged copy under
-     `repos/<project>` (PHP only, `KB_SCIP_PHP` or `scip-php` on the PATH), else take a ready index
+     `repos/<project>` (PHP only, `KI_SCIP_PHP` or `scip-php` on the PATH), else take a ready index
      (`<data>/scip/<project>.scip` or `index.scip` in the project root), else skip the project.
   2. Decode the protobuf with the standard library (only the fields used here).
   3. Map each method symbol to the graph's method node in the same file (by name, then line).
   4. A reference to a method from inside another method becomes a `calls` edge, EXTRACTED
-     (the indexer resolved it), `_origin: kb-scip`. Only edges between nodes the graph has; a
+     (the indexer resolved it), `_origin: ki-scip`. Only edges between nodes the graph has; a
      symbol that does not map is skipped, and a pair that already has an edge gets no second one.
 
 It runs before bin/link_php_calls.py, so the INFERRED typed-call linker does not repeat these edges.
@@ -22,6 +22,7 @@ It runs before bin/link_php_calls.py, so the INFERRED typed-call linker does not
 Usage: link_scip.py <graph.json> <repos_dir> [<project>=<project root> ...]
 """
 from __future__ import annotations
+import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import json
 import os
@@ -211,7 +212,7 @@ def link(g: dict, repo: str, docs: list[dict]) -> int:
                 continue
             existing.add(frozenset((src, tgt)))
             graph.links(g).append({"relation": "calls", "confidence": graph.Confidence.EXTRACTED,
-                                   "confidence_score": 1.0, "weight": 1.0, "_origin": "kb-scip",
+                                   "confidence_score": 1.0, "weight": 1.0, "_origin": "ki-scip",
                                    "source": src, "target": tgt, "source_file": f,
                                    "source_location": f"L{line + 1}"})
             added += 1
@@ -220,7 +221,7 @@ def link(g: dict, repo: str, docs: list[dict]) -> int:
 
 # --- getting an index -------------------------------------------------------------------------
 def _php_indexer() -> list[str] | None:
-    cmd = os.environ.get("KB_SCIP_PHP", "").strip()
+    cmd = os.environ.get("KI_SCIP_PHP", "").strip()
     if cmd:
         return shlex.split(cmd)
     found = shutil.which("scip-php")
@@ -287,7 +288,7 @@ def run_php_indexer(staged: str, root: str, out: str) -> bool:
     linked += _placeholders(staged, os.path.join(root, "composer.json"))
     produced = os.path.join(staged, "index.scip")
     try:
-        timeout = int(os.environ.get("KB_SCIP_TIMEOUT", "600"))
+        timeout = int(os.environ.get("KI_SCIP_TIMEOUT", "600"))
         p = subprocess.run(cmd, cwd=staged, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                            timeout=timeout, check=False)
         if p.returncode != 0 or not os.path.isfile(produced):
@@ -319,11 +320,11 @@ def _stat_line(path: str) -> str:
 
 
 def _index_key(staged: str) -> str | None:
-    """What a fresh index depends on: the project's staged-code manifest (bin/kb writes it after a
+    """What a fresh index depends on: the project's staged-code manifest (bin/ki writes it after a
     good graphify run) and the indexer command. None when there is no manifest or no indexer."""
     cmd = _php_indexer()
     try:
-        with open(os.path.join(staged, "graphify-out", ".kb-manifest"), encoding="utf-8") as fh:
+        with open(os.path.join(staged, "graphify-out", ".ki-manifest"), encoding="utf-8") as fh:
             manifest = fh.read().strip()
     except OSError:
         return None
@@ -333,7 +334,7 @@ def _index_key(staged: str) -> str | None:
 def store_is_derived(store: str) -> bool:
     """True when the store file is the one this step wrote for the key in `<store>.key`.
 
-    The key file has two lines: the index key and `<size> <mtime seconds>` of the store. bin/kb
+    The key file has two lines: the index key and `<size> <mtime seconds>` of the store. bin/ki
     leaves a derived store out of its build signature: the staged code already covers it, and the
     file is rewritten in the same build. A store the user put there has no matching key file."""
     try:

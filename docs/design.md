@@ -1,14 +1,20 @@
 # Design
 
-Why the KB is built the way it is, what it is not, and how it compares.
+Why the KI is built the way it is, what it is not, and how it compares.
 
 ## Where this sits (and where it does not)
 
 **This is a small tool, not an enterprise search product.** It indexes a handful of related
-repositories you own and exposes them to agents, scripts and a browser tab. Locally it serves one owner.
-As a shared server (`kb-http`) it serves a small team: per-project access through a permission webhook
-or the bundled users plugin, and a few admin pages (users, usage, status, settings). It has no connectors, no
-permission mirroring from other systems, and no support. If you need those, the table below points at what to use instead.
+repositories you own and exposes them to agents, scripts and a browser tab. It runs as one Docker stack (Postgres
+with pgvector, an embedding server, KI and a refresh service) for one person or a small team. With `ki-http` it
+gives each person per-project access through a permission webhook or the bundled users plugin, and a few admin
+pages (users, usage, status, settings). It has no connectors and no permission mirroring from other systems. If you
+need those, the table below points at what to use instead.
+
+**The core is an index, nothing more.** It stores what says where things are and what a project is about: the graph
+(nodes, edges, paths, line numbers), vectors, titles and headings. It does not store code text or document text.
+Exact text search over code (`code-grep`) and document text for snippets (`docs-text`) are add-ons, off by default.
+A change that makes the core keep text is a bug; `tests/test_core_is_index.py` guards it.
 
 Facts below were checked in **July 2026**; licences and pricing move, so verify before deciding.
 
@@ -16,7 +22,7 @@ Facts below were checked in **July 2026**; licences and pricing move, so verify 
 
 | | Indexes | Cross-repo edges | Local / on-device | Daemon needed | Licence & cost |
 |---|---|---|---|---|---|
-| **knowledge-index** | code **+ docs** | ✅ incl. frontend call site → controller | ✅ | no (CLI/MCP; API optional) | AGPL-3.0, free |
+| **knowledge-index** | code **+ docs** | ✅ incl. frontend call site → controller | ✅ | a Docker stack | AGPL-3.0 core, free; BSL add-ons, free for personal use, [licensed for a company](licenses.md) |
 | [Sourcegraph](https://sourcegraph.com) | code | ✅ (repo-wide search) | ◐ | yes | **proprietary since 2023**; free self-host deprecated, from ~$49/user/mo |
 | [Zoekt](https://github.com/sourcegraph/zoekt) / [OpenGrok](https://oracle.github.io/opengrok/) | code (**search only**, no graph) | ❌ | ✅ | yes | OSS, free |
 | [Glean (Meta)](https://glean.software/) | code, as schema-defined facts | ✅ within its schema | ✅ | yes (fact DB) | OSS, free — **compiler-grade, and heavy** |
@@ -27,12 +33,12 @@ Facts below were checked in **July 2026**; licences and pricing move, so verify 
 
 | | Indexes | Local / on-device | Daemon needed | Permissions | Licence & cost |
 |---|---|---|---|---|---|
-| **knowledge-index** | markdown docs + the code graph | ✅ embeddings on device | no | per project (webhook or users plugin), no ACL mirroring | AGPL-3.0, free |
+| **knowledge-index** | markdown docs + the code graph | ✅ embeddings on device | a Docker stack | per project (webhook or users plugin), no ACL mirroring | AGPL-3.0 core, free; BSL add-ons, see [licenses](licenses.md) |
 | [Onyx](https://onyx.app) (ex-Danswer) | 45+ connectors | ◐ can self-host, LLM optional | yes (Docker stack) | ✅ mirrors source ACLs | MIT, free |
 | [R2R](https://github.com/SciPhi-AI/R2R) | ingested documents | ◐ | yes | users/auth built in | Apache-2.0, free |
 | [RAGFlow](https://github.com/infiniflow/ragflow) | **deep** PDF/scan parsing | ◐ | yes (Elasticsearch) | multi-tenant | Apache-2.0, free |
 | [txtai](https://github.com/neuml/txtai) | embeddable, single package | ✅ | no | — | Apache-2.0, free |
-| Azure AI Search · Bedrock KB · Vertex AI Search | managed RAG primitives | ❌ cloud | managed | query-time ACL / IAM | metered |
+| Azure AI Search · Bedrock KI · Vertex AI Search | managed RAG primitives | ❌ cloud | managed | query-time ACL / IAM | metered |
 | [Glean (the company)](https://glean.com) | 100+ connectors, enterprise search | ❌ cloud | managed | ✅ permission mirroring | ~$45–50/seat/mo, ~100-seat minimum |
 
 ### What the others do better
@@ -46,11 +52,11 @@ Facts below were checked in **July 2026**; licences and pricing move, so verify 
 - **Document understanding.** RAGFlow parses scanned PDFs and tables properly; here a document is
   markdown, and anything else is out of scope.
 - **Scale, operations, support.** A managed service is the right answer for a company; this is one
-  process and a directory of generated files.
+  process group and a database.
 
 ### Graph vs grep, measured (2026-11-20)
 
-`bench/graph_vs_grep.py` asks the same questions twice, retrieval only: one KB tool call, one grep with the
+`bench/graph_vs_grep.py` asks the same questions twice, retrieval only: one KI tool call, one grep with the
 obvious keyword (one per step for a chain). On one Laravel + Next.js project, 10 questions, two of them chains
 (a frontend function to the payment service; a service to the screens that reach it) (frontend caller of a route, controller of a
 route, users of a class, users of a method, screens behind a route, where objects are created, where an env
@@ -58,10 +64,10 @@ key is read, a first look at the API):
 
 | | found the expected files | text the agent reads | extra searches |
 |---|---|---|---|
-| KB | 100% (was 69% before the fixes below) | ~5,300 chars per answer | 0 |
+| KI | 100% (was 69% before the fixes below) | ~5,300 chars per answer | 0 |
 | grep | 95% | ~174,000 chars per answer | 1.5 on average (a frontend URL -> route table -> controller) |
 
-The first run found 69% for the KB, and each miss was a graph gap that is now fixed: a method called on a
+The first run found 69% for the KI, and each miss was a graph gap that is now fixed: a method called on a
 typed variable (`$order->totalDue()`, now linked from parameter and property types), a name defined twice
 (now answered for each match), a frontend call whose URL Prettier moved to the next line (now read), and
 a call linked from its file instead of its function (now from the function). The same person wrote the
@@ -118,7 +124,7 @@ true, and none of them are a gap this project intends to close:
   that, use RAGFlow — that is what it is for.
 - **Connectors to SaaS suites** (Slack, Drive, Confluence, Jira) and the **permission mirroring** they
   require. One owner, local files. See Onyx or Glean.
-- **Issuing identities.** The shared server (`bin/kb-http`, off by default — see "Shared server")
+- **Issuing identities.** The shared server (`bin/ki-http`, off by default — see "Shared server")
   asks your system through two webhooks (access protocol v1, [access-protocol.md](access-protocol.md))
   who a token belongs to and which projects they may see; it never stores users, passwords or roles of
   its own.
@@ -159,9 +165,9 @@ Not everything worth indexing is markdown. Extraction is handled by **one plugin
 format you do not need costs nothing.
 
 ```bash
-kb-extract --list                       # what can be extracted here, and what to install for the rest
-kb-extract quote.pdf                    # to stdout, with a provenance header
-kb-extract --into docs/ *.pdf           # write <name>.md next to your docs
+ki-extract --list                       # what can be extracted here, and what to install for the rest
+ki-extract quote.pdf                    # to stdout, with a provenance header
+ki-extract --into docs/ *.pdf           # write <name>.md next to your docs
 ```
 
 | Plugin | Formats | Needs | Confidence |
@@ -180,18 +186,18 @@ Four rules the registry enforces:
   `confidence: EXTRACTED | OCR`. OCR output is noisy by nature; it must never pass for authored text.
   A search hit from an `OCR` document is a lead, not a quote.
 - **The corpus is still never modified.** Extraction writes into the staged copy only, and
-  `KB_EXTRACT=0` turns it off entirely.
+  `KI_EXTRACT=0` turns it off entirely.
 
 ### When this is the better fit
 
 - Several **related repositories you own**, where the interesting facts are the *joins* — which
   frontend call hits which controller, which model backs which table.
 - **Agents are the primary consumer**: MCP is a first-class surface, not an add-on.
-- **Nothing may leave the machine**: embeddings run on device, no API key is required, and the HTTP
+- **Nothing may leave your server**: embeddings run on the CPU of the stack, no API key is required, and the HTTP
   surface refuses to bind off loopback without a token.
-- The index is **disposable**: delete `graphify-out/` and rebuild. No migration, no lock-in — the
-  corpus is your files.
-- Small enough to read: about 13k lines of code and 8k lines of tests, without dependencies.
+- The index is **disposable**: drop the database volume and rebuild. No lock-in — the corpus is your repositories,
+  and the index holds no text of it.
+- Small enough to read: Python scripts that each do one step, with stdlib `unittest` tests.
 
 ## Three surfaces, three consumers
 
@@ -199,28 +205,23 @@ Each surface exists for a different reader, and that decides what it may require
 
 | Surface | For | Job | Requires |
 |---|---|---|---|
-| **MCP** (`bin/kb-mcp`, stdio) | agents | search + traverse inside a session | nothing — no port, no auth |
-| **HTTP API** (`bin/kb-api`) | scripts, CI, cron | the same search from bash/python | a port; a token off loopback |
-| **web** (`web/index.html`) | a human | look at status: the graph, index health | nothing running — opens from `file://` |
-| **shared MCP** (`bin/kb-http`, **off by default**) | a team's agents | one index on a server, each caller limited to their projects | `KB_SERVER=on`, two webhooks of your system, TLS in front |
+| **MCP over HTTP** (`ki-api`, `/mcp`, port 8899) | agents | search + traverse inside a session | the bearer token `KI_API_TOKEN` |
+| **HTTP API** (`ki-api`, same port) | scripts and CI | the same search from bash or python | the same token |
+| **web** (`web/index.html`, served by `ki-api` at `/`) | a human | look at status: the graph, index health | the stack running |
+| **shared MCP** (`bin/ki-http`, **off by default**) | a team's agents | each caller limited to their projects | `KI_SERVER=on`, two webhooks or an access plugin, TLS in front |
 
-MCP and the API are the **same contract**: both dispatch through `kb_core.call_tool()` and publish
-`kb_core.TOOLS`, so they cannot drift apart without deleting code. The web surface is not a client of
-that contract — it must work when nothing is running, which is precisely when you want to look at it.
-
-```bash
-make serve                      # 127.0.0.1:8899, no token needed on loopback; dashboard at /
-PORT=9000 TOKEN=secret make serve
-```
+MCP and the API are the **same contract**: both dispatch through `ki_core.call_tool()` and publish
+`ki_core.TOOLS`, so they cannot drift apart without deleting code. The web page is not a client of that
+contract: its shell and data are static files, so it opens even when a query fails.
 
 ```bash
+export KI_TOKEN=<KI_API_TOKEN from .env>
 curl -s localhost:8899/version
-curl -s localhost:8899/tools                            # the list MCP publishes
-curl -s -X POST localhost:8899/search \
+curl -s -H "Authorization: Bearer $KI_TOKEN" localhost:8899/tools            # the list MCP publishes
+curl -s -H "Authorization: Bearer $KI_TOKEN" -X POST localhost:8899/search \
      -d '{"q":"how does auth work","domain":"both"}'
-curl -s -X POST localhost:8899/graph/affected -d '{"symbol":"BookingService"}'
-curl -s "localhost:8899/doc?path=docs/AUTH.md"
-curl -s -X POST localhost:8899/call \
+curl -s -H "Authorization: Bearer $KI_TOKEN" -X POST localhost:8899/graph/affected -d '{"symbol":"BookingService"}'
+curl -s -H "Authorization: Bearer $KI_TOKEN" -X POST localhost:8899/call \
      -d '{"name":"search","arguments":{"q":"deposit","domain":"docs","mode":"lex","limit":5}}'
 ```
 
@@ -229,20 +230,20 @@ expand_aliases, explain, budget}`. The old names `docs_search` and `graph_query`
 contract 2 (`api_contract` in `version`); call `search` with `domain: docs` or `domain: code`.
 
 **Binding off loopback requires a token, and the server refuses to start without one.** The point of
-this project is that the corpus never leaves the machine; an index published to the network without
-auth would be the leak it exists to prevent. For remote use, bind loopback and tunnel over SSH.
+this project is that the corpus never leaves your server; an index published to the network without
+auth would be the leak it exists to prevent. For remote use, put a TLS proxy in front, or tunnel over SSH.
 
 ## Design rules that hold this together
 
 Not aspirations — these are the properties the code already has, kept explicit so a future change
 (or a future agent) does not quietly trade them away.
 
-- **The corpus is never touched; the index is disposable.** Indexed projects are read-only, every
-  artefact under `graphify-out/`, `repos/`, `.docs/` is generated and git-ignored. Delete the whole
-  output and `make build` reconstructs it. Nothing here is a source of truth, which is also why this
+- **The corpus is never touched; the index is disposable.** Indexed projects are mounted read-only, and
+  everything KI keeps is generated: the database and the staged copy. Drop the database volume and
+  `ki build` reconstructs it. Nothing here is a source of truth, which is also why this
   project has **no write path** — see the changelog entry for 0.4.0.
 - **One artefact, a pipeline of small filters.** Each `bin/*.py` does one transform:
-  read `graph.json` → change one thing → write it back → print a single summary line. `bin/kb`
+  read `graph.json` → change one thing → write it back → print a single summary line. `bin/ki`
   composes them. Every script has the same shape (`main()`, `argv`, docstring first,
   `raise SystemExit(main())`), so opening an unfamiliar one costs nothing.
 - **The artefact contract lives in exactly one module.** `bin/graph.py` owns loading, saving, the
@@ -250,15 +251,16 @@ Not aspirations — these are the properties the code already has, kept explicit
   an `AttributeError`, not a silently wrong edge; a format change has one place to update instead of
   eight.
 - **Writes are atomic.** `graph.save()` writes a temp file in the same directory and `os.replace()`s
-  it, so a crash or Ctrl-C leaves the previous complete graph rather than a truncated one — the
-  pipeline has no recovery step, so it must not need one. Save also refuses a value that is not a
+  it, so a crash or Ctrl-C leaves the previous complete graph rather than a truncated one. The Postgres
+  store keeps the build that readers see until the next one is published — the pipeline has no recovery
+  step, so it must not need one. Save also refuses a value that is not a
   graph.
 - **Uncertainty is data, not a vibe.** Every edge carries `confidence`
   (`EXTRACTED | INFERRED | AMBIGUOUS | DERIVED`): AST facts and regex guesses are visibly different,
   and the visualisation draws ambiguous edges dashed. A heuristic may be wrong; it may not *pretend*.
 - **Restraint over cleverness in destructive steps.** `dedupe.py` refuses to merge when a label has
   two real definitions (merging would invent a fact); `declutter.py` prunes only the curated hubs in
-  `kb.hubs.txt`, with no degree-based auto-detection, because a high-degree definition-less node is
+  `ki.hubs.txt`, with no degree-based auto-detection, because a high-degree definition-less node is
   usually a real service whose definition was never captured. Both restraints are pinned by tests.
 - **Tests sit where the risk is.** The destructive transforms (`dedupe`, `declutter`) and the artefact
   contract (`graph`) are covered, not just the easy pure parser. Stdlib `unittest`, no test deps:
@@ -267,31 +269,29 @@ Not aspirations — these are the properties the code already has, kept explicit
   small change at a time (a flipped regex, a GET default turned into POST, an inverted `endswith`,
   a dropped sort). It runs the `link_http` tests on a temporary copy for each change and fails if
   any change survives. A survivor is a test gap: add a test, do not weaken the mutant.
-- **Zero runtime dependencies.** Stdlib Python and bash only — the MCP server speaks JSON-RPC by
-  hand, config is `tomllib`. This is a deliberate constraint: the tool has to run on a machine where
-  installing packages is not an option.
-- **Deployment data is not code.** `kb.projects.toml` and `aliases.toml` are git-ignored with
-  committed `.example` twins: the repository is public, the corpus map and the alias table are not.
+- **Few runtime dependencies.** Stdlib Python, plus one package, the Postgres driver `psycopg`. The MCP server
+  speaks JSON-RPC by hand and config is `tomllib`. Docker carries the rest, so nothing is installed on the host.
+  (The file-based prototype had no package at all; that rule ended when the product moved to Postgres.)
+- **Deployment data is not code.** `ki.projects.toml`, `aliases.toml` and `.env` are git-ignored, with
+  committed `.example` twins: the corpus map, the alias table and the secrets are not in the repository.
 - **Failures are loud.** A missing route table warns instead of silently dropping the cross-repo half
   of the graph; steps that must run twice (clustering ↔ labeling is a fixpoint through files) say why
   in a comment rather than looking like a copy-paste slip.
-- **Setup reports, it does not surprise.** `bin/install` never overwrites an existing file, never
-  installs someone else's tool behind your back (it prints the exact command), and is idempotent;
-  `--check` writes nothing at all. An installer that violates those is worse than no installer.
+- **Setup reports, it does not surprise.** The agent installer (`ki-claude-setup`) never overwrites an existing file,
+  is idempotent, and `--check` writes nothing at all. An installer that violates those is worse than no installer.
 - **The interface is a source file, not an artefact.** `web/` holds the shell (markup, styling,
   behaviour) as versioned, diffable, testable files with no build step; the generator emits data only
-  (`kb-manifest.js`, `kb-status.js`, per-domain files). Data arrives as `.js` calls rather than
-  JSON + fetch because a page opened from `file://` cannot fetch a sibling file — the dashboard has to
-  work when nothing is running.
+  (`ki-manifest.js`, `ki-status.js`, per-domain files). Data arrives as `.js` calls rather than
+  JSON + fetch so that the same files also open from `file://`, where a page cannot fetch a sibling file.
 - **Snapshots say when they were taken.** The Status panel is a build-time snapshot, stamped. A stale
   number that admits its age is useful; one that pretends to be live is not.
-- **The renderer is local.** `make vendor` fetches vis-network into `web/vendor/` once; the page
-  prefers that copy and falls back to a CDN **with a visible banner**. A tool whose promise is "the
-  corpus never leaves the machine" should not quietly fetch code from a third party.
+- **The renderer is local.** vis-network is kept in `web/vendor/`; the page prefers that copy and falls back to a
+  CDN **with a visible banner**. A tool whose promise is "the corpus never leaves your server" should not quietly
+  fetch code from a third party.
 - **The interface is English.** Code, comments, commit messages and the web surface are in English —
   it is a public project read by people who did not write the corpus. The indexed content keeps its
   own language; the interface is not the corpus. No i18n layer (it would break the
-  zero-dependency rule and let UI strings drift).
+  few-dependency rule and let UI strings drift).
 - **Documentation explains *why*, at the top of the file it belongs to.** Each script opens with the
   upstream behaviour that makes it necessary — e.g. `dedupe.py` starts from *how* graphify emits
   reference nodes. Docstrings age better than commit messages.
@@ -301,10 +301,10 @@ Not aspirations — these are the properties the code already has, kept explicit
 - [x] **Access protocol v1: two webhooks instead of one identity endpoint** (0.13.0,
   [access-protocol.md](access-protocol.md)). A *login* webhook takes
   `{username, password, code?}` and answers `{token}` or `{two_factor: {challenge}}`; a *permission*
-  webhook takes the token and the list of the KB's projects and answers `{user, projects: [...] | "*"}`.
-  The API then needs to know nothing about the KB's project names, and a team without an API writes
-  the two hooks in a few lines. The old identity endpoint (`KB_AUTH_URL`) is gone.
-- [x] **The KB's own users for teams without an API** (closed 2026-11-23, done another way than planned). The
+  webhook takes the token and the list of the KI's projects and answers `{user, projects: [...] | "*"}`.
+  The API then needs to know nothing about the KI's project names, and a team without an API writes
+  the two hooks in a few lines. The old identity endpoint (`KI_AUTH_URL`) is gone.
+- [x] **The KI's own users for teams without an API** (closed 2026-11-23, done another way than planned). The
   plan was a `tokens.toml` file served as the two webhooks. The access plugin `contrib/users` does the job
   instead: an admin adds people and their projects on the Users tab, each person makes the own tokens.
 - [x] **Precise PHP calls from SCIP (add-on).** Spike 2026-11-20 on one Laravel 12 API (215 files): `scip-php`
@@ -317,9 +317,9 @@ Not aspirations — these are the properties the code already has, kept explicit
   (`scip-php` dev-main, the same API, now larger): 1,719 `EXTRACTED` calls, 10 of 10 checked edges real.
   The run found and fixed one bug: missing autoload paths in the staged copy stopped the indexer.
 - [x] **Docker image for the shared server**: one image (Python, graphify with rustworkx, qmd), the
-  indexed code mounted read-only, add-ons switched by `KB_ADDONS`; the Laravel route table taken as a
+  indexed code mounted read-only, add-ons switched by `KI_ADDONS`; the Laravel route table taken as a
   file from the app's own container. The `code-mode` sandbox as an optional second container without
-  network. A local single-user install stays `uv tool install`.
+  network. The file-based prototype for one user stays in its own repository.
   Done 2026-11-23: `Dockerfile`, `docker/compose.example.yml`, [docker.md](docker.md). Full `docker compose` run
   the same day (x86_64; arm64 not tried): build, CPU embeddings (first build 203 s, about 500 MB peak),
   MCP search, `graph_explain` and `run_code` through the sandbox without network. It found and fixed four
@@ -348,7 +348,7 @@ Not aspirations — these are the properties the code already has, kept explicit
 - [x] **A data dictionary over the tables the graph already knows (add-on).** Tables come from the PHP
   source (`Schema::create`, `DB::table`); `.sql` is still not parsed. Give a table node its meaning:
   the grain (what one row stands for), which columns may be summed, the business term for it. The
-  source is a small hand-written file per project, like `aliases.toml`. Then the KB answers "which
+  source is a small hand-written file per project, like `aliases.toml`. Then the KI answers "which
   table holds revenue per customer", not only "where is this table in the code". Check before
   building more: 20 questions about data, before and after; keep it only if the answers get better.
   Done 2026-11-23: the add-on `datadict` ([data dictionary](data-dictionary.md)). 20-question check the
@@ -358,21 +358,20 @@ Not aspirations — these are the properties the code already has, kept explicit
   Recheck with a dictionary and questions from different people.
 - [x] **Admin pages in the core, a Settings page, and a setting for contract visibility.** Done 2026-11-23.
   The admin pages are no add-on any more: a shared server shows them when it has admins. The add-ons
-  are `code-mode`, `tool-multicall`, `fast-routes`, `metrics`, `audit`, `questions`, `scip`, `datadict`
+  are `code-mode`, `tool-multicall`, `fast-routes`, `metrics`, `audit`, `scip`, `datadict`
   and the installed plugins. `/admin/settings` switches them and edits the settings of `bin/settings.py`
   (`<config>/settings.json`, an env variable wins). The first setting is `contracts`: `all` (contracts
   open to every user, as before) or `own` (only the contracts that touch an allowed project, the other
   side cut to the bare endpoint). Decision: `all` stays the default, because the contracts are the
   interfaces a team shares; a server whose projects belong to different teams switches to `own`.
 - [ ] **Golden-set questions from the team's real use.** The current set was written by the author.
-  Ten or so questions that developers really asked, each with the expected answer, show where the KB
-  misses in daily work. The collection is in place: the Questions page (add-on `questions`) lists the asked
-  questions and exports the labelled ones (`/admin/questions.json`). Left: label the questions of a shared
-  server, then use them in `bench/search_baseline.py`.
+  Ten or so questions that developers really asked, each with the expected answer, show where the KI
+  misses in daily work. The Questions page that collected them was removed (2026-11-28); a set can be written
+  by hand for `bench/search_baseline.py`.
 
 ## Footprint
 
-The indexed projects are **never modified**. Their code is rsynced (code-only) into `repos/`
-(git-ignored) for scanning; all outputs live here in this repo.
+The indexed projects are **never modified**. Their code is staged (code only) into a copy for scanning; the index
+lives in Postgres, and the staged copy and logs in the `ki-data` volume.
 
 See `CLAUDE.md` for the agent query workflow.

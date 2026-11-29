@@ -1,8 +1,8 @@
 // run_code sandbox: one agent script in QuickJS (WebAssembly) inside this Node process.
 //
 // Two walls. (1) The script runs in QuickJS compiled to WebAssembly: it has no `require`, no `process`,
-// no files, no network, no timers — only what this file hands it: `kb(tool, args)`, `print(...)` and
-// `JSON`. (2) This Node process is started by kb_core with the permission model on (`--permission`,
+// no files, no network, no timers — only what this file hands it: `ki(tool, args)`, `print(...)` and
+// `JSON`. (2) This Node process is started by ki_core with the permission model on (`--permission`,
 // read access to this folder only): no network, no child processes, no workers, no file writes, even
 // if (1) were broken. A memory limit, a stack limit and a deadline stop runaway scripts.
 //
@@ -66,18 +66,18 @@ const print = vm.newFunction("print", (...args) => {
 vm.setProp(vm.global, "print", print);
 print.dispose();
 
-const kb = vm.newFunction("kb", (toolHandle, argsHandle) => {
+const ki = vm.newFunction("ki", (toolHandle, argsHandle) => {
   const tool = vm.getString(toolHandle);
   const args = argsHandle ? vm.dump(argsHandle) : {};
-  if (++calls > maxCalls) return { error: vm.newError(`more than ${maxCalls} kb() calls`) };
+  if (++calls > maxCalls) return { error: vm.newError(`more than ${maxCalls} ki() calls`) };
   if (Date.now() - started > deadlineMs) return { error: vm.newError("time is up") };
   send({ call: tool, args: args && typeof args === "object" ? args : {} });
   const reply = JSON.parse(readLine());
   if (reply.error !== undefined) return { error: vm.newError(String(reply.error)) };
   return vm.newString(String(reply.result ?? ""));
 });
-vm.setProp(vm.global, "kb", kb);
-kb.dispose();
+vm.setProp(vm.global, "ki", ki);
+ki.dispose();
 
 // The script is a function body: `return` gives the value; print() writes the output. It may be
 // TypeScript: Node strips the types (they become blanks, so line and column numbers stay) before

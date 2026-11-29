@@ -150,7 +150,7 @@ def apply(text: str, old: str, new: str, where: str) -> str:
 
 def run_mutant(name: str, rel: str, old: str, new: str, timeout: int) -> tuple[str, str]:
     """Return (status, detail): killed | survived | error."""
-    with tempfile.TemporaryDirectory(prefix="kb-mutant-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="ki-mutant-") as tmp:
         shutil.copytree(os.path.join(ROOT, "bin"), os.path.join(tmp, "bin"),
                         ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copytree(os.path.join(ROOT, "tests"), os.path.join(tmp, "tests"),

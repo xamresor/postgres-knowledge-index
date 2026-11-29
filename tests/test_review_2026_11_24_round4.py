@@ -3,7 +3,7 @@
 
 One class per finding: the full-graph shortcut and a graph rebuilt in between, staging a whole app
 folder, OAuth refresh against a revoked client, the access tokens a refresh leaves behind, the memory
-of the password limit, the self-call header of kb-http, an upstream token that looks like a local
+of the password limit, the self-call header of ki-http, an upstream token that looks like a local
 one, two processes that cut the same filtered copy, a document whose re-extraction fails, the access
 plugin guard of the Settings page, and the deadline of the unused scan.
 """
@@ -20,23 +20,23 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from _kbtest import BIN
+from _kitest import BIN
 
 import access
 import admin
 import addons
-import kb_core
+import ki_core
 import oauth
 import plugins
 import repomap
 from test_build_review_round3 import SAFE_GRAPHIFY, FailingParser, exe, extract, write
-from test_oauth import kb_http
+from test_oauth import ki_http
 
 
 def _projects(test, projects=("api", "web")):
     for name, value in (("PROJECTS", {p: [] for p in projects}), ("DOC_PROJECTS", set(projects)),
                         ("HOME_PROJECTS", [])):
-        p = mock.patch.object(kb_core, name, value)
+        p = mock.patch.object(ki_core, name, value)
         p.start()
         test.addCleanup(p.stop)
 
@@ -47,10 +47,10 @@ def _graph_file(test, nodes) -> str:
     path = os.path.join(tmp.name, "graph.json")
     with open(path, "w") as f:
         json.dump({"directed": False, "multigraph": False, "graph": {}, "nodes": list(nodes), "links": []}, f)
-    p = mock.patch.object(kb_core, "GRAPH", path)
+    p = mock.patch.object(ki_core, "GRAPH", path)
     p.start()
     test.addCleanup(p.stop)
-    kb_core._LABELS.clear()
+    ki_core._LABELS.clear()
     return path
 
 
@@ -66,8 +66,8 @@ class LimitedCallerAlwaysFiltered(unittest.TestCase):
             def run(self, argv, view=None, _remember=True):
                 seen.append(view)
                 return "Node: X"
-        with mock.patch.object(kb_core.warm, "graph", lambda: Worker()):
-            kb_core.call_tool("graph_explain", {"symbol": "Zzz", "project": "all"}, allowed)
+        with mock.patch.object(ki_core.warm, "graph", lambda: Worker()):
+            ki_core.call_tool("graph_explain", {"symbol": "Zzz", "project": "all"}, allowed)
         return seen
 
     def setUp(self):
@@ -78,13 +78,13 @@ class LimitedCallerAlwaysFiltered(unittest.TestCase):
         self.assertEqual(self.views({"api", "web"})[0]["allowed"], ["api", "web"])
 
     def test_an_all_projects_grant_uses_the_main_graph(self):
-        self.assertIsNone(self.views(kb_core.AllProjects({"api", "web"}))[0]["allowed"])
+        self.assertIsNone(self.views(ki_core.AllProjects({"api", "web"}))[0]["allowed"])
         self.assertIsNone(self.views(None)[0]["allowed"])
 
     def test_graph_for_of_a_limited_caller_is_a_filtered_copy(self):
         with mock.patch.object(access, "graph_for", lambda allowed, known: ("cut", sorted(allowed), list(known))):
-            self.assertEqual(kb_core.graph_for({"api", "web"}), ("cut", ["api", "web"], []))
-        self.assertEqual(kb_core.graph_for(kb_core.AllProjects({"api"})), kb_core.GRAPH)
+            self.assertEqual(ki_core.graph_for({"api", "web"}), ("cut", ["api", "web"], []))
+        self.assertEqual(ki_core.graph_for(ki_core.AllProjects({"api"})), ki_core.GRAPH)
 
     def test_the_permission_webhook_star_is_an_all_projects_grant(self):
         class Answer:
@@ -101,15 +101,15 @@ class LimitedCallerAlwaysFiltered(unittest.TestCase):
 
             def __exit__(self, *a):
                 return False
-        auth = kb_http.Authenticator(url="https://hooks.example/p", ttl=0)
-        with mock.patch.object(kb_http.urllib.request, "urlopen",
+        auth = ki_http.Authenticator(url="https://hooks.example/p", ttl=0)
+        with mock.patch.object(ki_http.urllib.request, "urlopen",
                                lambda req, timeout=None: Answer({"user": {"name": "ann"}, "projects": "*"})):
             star = auth.check("Bearer tok-a")
-        with mock.patch.object(kb_http.urllib.request, "urlopen",
+        with mock.patch.object(ki_http.urllib.request, "urlopen",
                                lambda req, timeout=None: Answer({"user": {"name": "bob"}, "projects": ["api", "web"]})):
             listed = auth.check("Bearer tok-b")
-        self.assertIsInstance(star.projects, kb_core.AllProjects)
-        self.assertNotIsInstance(listed.projects, kb_core.AllProjects)
+        self.assertIsInstance(star.projects, ki_core.AllProjects)
+        self.assertNotIsInstance(listed.projects, ki_core.AllProjects)
         self.assertEqual(set(star.projects), {"api", "web"})
 
 
@@ -121,7 +121,7 @@ class StagingAWholeAppFolder(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         d = self._tmp.name
-        self.home, self.fake, self.app = os.path.join(d, "kb"), os.path.join(d, "fakebin"), os.path.join(d, "app")
+        self.home, self.fake, self.app = os.path.join(d, "ki"), os.path.join(d, "fakebin"), os.path.join(d, "app")
         for rel in ("bootstrap/cache/config.php", ".env", ".env.local", "sub/.env.testing",
                     "sub/bootstrap/cache/services.php"):
             write(os.path.join(self.app, rel), "secret\n")
@@ -130,13 +130,13 @@ class StagingAWholeAppFolder(unittest.TestCase):
         os.makedirs(self.home)
         exe(os.path.join(self.fake, "graphify"), SAFE_GRAPHIFY)
         exe(os.path.join(self.fake, "qmd"), "#!/bin/sh\nexit 0\n")
-        self.env = {**os.environ, "KB_HOME": self.home, "FAKE_LOG": os.path.join(d, "calls.log"),
-                    "KB_ADDONS": "none", "PATH": self.fake + os.pathsep + os.environ["PATH"]}
-        self.env.pop("KB_ROUTES_DIR", None)
+        self.env = {**os.environ, "KI_HOME": self.home, "FAKE_LOG": os.path.join(d, "calls.log"),
+                    "KI_ADDONS": "none", "PATH": self.fake + os.pathsep + os.environ["PATH"]}
+        self.env.pop("KI_ROUTES_DIR", None)
 
     def staged(self, code: str) -> set:
-        write(os.path.join(self.home, "kb.projects.toml"), f'[[project]]\nname = "one"\ncode = ["{code}"]\n')
-        p = subprocess.run(["bash", os.path.join(BIN, "kb"), "graph"], env=self.env, capture_output=True,
+        write(os.path.join(self.home, "ki.projects.toml"), f'[[project]]\nname = "one"\ncode = ["{code}"]\n')
+        p = subprocess.run(["bash", os.path.join(BIN, "ki"), "graph"], env=self.env, capture_output=True,
                            text=True, timeout=120)
         self.assertEqual(p.returncode, 0, p.stdout[-800:] + p.stderr[-800:])
         root = os.path.join(self.home, "repos", "one", "app")
@@ -245,21 +245,21 @@ class ThrottleMemoryIsBounded(unittest.TestCase):
 # ------------------------------------------------------------------------------------------ 6
 class SelfCallMatchesTheBoundPort(unittest.TestCase):
     def test_another_loopback_port_is_not_this_server(self):
-        other = f"http://127.0.0.1:{kb_http.PORT + 1}/local/permissions"
-        self.assertEqual(kb_http.self_headers(other), {})
-        self.assertIsNone(kb_http.refuse_reason({"KB_SERVER": "on", "KB_PERMISSION_URL": other}, access=None))
+        other = f"http://127.0.0.1:{ki_http.PORT + 1}/local/permissions"
+        self.assertEqual(ki_http.self_headers(other), {})
+        self.assertIsNone(ki_http.refuse_reason({"KI_SERVER": "on", "KI_PERMISSION_URL": other}, access=None))
 
     def test_the_configured_and_the_bound_port_are_this_server(self):
-        self.assertIn(kb_http.SELF_HEADER, kb_http.self_headers(f"http://127.0.0.1:{kb_http.PORT}/local/login"))
+        self.assertIn(ki_http.SELF_HEADER, ki_http.self_headers(f"http://127.0.0.1:{ki_http.PORT}/local/login"))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        with mock.patch.object(kb_core, "KB", tmp.name):
-            srv = kb_http.make_server("127.0.0.1", 0, kb_http.Authenticator(url="http://127.0.0.1:1/x", ttl=0),
+        with mock.patch.object(ki_core, "KI", tmp.name):
+            srv = ki_http.make_server("127.0.0.1", 0, ki_http.Authenticator(url="http://127.0.0.1:1/x", ttl=0),
                                       None, oauth_env={}, admins=set(), access=False)
         self.addCleanup(admin.set_access, admin.UNSET)
         self.addCleanup(srv.server_close)
         port = srv.server_address[1]
-        self.assertIn(kb_http.SELF_HEADER, kb_http.self_headers(f"http://localhost:{port}/local/permissions"))
+        self.assertIn(ki_http.SELF_HEADER, ki_http.self_headers(f"http://localhost:{port}/local/permissions"))
 
 
 # ------------------------------------------------------------------------------------------ 7
@@ -267,9 +267,9 @@ class UpstreamTokenThatLooksLocal(unittest.TestCase):
     def test_refresh_checks_an_upstream_kbo_token_directly(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        auth = kb_http.Authenticator(url="http://127.0.0.1:1/x", ttl=0)
-        with mock.patch.object(kb_core, "KB", tmp.name):
-            srv = kb_http.make_server("127.0.0.1", 0, auth, None, oauth_env={"KB_LOGIN_URL": "http://127.0.0.1:1/l"},
+        auth = ki_http.Authenticator(url="http://127.0.0.1:1/x", ttl=0)
+        with mock.patch.object(ki_core, "KI", tmp.name):
+            srv = ki_http.make_server("127.0.0.1", 0, auth, None, oauth_env={"KI_LOGIN_URL": "http://127.0.0.1:1/l"},
                                       admins=set(), access=False)
         self.addCleanup(admin.set_access, admin.UNSET)
         self.addCleanup(srv.server_close)
@@ -278,7 +278,7 @@ class UpstreamTokenThatLooksLocal(unittest.TestCase):
         tok = o._issue(oauth.ACCESS_PREFIX + "upstream", cid, "ann")
         seen = []
         with mock.patch.object(auth, "_ask", side_effect=lambda t: seen.append(t) or
-                               kb_http.Identity({"name": "ann"}, ["api"])):
+                               ki_http.Identity({"name": "ann"}, ["api"])):
             new = o.token({"grant_type": "refresh_token", "refresh_token": tok["refresh_token"]})
             self.assertEqual(auth.check(f"Bearer {new['access_token']}").name, "ann")
         self.assertEqual(seen[0], oauth.ACCESS_PREFIX + "upstream")
@@ -344,10 +344,10 @@ class AccessPluginGuardByName(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        env = mock.patch.dict(os.environ, {"KB_HOME": self.tmp.name})
+        env = mock.patch.dict(os.environ, {"KI_HOME": self.tmp.name})
         env.start()
         self.addCleanup(env.stop)
-        os.environ.pop("KB_ADDONS", None)
+        os.environ.pop("KI_ADDONS", None)
         addons._cache = {}
         self.addCleanup(admin.set_access, admin.UNSET)
 

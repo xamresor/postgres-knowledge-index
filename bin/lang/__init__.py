@@ -87,7 +87,7 @@ def patterns() -> list:
 
 
 def describe() -> dict[str, dict]:
-    """What each module claims and contributes — for `kb status` and for the dashboard."""
+    """What each module claims and contributes — for `ki status` and for the dashboard."""
     return {m.NAME: {"extensions": list(m.EXTENSIONS),
                      "role": "plugin" if hasattr(m, "enrich") else "patterns",
                      **getattr(m, "CONTRIBUTES", {})}

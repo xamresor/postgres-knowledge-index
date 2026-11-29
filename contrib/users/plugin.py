@@ -1,4 +1,4 @@
-"""The KB's own users, rights and tokens: an access plugin (bin/plugins.py).
+"""The KI's own users, rights and tokens: an access plugin (bin/plugins.py).
 
 For a team that wants no second system behind the two webhooks of the access protocol
 (docs/access-protocol.md). The core keeps no users; this plugin does.
@@ -9,11 +9,11 @@ For a team that wants no second system behind the two webhooks of the access pro
   with a link and chooses a password; "Forgot the password?" on the sign-in page and "Reset password" of
   an admin send the same mail. The link works once and for a short time; a "forgot" link does not end a
   pending invite, both work until one is used. One user gets one such mail in 5 minutes and at most
-  KB_RESET_PER_DAY (3) in 24 hours. The store keeps a password as scrypt with its own salt. Five
+  KI_RESET_PER_DAY (3) in 24 hours. The store keeps a password as scrypt with its own salt. Five
   wrong passwords from one address lock the sign-in of that name from that address for 15 minutes: a
   stranger cannot lock the owner out, who signs in from another address.
 - **An admin keeps a project.** An admin cannot save the own row without a project: MCP refuses a token
-  without a project. An admin whose projects are gone (a project left kb.projects.toml) still signs in to
+  without a project. An admin whose projects are gone (a project left ki.projects.toml) still signs in to
   the admin pages to fix the row; the permission webhook gives an admin an empty grant, not 403.
 - **Tokens come from the person.** Signed in, the person opens "My tokens": the own
   tokens, one per computer or agent. A token has the rights of its owner and none of its own. A person who
@@ -21,17 +21,17 @@ For a team that wants no second system behind the two webhooks of the access pro
 - A token is a long random string. It shows once; the store keeps only its SHA-256. It lives until its
   owner or an admin removes it, or an admin disables or removes the user. A change holds at once.
 - The password also works at the browser sign-in of an agent. Each sign-in makes a sign-in token. The
-  token of an agent has no end of its own (KB_SIGNIN_IDLE_DAYS sets days without a request, 0 = none); a
+  token of an agent has no end of its own (KI_SIGNIN_IDLE_DAYS sets days without a request, 0 = none); a
   new password ends all of them. Agents keep their 10 most recently used, the admin pages their own 10; a
   page sign-in token ends with its session (15 idle minutes, 8 hours at most).
 
-Mail: `<data>/smtp.env` (owner only) or the environment: KB_SMTP_HOST, KB_SMTP_PORT (587), KB_SMTP_USER,
-KB_SMTP_PASSWORD, KB_SMTP_FROM, KB_SMTP_TLS (starttls | ssl | none) and KB_PUBLIC_URL, the address of this
-server that goes into a mail (for example https://kb.example.com). Without KB_PUBLIC_URL there is no
+Mail: `<data>/smtp.env` (owner only) or the environment: KI_SMTP_HOST, KI_SMTP_PORT (587), KI_SMTP_USER,
+KI_SMTP_PASSWORD, KI_SMTP_FROM, KI_SMTP_TLS (starttls | ssl | none) and KI_PUBLIC_URL, the address of this
+server that goes into a mail (for example https://ki.example.com). Without KI_PUBLIC_URL there is no
 "Forgot the password?": a link must never be built from the Host header of a stranger's request. Without
 mail an admin gives a first key instead, as before.
 
-Install: `kb addon install contrib/users`. The first admin, on the server:
+Install: `ki addon install contrib/users`. The first admin, on the server:
 
   python3 contrib/users/plugin.py add ann --admin        add a user with every project, print the key
   python3 contrib/users/plugin.py add bob --projects api,web
@@ -42,6 +42,9 @@ Install: `kb addon install contrib/users`. The first admin, on the server:
 Store: `<data>/users.json`, readable by the owner only. Every change reads, changes and saves the file under
 a flock on `<data>/users.json.lock`, so the command line and a running server never lose each other's
 changes. Standard library only.
+
+With KI_DATABASE_URL set, the store is the table `users` instead (bin/pg_users.py, psycopg): the flock
+becomes a row lock, the file write a transaction, and the rules above stay the same.
 """
 from __future__ import annotations
 
@@ -61,8 +64,12 @@ import threading
 import time
 from email.message import EmailMessage
 
+# The old KB_* names still work: a KB_X with no KI_X becomes KI_X (bin/ki_env.py does the same for the core).
+for _name in [n for n in os.environ if n.startswith("KB_")]:
+    os.environ.setdefault("KI_" + _name[3:], os.environ[_name])
+
 NAME = "users"
-DESCRIPTION = "the KB's own users, rights and tokens, with the Users and My tokens pages"
+DESCRIPTION = "the KI's own users, rights and tokens, with the Users and My tokens pages"
 ACCESS = True   # answers the access webhooks (bin/plugins.py is_access reads this line)
 TOOLS: list = []
 TOKENS = True  # people hold tokens made here: the how-to page explains the header and "My tokens"
@@ -77,7 +84,7 @@ TOUCH_SECONDS = 300  # write "last used" at most this often per token
 ONLINE_SECONDS = 900  # a user with a request in this time is "online"
 MAX_TOKENS = 20
 SIGNIN_PREFIX = "kbs_"
-SIGNIN_KEEP = 10  # agent sign-in tokens per user (OAuth, kb-login): the least recently used go
+SIGNIN_KEEP = 10  # agent sign-in tokens per user (OAuth, ki-login): the least recently used go
 PAGE_KEEP = 10  # sign-in tokens of the admin pages per user: a quota of their own, so that page sign-ins
                 # never push out the token of an agent
 def _days(name: str, default: int) -> int:
@@ -87,9 +94,9 @@ def _days(name: str, default: int) -> int:
         return default
 
 
-# A sign-in token of an agent (OAuth, kb-login) ends after this time without a request; 0 = no end.
-# KB_SIGNIN_IDLE_DAYS sets the days. The person, an admin or a new password still ends it.
-SIGNIN_IDLE = _days("KB_SIGNIN_IDLE_DAYS", 0) * 86400
+# A sign-in token of an agent (OAuth, ki-login) ends after this time without a request; 0 = no end.
+# KI_SIGNIN_IDLE_DAYS sets the days. The person, an admin or a new password still ends it.
+SIGNIN_IDLE = _days("KI_SIGNIN_IDLE_DAYS", 0) * 86400
 PAGE_IDLE = 30 * 86400  # a page sign-in token that its session did not end (a restart) goes after this
 
 
@@ -104,14 +111,14 @@ PW_MIN, PW_MAX = 12, 200
 RESET_TTL = 3600  # "forgot the password": the link works this long
 INVITE_TTL = 3 * 86400  # the first mail to a new person
 RESET_EVERY = 300  # one mail per user in this time
-RESET_PER_DAY = 3  # "forgot" mails per user in 24 hours; KB_RESET_PER_DAY changes it
+RESET_PER_DAY = 3  # "forgot" mails per user in 24 hours; KI_RESET_PER_DAY changes it
 LOCK_AFTER, LOCK_SECONDS = 5, 900  # wrong passwords from one address, then that name is shut there this long
 
 
 def reset_per_day() -> int:
-    """KB_RESET_PER_DAY, read at each mail: the "forgot" mails one user may get in 24 hours."""
+    """KI_RESET_PER_DAY, read at each mail: the "forgot" mails one user may get in 24 hours."""
     try:
-        return max(1, int(os.environ.get("KB_RESET_PER_DAY", "") or RESET_PER_DAY))
+        return max(1, int(os.environ.get("KI_RESET_PER_DAY", "") or RESET_PER_DAY))
     except ValueError:
         return RESET_PER_DAY
 
@@ -186,9 +193,14 @@ class Store:
         self._fails: dict[tuple[str, str], list[float]] = {}  # wrong passwords per (name, address), this process
         self._flock_fd: int | None = None
         self._flock_depth = 0
+        self._pg = _pg_backend()          # bin/pg_users.py when the users live in Postgres, else None
+        self._pg_text: dict[str, str] = {}  # Postgres: each record as last read or written
+        self._pg_tx = None
 
     # ------------------------------------------------------------------ file
     def _load(self) -> dict[str, dict]:
+        if self._pg is not None:
+            return self._load_pg()
         try:
             st = os.stat(self.path)
         except OSError:
@@ -214,11 +226,59 @@ class Store:
             self._stamp = stamp
         return self._users
 
+    def _load_pg(self) -> dict[str, dict]:
+        try:
+            rev = self._pg.rev()
+            if rev != self._stamp:
+                rev, users = self._pg.load()
+                self._users, self._stamp = users, rev
+                self._pg_text = {name: self._pg.text(rec) for name, rec in users.items()}
+        except OSError as e:
+            raise Unreadable(f"the users store cannot be read: {e}") from None
+        return self._users
+
+    @contextlib.contextmanager
+    def _changing_pg(self):
+        """_changing with a transaction under a row lock in place of the flock: the outer level opens it,
+        commits it when the block ends well and rolls it back on an error."""
+        with self._lock:
+            if self._flock_depth == 0:
+                tx = self._pg.transaction()
+                tx.__enter__()
+                self._pg_tx = tx
+            self._flock_depth += 1
+            ok = False
+            try:
+                self._load()
+                try:
+                    yield
+                    ok = True
+                except BaseException:
+                    self._stamp = None
+                    raise
+            finally:
+                self._flock_depth -= 1
+                if self._flock_depth == 0 and self._pg_tx is not None:
+                    tx, self._pg_tx = self._pg_tx, None
+                    if ok:
+                        try:
+                            tx.__exit__(None, None, None)   # commit
+                        except BaseException:
+                            self._stamp = None
+                            raise
+                    else:
+                        with contextlib.suppress(Exception):
+                            tx.__exit__(RuntimeError, RuntimeError("rolled back"), None)
+
     @contextlib.contextmanager
     def _changing(self):
         """Read, change and save the file as one step, also against another process (the command line, a
         second server): the thread lock of this store, then a flock on `<file>.lock`, then a fresh read.
         Nested use takes the flock once."""
+        if self._pg is not None:
+            with self._changing_pg():
+                yield
+            return
         with self._lock:
             if self._flock_depth == 0:
                 os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
@@ -248,6 +308,9 @@ class Store:
                     os.close(fd)
 
     def _save(self) -> None:
+        if self._pg is not None:
+            self._stamp, self._pg_text = self._pg.save(self._pg_text, self._users)
+            return
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         # A temporary file of its own for every save: another Store on the same file (the CLI, a second load
         # of the plugin) must not rename it away between our write and our rename.
@@ -483,7 +546,7 @@ class Store:
         that address only. A stranger who knows a name cannot keep its owner out.
 
         `purpose` "page" is a sign-in of the admin pages: its token counts against PAGE_KEEP, the others
-        (an agent: OAuth, kb-login) against SIGNIN_KEEP. A flood of page sign-ins never ends an agent."""
+        (an agent: OAuth, ki-login) against SIGNIN_KEEP. A flood of page sign-ins never ends an agent."""
         page = purpose == "page"
         name = (username or "").strip().lower()
         who = (name, str(ip or ""))
@@ -529,16 +592,32 @@ class Store:
                 self._fails = {k: v for k, v in self._fails.items() if v and now - v[-1] < LOCK_SECONDS}
         raise UserError("Wrong user name or password.")
 
-    def end_signin(self, token: str) -> bool:
+    def end_signin(self, token: str, page_only: bool = False) -> bool:
         """End one sign-in token (the admin session that held it ended). A key (`kbk_`) is never ended
-        here: a person may sign in to the pages with a key in the password field. -> True when one ended."""
+        here: a person may sign in to the pages with a key in the password field. `page_only`: the caller
+        is a page session, which ends only the token made for it; a person may also sign in to the pages
+        with the sign-in token of an agent, and that token must go on. -> True when one ended."""
         with self._changing():
             hit = self._by_key(token)
             if hit is None or hit[1]["tokens"][hit[2]].get("kind") != "signin":
                 return False
+            if page_only and not hit[1]["tokens"][hit[2]].get("page"):
+                return False
             del hit[1]["tokens"][hit[2]]
             self._save()
             return True
+
+    def end_signin_hash(self, digest: str) -> bool:
+        """End the sign-in token whose SHA-256 is `digest` (never a key). The browser sign-in of an agent
+        keeps only that hash of a token it did not see since a restart. -> True when one ended."""
+        with self._changing():
+            for rec in self._users.values():
+                for tid, token in rec["tokens"].items():
+                    if token.get("kind") == "signin" and hmac.compare_digest(str(token.get("hash", "")), digest):
+                        del rec["tokens"][tid]
+                        self._save()
+                        return True
+            return False
 
     def permissions(self, token: str, asked: list[str]) -> tuple[int, dict]:
         """The permission webhook: the HTTP status and the body."""
@@ -572,7 +651,7 @@ class Store:
             allowed = [p for p in rec.get("projects") or [] if p in set(asked or [])]
             if not allowed and not rec.get("admin"):
                 return 403, {"message": "no project of this server"}
-            # An admin with no project of this server gets an empty grant: kb-http lets it into the admin
+            # An admin with no project of this server gets an empty grant: ki-http lets it into the admin
             # pages (to fix the projects) and refuses it on MCP.
             return 200, {"user": {"name": name}, "projects": allowed}
 
@@ -756,6 +835,15 @@ def me_page(base: str, csrf: str, me: str, tokens: dict, note: str = "", key: st
 STORE: Store | None = None
 
 
+def _pg_backend():
+    """bin/pg_users.py when KI_DATABASE_URL is set, else None (the file store)."""
+    if not os.environ.get("KI_DATABASE_URL", "").strip():
+        return None
+    default_path()                    # puts the core's bin/ on sys.path when it is not there yet
+    import pg_users
+    return pg_users
+
+
 def default_path() -> str:
     """`<data>/users.json`. The data folder comes from the core (bin/paths.py)."""
     try:
@@ -786,7 +874,7 @@ def store(core=None) -> Store:
     if STORE is None:
         with _STORE_LOCK:
             if STORE is None:
-                STORE = Store(os.path.join(core.KB, "users.json") if core is not None else default_path())
+                STORE = Store(os.path.join(core.KI, "users.json") if core is not None else default_path())
     return STORE
 
 
@@ -800,10 +888,10 @@ class MailError(Exception):
 
 
 def mail_config(core=None) -> dict:
-    """KB_SMTP_* and KB_PUBLIC_URL: from `<data>/smtp.env` (KEY=VALUE lines), then from the environment."""
+    """KI_SMTP_* and KI_PUBLIC_URL: from `<data>/smtp.env` (KEY=VALUE lines), then from the environment."""
     cfg: dict[str, str] = {}
     try:
-        folder = core.KB if core is not None else os.path.dirname(default_path())
+        folder = core.KI if core is not None else os.path.dirname(default_path())
         with open(os.path.join(folder, "smtp.env"), encoding="utf-8") as f:
             for line in f:
                 key, sep, value = line.strip().partition("=")
@@ -811,36 +899,38 @@ def mail_config(core=None) -> dict:
                     cfg[key.strip()] = value.strip().strip('"').strip("'")
     except OSError:
         pass
-    for key in ("KB_SMTP_HOST", "KB_SMTP_PORT", "KB_SMTP_USER", "KB_SMTP_PASSWORD", "KB_SMTP_FROM", "KB_SMTP_TLS",
-                "KB_PUBLIC_URL"):
+    for key in [k for k in cfg if k.startswith("KB_")]:         # smtp.env of an install made before the rename
+        cfg.setdefault("KI_" + key[3:], cfg[key])
+    for key in ("KI_SMTP_HOST", "KI_SMTP_PORT", "KI_SMTP_USER", "KI_SMTP_PASSWORD", "KI_SMTP_FROM", "KI_SMTP_TLS",
+                "KI_PUBLIC_URL"):
         if os.environ.get(key):
             cfg[key] = os.environ[key]
     return cfg
 
 
 def can_mail(cfg: dict) -> bool:
-    return bool(cfg.get("KB_SMTP_HOST") and cfg.get("KB_SMTP_FROM"))
+    return bool(cfg.get("KI_SMTP_HOST") and cfg.get("KI_SMTP_FROM"))
 
 
 def send_mail(to: str, subject: str, text: str, cfg: dict) -> None:
     """One plain-text mail. Raises MailError with a text for the admin; never the password of the server."""
     if not can_mail(cfg):
-        raise MailError("mail is not set up on this server (KB_SMTP_HOST, KB_SMTP_FROM)")
+        raise MailError("mail is not set up on this server (KI_SMTP_HOST, KI_SMTP_FROM)")
     msg = EmailMessage()
-    msg["From"], msg["To"], msg["Subject"] = cfg["KB_SMTP_FROM"], to, subject
+    msg["From"], msg["To"], msg["Subject"] = cfg["KI_SMTP_FROM"], to, subject
     msg.set_content(text)
-    mode = cfg.get("KB_SMTP_TLS", "starttls").lower()
-    port = int(cfg.get("KB_SMTP_PORT") or (465 if mode == "ssl" else 587))
+    mode = cfg.get("KI_SMTP_TLS", "starttls").lower()
+    port = int(cfg.get("KI_SMTP_PORT") or (465 if mode == "ssl" else 587))
     try:
         if mode == "ssl":
-            smtp = smtplib.SMTP_SSL(cfg["KB_SMTP_HOST"], port, timeout=20, context=ssl.create_default_context())
+            smtp = smtplib.SMTP_SSL(cfg["KI_SMTP_HOST"], port, timeout=20, context=ssl.create_default_context())
         else:
-            smtp = smtplib.SMTP(cfg["KB_SMTP_HOST"], port, timeout=20)
+            smtp = smtplib.SMTP(cfg["KI_SMTP_HOST"], port, timeout=20)
         with smtp:
             if mode == "starttls":
                 smtp.starttls(context=ssl.create_default_context())
-            if cfg.get("KB_SMTP_USER"):
-                smtp.login(cfg["KB_SMTP_USER"], cfg.get("KB_SMTP_PASSWORD", ""))
+            if cfg.get("KI_SMTP_USER"):
+                smtp.login(cfg["KI_SMTP_USER"], cfg.get("KI_SMTP_PASSWORD", ""))
             smtp.send_message(msg)
     except (OSError, smtplib.SMTPException) as e:
         raise MailError(f"the mail server refused: {type(e).__name__}") from None
@@ -878,7 +968,7 @@ def send_link(s: Store, name: str, base: str, cfg: dict, invite: bool = False) -
 
 def login(body: dict, core) -> tuple:
     """The login webhook: the password of the user, or a token of the user in the password field.
-    `purpose` "page" (set by kb-http for the admin pages) puts the sign-in token in the page quota."""
+    `purpose` "page" (set by ki-http for the admin pages) puts the sign-in token in the page quota."""
     try:
         return 200, {"token": store(core).login(str(body.get("username", "")), str(body.get("password", "")),
                                                 str(body.get("ip", "")), str(body.get("purpose", "agent")))}
@@ -896,10 +986,33 @@ def login(body: dict, core) -> tuple:
         return 503, {"message": "The sign-in cannot be saved on the server (its disk). Tell an admin."}
 
 
-def logout(token: str, core) -> None:
-    """An admin session ended (sign-out, 15 idle minutes, or 8 hours): its sign-in token ends too. A key stays."""
+def logout(token: str, core, raise_errors: bool = False) -> None:
+    """A sign-in token that nothing holds any more ends (a browser sign-in of an agent that never finished, a
+    revoked client). A key stays. The sessions of the pages call logout_page. A failure of the store is
+    warned about; `raise_errors` also passes it on, so that bin/oauth.py keeps the logout for a later try."""
     try:
         store(core).end_signin(token)
+    except (UserError, OSError) as e:
+        _warn_once(f"users: cannot end a sign-in token ({type(e).__name__})")
+        if raise_errors:
+            raise
+
+
+def logout_hash(digest: str, core, raise_errors: bool = False) -> None:
+    """logout() for a token known only by its SHA-256 (bin/oauth.py after a restart)."""
+    try:
+        store(core).end_signin_hash(digest)
+    except (UserError, OSError) as e:
+        _warn_once(f"users: cannot end a sign-in token ({type(e).__name__})")
+        if raise_errors:
+            raise
+
+
+def logout_page(token: str, core) -> None:
+    """A session of the pages ended: the sign-in token made for that session ends. A token of an agent that
+    the person typed into the password field stays."""
+    try:
+        store(core).end_signin(token, page_only=True)
     except (UserError, OSError) as e:
         _warn_once(f"users: cannot end a sign-in token ({type(e).__name__})")
 
@@ -912,6 +1025,18 @@ def permissions(token: str, projects: list[str], core) -> tuple[int, dict]:
         return 503, {"message": "the users store is not available"}
 
 
+def revision(core=None):
+    """The save counter of the users in Postgres, or None for the file store. ki-http compares it to the one it
+    saw: a change through another process or the command line ends its cached verdicts at once."""
+    backend = _pg_backend()
+    if backend is None:
+        return None
+    try:
+        return backend.rev()
+    except OSError:
+        return None
+
+
 def role(token: str, core) -> str | None:
     """Who may sign in to the pages with this token: "admin", "member" (the own tokens only) or nobody."""
     s = store(core)
@@ -922,16 +1047,16 @@ def role(token: str, core) -> str | None:
 
 def public_page(req: dict, core) -> tuple[int, str, str]:
     """"Forgot the password?" and the page of a mail link. No session: the answer never tells whether a
-    name exists, a link is built only from KB_PUBLIC_URL, and the link itself is the proof on /reset."""
+    name exists, a link is built only from KI_PUBLIC_URL, and the link itself is the proof on /reset."""
     esc, panel = _ui()
     s, cfg, base = store(core), mail_config(core), req["base"]
     back = f'<p><a href="{base}/admin/login">Back to the sign-in</a></p>'
 
     def box(title: str, inner: str) -> tuple[int, str, str]:
-        return 200, f"KB · {title.lower()}", f'<main class="login">{panel(title, inner)}</main>'
+        return 200, f"KI · {title.lower()}", f'<main class="login">{panel(title, inner)}</main>'
 
     if req["path"] == "/forgot":
-        if not (can_mail(cfg) and cfg.get("KB_PUBLIC_URL")):
+        if not (can_mail(cfg) and cfg.get("KI_PUBLIC_URL")):
             return box("Forgot the password", f"<p>This server sends no mail. Ask an admin for a new key.</p>{back}")
         if req["method"] == "POST":
             name = str(req["form"].get("username", "")).strip().lower()
@@ -1002,7 +1127,7 @@ def _mail_worker(q) -> None:
     while True:
         s, name, cfg, audit = q.get()
         try:
-            send_link(s, name, cfg["KB_PUBLIC_URL"], cfg)
+            send_link(s, name, cfg["KI_PUBLIC_URL"], cfg)
             audit("password mail", name[:80])
         except Exception:  # noqa: BLE001 — no such user, a mail a moment ago, a mail failure: nobody waits
             pass
@@ -1049,7 +1174,7 @@ def page(req: dict, core) -> tuple:
     post = req["method"] == "POST"
     action = path.rsplit("/", 1)[1] if path.count("/") > 1 else ""
     if action and not post:
-        return 404, "KB admin", "<main><section>Not found.</section></main>"
+        return 404, "KI admin", "<main><section>Not found.</section></main>"
 
     if path == "/users" or path.startswith("/users/"):
         # The Users tab. An admin cannot take the own access away: that is how the last admin locks
@@ -1064,14 +1189,14 @@ def page(req: dict, core) -> tuple:
                              key=not invite)
                 if invite:
                     try:
-                        send_link(s, name, cfg.get("KB_PUBLIC_URL") or req["base"], cfg, invite=True)
+                        send_link(s, name, cfg.get("KI_PUBLIC_URL") or req["base"], cfg, invite=True)
                         note = f"Added. A mail with a link went to {name.lower()}: the person chooses a password there."
                     except UserError as e:
                         note = f"Added, but: {e} Use \"Reset password\" to send the mail again."
                 else:
                     key, note = (name.lower(), made), "Added. This server sends no mail to that name: give the key."
             elif action == "reset":
-                send_link(s, name, cfg.get("KB_PUBLIC_URL") or req["base"], cfg)
+                send_link(s, name, cfg.get("KI_PUBLIC_URL") or req["base"], cfg)
                 note = f"A mail with a link went to {name.lower()}."
             elif action == "key":
                 key = (name.lower(), s.issue(name, "from admin"))
@@ -1098,7 +1223,7 @@ def page(req: dict, core) -> tuple:
                     s.update(name, projects, is_admin, disabled)
                     note = "Saved."
             elif action:
-                return 404, "KB admin", "<main><section>Not found.</section></main>"
+                return 404, "KI admin", "<main><section>Not found.</section></main>"
         except UserError as e:
             note, key = str(e), None
         else:
@@ -1109,7 +1234,7 @@ def page(req: dict, core) -> tuple:
                     if lost and name.lower() != me:
                         req["drop_sessions"](name)
                 req["audit"](f"user {action}", name[:80])
-        return 200, "KB admin · users", users_page(req["base"], req["csrf"], s.all(), sorted(core.PROJECTS), me, note, key,
+        return 200, "KI admin · users", users_page(req["base"], req["csrf"], s.all(), sorted(core.PROJECTS), me, note, key,
                                                    can_mail(mail_config(core)),
                                                    online_panel(me, s.seen(), req["now"], ONLINE_SECONDS))
 
@@ -1129,24 +1254,24 @@ def page(req: dict, core) -> tuple:
                 note = "Removed. The token stopped."
             elif action == "reset":
                 cfg = mail_config(core)
-                send_link(s, me, cfg.get("KB_PUBLIC_URL") or req["base"], cfg)
+                send_link(s, me, cfg.get("KI_PUBLIC_URL") or req["base"], cfg)
                 note = f"A mail with a link went to {me}."
             elif action:
-                return 404, "KB admin", "<main><section>Not found.</section></main>"
+                return 404, "KI admin", "<main><section>Not found.</section></main>"
         except UserError as e:
             note, key = str(e), ""
         else:
             if action:
                 req["audit"](f"token {action}")
         mail = can_mail(mail_config(core)) and bool(EMAIL.match(me))
-        return 200, "KB · my tokens", me_page(req["base"], req["csrf"], me, s.all()[me]["tokens"], note, key, mail)
+        return 200, "KI · my tokens", me_page(req["base"], req["csrf"], me, s.all()[me]["tokens"], note, key, mail)
 
-    return 404, "KB admin", "<main><section>Not found.</section></main>"
+    return 404, "KI admin", "<main><section>Not found.</section></main>"
 
 
 def main(argv: list[str] | None = None) -> int:
     import argparse
-    ap = argparse.ArgumentParser(description="The KB's own users (plugin `users`).")
+    ap = argparse.ArgumentParser(description="The KI's own users (plugin `users`).")
     ap.add_argument("--file", default=None, help="the users file (default <data>/users.json)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("add", help="add a user and print the key")

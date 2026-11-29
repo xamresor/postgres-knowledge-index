@@ -4,7 +4,7 @@
 One class per finding: the access plugin cannot be switched off from the browser, an admin cannot take
 the own projects away, the password lock per name and address, the global sign-in limits, open
 sign-ins under a flood, the add-on cache under threads, the sandbox service after a failed start, the
-MCP messages of kb-api, the clients file, a forgot-password mail beside an invite, loopback requests,
+MCP messages of ki-api, the clients file, a forgot-password mail beside an invite, loopback requests,
 batch limits, the admission of bearer tokens, the lifetime of an OAuth access token, the mode of
 .mcp.json and the wording of the sign-in page.
 """
@@ -26,16 +26,16 @@ import urllib.parse
 from http.server import ThreadingHTTPServer
 from unittest import mock
 
-from _kbtest import BIN  # noqa: F401
+from _kitest import BIN  # noqa: F401
 
 import addons
 import admin
-import kb_core
+import ki_core
 import mcp_rpc
 import oauth
 import plugins
-from test_kb_login import kb_login
-from test_oauth import kb_http
+from test_ki_login import ki_login
+from test_oauth import ki_http
 from test_users import users
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -54,15 +54,15 @@ def stop(*servers):
 
 
 class DataHome(unittest.TestCase):
-    """A data folder of its own, with no KB_ADDONS: addons.json decides."""
+    """A data folder of its own, with no KI_ADDONS: addons.json decides."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        env = mock.patch.dict(os.environ, {"KB_HOME": self.tmp.name})
+        env = mock.patch.dict(os.environ, {"KI_HOME": self.tmp.name})
         env.start()
         self.addCleanup(env.stop)
-        os.environ.pop("KB_ADDONS", None)
+        os.environ.pop("KI_ADDONS", None)
         addons._cache = {}
 
     def plugin(self, name: str, src: str = ACCESS_SRC) -> None:
@@ -93,14 +93,14 @@ class AccessPluginStaysOn(DataHome):
     def test_the_page_refuses_to_switch_off_the_active_access_plugin(self):
         status, note, done = admin.change_setting({"name": "users", "on": "0"})
         self.assertEqual((status, done), (409, ""))
-        self.assertIn("kb addon off users", note)
+        self.assertIn("ki addon off users", note)
         self.assertEqual(self.file(), ["users"])
 
     def test_the_page_refuses_a_second_access_plugin(self):
         self.plugin("ldap")
         status, note, done = admin.change_setting({"name": "ldap", "on": "1"})
         self.assertEqual((status, done), (409, ""))
-        self.assertIn("kb addon on ldap", note)
+        self.assertIn("ki addon on ldap", note)
         self.assertEqual(self.file(), ["users"])
 
     def test_other_add_ons_still_switch(self):
@@ -122,12 +122,12 @@ class AccessPluginStaysOn(DataHome):
         self.assertEqual(sorted(self.file()), ["gone-for-a-moment", "users"])
 
     def test_start_without_an_access_source_says_what_to_do(self):
-        env = {"KB_SERVER": "on"}
-        self.assertIn("kb addon", kb_http.refuse_reason(env, access=None))
-        own = {"KB_SERVER": "on", "KB_PERMISSION_URL": "http://127.0.0.1:8790/local/permissions"}
-        self.assertIn("access plugin", kb_http.refuse_reason(own, access=None))
-        self.assertIsNone(kb_http.refuse_reason(own, access=types.SimpleNamespace()))
-        self.assertIsNone(kb_http.refuse_reason({"KB_SERVER": "on", "KB_PERMISSION_URL": "https://api.example/p"},
+        env = {"KI_SERVER": "on"}
+        self.assertIn("ki addon", ki_http.refuse_reason(env, access=None))
+        own = {"KI_SERVER": "on", "KI_PERMISSION_URL": "http://127.0.0.1:8790/local/permissions"}
+        self.assertIn("access plugin", ki_http.refuse_reason(own, access=None))
+        self.assertIsNone(ki_http.refuse_reason(own, access=types.SimpleNamespace()))
+        self.assertIsNone(ki_http.refuse_reason({"KI_SERVER": "on", "KI_PERMISSION_URL": "https://api.example/p"},
                                                 access=None))
 
 
@@ -142,7 +142,7 @@ class AdminKeepsAProject(unittest.TestCase):
         p = mock.patch.object(users, "STORE", self.store)
         p.start()
         self.addCleanup(p.stop)
-        self.core = types.SimpleNamespace(PROJECTS={"api": [], "web": []}, KB=self.tmp.name)
+        self.core = types.SimpleNamespace(PROJECTS={"api": [], "web": []}, KI=self.tmp.name)
 
     def save(self, name, form):
         req = {"method": "POST", "path": "/users/save", "base": "", "csrf": "c", "user": "boss", "admin": True,
@@ -205,7 +205,7 @@ class GlobalLimitOnlyTightens(unittest.TestCase):
 
     def test_the_caps_are_raised(self):
         with mock.patch.dict(os.environ):
-            for k in ("KB_LOGIN_LIMIT_ALL", "KB_OAUTH_REGISTER_LIMIT_ALL"):
+            for k in ("KI_LOGIN_LIMIT_ALL", "KI_OAUTH_REGISTER_LIMIT_ALL"):
                 os.environ.pop(k, None)
             self.assertGreaterEqual(admin.login_throttle().total, 1000)
             self.assertGreaterEqual(admin.register_throttle().total, 1000)
@@ -214,7 +214,7 @@ class GlobalLimitOnlyTightens(unittest.TestCase):
 # ------------------------------------------------------------------------------------------ 5
 class SignInsInProgressUnderAFlood(unittest.TestCase):
     def setUp(self):
-        self.srv = oauth.Server({"KB_LOGIN_URL": "http://127.0.0.1:1/x"}, lambda t: None, "")
+        self.srv = oauth.Server({"KI_LOGIN_URL": "http://127.0.0.1:1/x"}, lambda t: None, "")
         self.client = self.srv.register({"redirect_uris": ["http://127.0.0.1:5000/cb"]})
         self.flood = self.srv.register({"redirect_uris": ["http://127.0.0.1:5000/cb"]})
 
@@ -276,7 +276,7 @@ class SandboxServiceSurvivesAFailedStart(unittest.TestCase):
         shutil.copy(os.path.join(ROOT, "sandbox", "socket-server.mjs"), folder)
         sock_path = os.path.join(tmp, "s.sock")
         proc = subprocess.Popen(["node", os.path.join(folder, "socket-server.mjs")], stderr=subprocess.PIPE,
-                                env={**os.environ, "KB_SANDBOX_SOCKET": sock_path})
+                                env={**os.environ, "KI_SANDBOX_SOCKET": sock_path})
         self.addCleanup(lambda: (proc.kill(), proc.wait()))
         for _ in range(100):
             if os.path.exists(sock_path):
@@ -303,7 +303,7 @@ class SandboxServiceSurvivesAFailedStart(unittest.TestCase):
 class LocalMcpMessages(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        import kb_api
+        import ki_api
         cls.calls = []
 
         def fake_call(name, args, allowed=None, caller=None):
@@ -311,9 +311,9 @@ class LocalMcpMessages(unittest.TestCase):
             if args.get("symbol") == "boom":
                 raise TypeError("broken")
             return "ok"
-        cls.p = mock.patch.object(kb_core, "call_tool", fake_call)
+        cls.p = mock.patch.object(ki_core, "call_tool", fake_call)
         cls.p.start()
-        cls.srv = serve(ThreadingHTTPServer(("127.0.0.1", 0), kb_api.make_handler("127.0.0.1", None)))
+        cls.srv = serve(ThreadingHTTPServer(("127.0.0.1", 0), ki_api.make_handler("127.0.0.1", None)))
         cls.port = cls.srv.server_address[1]
 
     @classmethod
@@ -374,11 +374,11 @@ class BatchLimits(unittest.TestCase):
         self.assertEqual(answers[-1]["error"]["code"], -32000)
         self.assertEqual(len(answers), 10)
 
-    def test_kb_http_refuses_a_long_batch(self):
-        with mock.patch.object(kb_core, "tools", side_effect=AssertionError("ran")):
+    def test_ki_http_refuses_a_long_batch(self):
+        with mock.patch.object(ki_core, "tools", side_effect=AssertionError("ran")):
             status, body = mcp_rpc.handle_payload(
                 [{"jsonrpc": "2.0", "id": i, "method": "tools/list"} for i in range(mcp_rpc.MAX_BATCH + 1)],
-                lambda m: kb_http.handle_message(m, kb_http.Identity({"name": "ann"}, ["api"])))
+                lambda m: ki_http.handle_message(m, ki_http.Identity({"name": "ann"}, ["api"])))
         self.assertEqual(status, 400)
 
 
@@ -435,17 +435,17 @@ class LoopbackRequestsCount(unittest.TestCase):
             cls.bodies.append(body)
             return 401, {"message": "Wrong user name or password."}
         access = types.SimpleNamespace(login=login, permissions=lambda token, projects, core: (401, {}))
-        cls.patches = [mock.patch.object(kb_core, "KB", cls.tmp.name),
-                       mock.patch.object(kb_core, "PROJECTS", {"api": []}),
-                       mock.patch.object(kb_core, "warm_qmd", lambda: None)]
+        cls.patches = [mock.patch.object(ki_core, "KI", cls.tmp.name),
+                       mock.patch.object(ki_core, "PROJECTS", {"api": []}),
+                       mock.patch.object(ki_core, "warm_qmd", lambda: None)]
         for p in cls.patches:
             p.start()
-        auth = kb_http.Authenticator(url="http://127.0.0.1:1/unset", ttl=0)
-        env = {"KB_LOGIN_URL": "http://127.0.0.1:1/unset"}
-        cls.srv = kb_http.make_server("127.0.0.1", 0, auth, None, oauth_env=env, admins={"ann"}, access=access)
+        auth = ki_http.Authenticator(url="http://127.0.0.1:1/unset", ttl=0)
+        env = {"KI_LOGIN_URL": "http://127.0.0.1:1/unset"}
+        cls.srv = ki_http.make_server("127.0.0.1", 0, auth, None, oauth_env=env, admins={"ann"}, access=access)
         cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
         auth.url = f"{cls.base}/local/permissions"
-        env["KB_LOGIN_URL"] = f"{cls.base}/local/login"
+        env["KI_LOGIN_URL"] = f"{cls.base}/local/login"
         serve(cls.srv)
 
     @classmethod
@@ -486,7 +486,7 @@ class LoopbackRequestsCount(unittest.TestCase):
         self.assertEqual([b["ip"] for b in self.bodies], ["9.9.9.9", "8.8.8.8"])
 
     def test_a_guessed_self_header_does_not_help(self):
-        got = [self.post("/local/login", {"username": "ann", "password": "x"}, {"X-KB-Self": "guess"})
+        got = [self.post("/local/login", {"username": "ann", "password": "x"}, {"X-KI-Self": "guess"})
                for _ in range(4)]
         self.assertEqual(got[-1], 429)
 
@@ -494,19 +494,19 @@ class LoopbackRequestsCount(unittest.TestCase):
 # ------------------------------------------------------------------------------------------ 13
 class TokenAdmission(unittest.TestCase):
     def test_checks_at_once_are_bounded(self):
-        auth = kb_http.Authenticator(url="http://x", ttl=60, max_checks=2, check_wait=0.05)
+        auth = ki_http.Authenticator(url="http://x", ttl=60, max_checks=2, check_wait=0.05)
         gate = threading.Event()
 
         def slow(token):
             gate.wait(5)
-            return kb_http.AuthError(401, "no")
+            return ki_http.AuthError(401, "no")
         with mock.patch.object(auth, "_ask", side_effect=slow):
-            threads = [threading.Thread(target=lambda t=t: self.assertRaises(kb_http.AuthError, auth.check,
+            threads = [threading.Thread(target=lambda t=t: self.assertRaises(ki_http.AuthError, auth.check,
                                                                               f"Bearer tok{t}")) for t in range(2)]
             for t in threads:
                 t.start()
             time.sleep(0.1)
-            with self.assertRaises(kb_http.AuthError) as e:
+            with self.assertRaises(ki_http.AuthError) as e:
                 auth.check("Bearer third")
             gate.set()
             for t in threads:
@@ -514,18 +514,18 @@ class TokenAdmission(unittest.TestCase):
         self.assertEqual(e.exception.status, 503)
 
     def test_a_malformed_token_never_reaches_the_webhook(self):
-        auth = kb_http.Authenticator(url="http://x", ttl=60)
+        auth = ki_http.Authenticator(url="http://x", ttl=60)
         with mock.patch.object(auth, "_ask", side_effect=AssertionError("asked")):
             for bad in ("x" * 5000, "abc\x01def", "abécd"):
-                with self.assertRaises(kb_http.AuthError) as e:
+                with self.assertRaises(ki_http.AuthError) as e:
                     auth.check(f"Bearer {bad}")
                 self.assertEqual(e.exception.status, 401)
 
     def test_a_refusal_is_cached(self):
-        auth = kb_http.Authenticator(url="http://x", ttl=60)
-        with mock.patch.object(auth, "_ask", return_value=kb_http.AuthError(401, "no")) as ask:
+        auth = ki_http.Authenticator(url="http://x", ttl=60)
+        with mock.patch.object(auth, "_ask", return_value=ki_http.AuthError(401, "no")) as ask:
             for _ in range(3):
-                with self.assertRaises(kb_http.AuthError):
+                with self.assertRaises(ki_http.AuthError):
                     auth.check("Bearer random")
         self.assertEqual(ask.call_count, 1)
 
@@ -555,16 +555,16 @@ class AccessTokenLifetime(unittest.TestCase):
         self.srv.revoke(self.client["client_id"])
         self.assertIsNone(self.srv.resolve(tok["access_token"]))
 
-    def test_kb_http_checks_the_upstream_token_and_refuses_an_ended_one(self):
-        auth = kb_http.Authenticator(url="http://x", ttl=0)
+    def test_ki_http_checks_the_upstream_token_and_refuses_an_ended_one(self):
+        auth = ki_http.Authenticator(url="http://x", ttl=0)
         auth.access_tokens = self.srv.resolve
         tok = self.srv._issue("UPSTREAM", self.client["client_id"], "ann")
         seen = []
         with mock.patch.object(auth, "_ask", side_effect=lambda t: seen.append(t) or
-                               kb_http.Identity({"name": "ann"}, ["api"])):
+                               ki_http.Identity({"name": "ann"}, ["api"])):
             auth.check(f"Bearer {tok['access_token']}")
             self.clock[0] += oauth.TOKEN_TTL + 1
-            with self.assertRaises(kb_http.AuthError) as e:
+            with self.assertRaises(ki_http.AuthError) as e:
                 auth.check(f"Bearer {tok['access_token']}")
         self.assertEqual((seen, e.exception.status), (["UPSTREAM"], 401))
 
@@ -584,8 +584,8 @@ class McpJsonMode(unittest.TestCase):
         def replace(src, dst):
             modes.append(stat.S_IMODE(os.stat(src).st_mode))
             return real(src, dst)
-        with mock.patch.object(kb_login.os, "replace", side_effect=replace):
-            kb_login.write_mcp_json(path, "secret", "https://kb.example/mcp")
+        with mock.patch.object(ki_login.os, "replace", side_effect=replace):
+            ki_login.write_mcp_json(path, "secret", "https://ki.example/mcp")
         self.assertEqual(modes, [0o600])
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
         self.assertEqual(sorted(os.listdir(tmp.name)), [".mcp.json"])

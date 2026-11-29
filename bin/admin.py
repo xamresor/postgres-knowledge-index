@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""The admin pages of the shared server (bin/kb-http): /admin.
+"""The admin pages of the shared server (bin/ki-http): /admin.
 
-Who: the users named in KB_ADMINS (comma-separated) or, without it, in `<data>/admins.txt` (one name
+Who: the users named in KI_ADMINS (comma-separated) or, without it, in `<data>/admins.txt` (one name
 per line), matched against the `uname`, `username`, `name`, `id` or `uid` the permission webhook
 returns. An access plugin with a `role()` function (contrib/users) names its own admins and members
 instead. Nobody else sees anything, not even that the page exists (404). No admin names and no access
@@ -11,7 +11,7 @@ Sign-in: the same login as the browser sign-in of MCP clients (user name, passwo
 code, through the login webhook). The token is checked like any tool call; then a session cookie
 (random, HttpOnly, Secure behind TLS, SameSite=Strict; 15 minutes without a request, 8 hours at most)
 stands for it. Every request checks
-the token of the session again (cached KB_AUTH_CACHE_SECONDS): a removed token or a new password ends
+the token of the session again (cached KI_AUTH_CACHE_SECONDS): a removed token or a new password ends
 the session, and a lost admin right ends the admin pages. Every form carries the session's own CSRF
 token. Pages are plain HTML, no scripts. The password pages have an attempt limit (Throttle).
 
@@ -20,13 +20,18 @@ What it shows and does:
     helpers and their memory, cursors and sign-in clients in use, problems the build found;
   * usage: calls per tool, per day, per user, the slowest tools;
   * sign-in clients: the registered MCP clients; revoking one ends its refresh tokens;
-  * rebuild: starts `bin/kb-refresh --force` (once at a time);
+  * rebuild: starts `bin/ki-refresh --force` (once at a time);
   * settings: the add-on switches (`<data>/addons.json`) and the settings of bin/settings.py.
 
-The pages are part of the core, not an add-on: kb-http shows them when there are admins, kb-api on
+The pages are part of the core, not an add-on: ki-http shows them when there are admins, ki-api on
 loopback without a token.
+
+With KI_DATABASE_URL set the build history, the index history and the usage rows are read from Postgres
+(bin/pg_state.py), and the storage panel shows the size of each table group. A database that is down
+gives every page that reads it a plain message instead of its content; tool calls go on.
 """
 from __future__ import annotations
+import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import hashlib
 import html
@@ -43,22 +48,22 @@ import zipfile
 from collections import OrderedDict, deque
 
 import addons  # noqa: E402
-import kb_core
+import ki_core
 import warm
 
 SESSION_TTL = 8 * 3600   # a session of the pages ends after this, whatever the person does
-try:                     # ... and earlier after this time without a request (KB_ADMIN_SESSION_IDLE, seconds)
-    SESSION_IDLE = max(60, int(os.environ.get("KB_ADMIN_SESSION_IDLE") or 900))
+try:                     # ... and earlier after this time without a request (KI_ADMIN_SESSION_IDLE, seconds)
+    SESSION_IDLE = max(60, int(os.environ.get("KI_ADMIN_SESSION_IDLE") or 900))
 except ValueError:
     SESSION_IDLE = 900
-COOKIE = "kb_admin"
+COOKIE = "ki_admin"
 ID_FIELDS = ("uname", "username", "name", "id", "uid")   # to show and to find a user
-# The fields that may make a user an admin (KB_ADMINS, admins.txt): stable, unique identifiers only. The
+# The fields that may make a user an admin (KI_ADMINS, admins.txt): stable, unique identifiers only. The
 # display `name` is not one of them: a webhook that lets a person choose the own name ("roman") must not
 # make that person an admin.
 ADMIN_FIELDS = ("uname", "username", "id", "uid")
 
-# The one script an admin page may run (the CSP allows it by its hash, kb-http): a "choose a password"
+# The one script an admin page may run (the CSP allows it by its hash, ki-http): a "choose a password"
 # link carries its one-time value in the fragment (#t=...), which no access log sees; this copies it into
 # the form field `t` and takes it out of the address bar.
 FRAGMENT_SCRIPT = ("<script>(function(){var m=/^#t=([A-Za-z0-9_-]+)$/.exec(location.hash);if(!m)return;"
@@ -75,13 +80,13 @@ def script_hash(tag: str = FRAGMENT_SCRIPT) -> str:
 
 
 def admins(env: dict | None = None) -> set[str]:
-    """KB_ADMINS (comma-separated), else `<data>/admins.txt` (one name per line, `#` comments): the
+    """KI_ADMINS (comma-separated), else `<data>/admins.txt` (one name per line, `#` comments): the
     file lets an operator name admins without editing the service unit."""
     env = os.environ if env is None else env
-    names = [a for a in env.get("KB_ADMINS", "").split(",") if a.strip()]
+    names = [a for a in env.get("KI_ADMINS", "").split(",") if a.strip()]
     if not names:
         try:
-            with open(os.path.join(kb_core.KB, "admins.txt"), encoding="utf-8") as f:
+            with open(os.path.join(ki_core.KI, "admins.txt"), encoding="utf-8") as f:
                 names = [ln.split("#", 1)[0] for ln in f]
         except OSError:
             names = []
@@ -101,7 +106,7 @@ class Sessions:
         self.idle = SESSION_IDLE if idle is None else idle
         self.items: dict[str, dict] = {}
         self.lock = threading.Lock()
-        # (token) -> None, called when a session ends (sign-out, expiry, an admin change): kb-http ends the
+        # (token) -> None, called when a session ends (sign-out, expiry, an admin change): ki-http ends the
         # sign-in token behind it in the access plugin. Called outside the lock; never raises.
         self.on_end = None
 
@@ -114,7 +119,7 @@ class Sessions:
                     pass
 
     def create(self, user: dict, token: str, admin: bool = True) -> str:
-        """`admin` False: a person of the KB's own users who may open only the own tokens page."""
+        """`admin` False: a person of the KI's own users who may open only the own tokens page."""
         sid = secrets.token_urlsafe(32)
         with self.lock:
             gone = self._expire()
@@ -236,17 +241,17 @@ def _env_int(name: str, default: int) -> int:
 
 
 def login_throttle() -> Throttle:
-    """KB_LOGIN_LIMIT attempts per client address (20) in KB_LOGIN_WINDOW seconds (300), at /admin/login,
-    /authorize and /local/login. Over KB_LOGIN_LIMIT_ALL attempts of all addresses (2000) each address gets
+    """KI_LOGIN_LIMIT attempts per client address (20) in KI_LOGIN_WINDOW seconds (300), at /admin/login,
+    /authorize and /local/login. Over KI_LOGIN_LIMIT_ALL attempts of all addresses (2000) each address gets
     Throttle.BUSY_PER_IP. 0 = no limit."""
-    return Throttle(_env_int("KB_LOGIN_LIMIT", 20), _env_int("KB_LOGIN_LIMIT_ALL", 2000),
-                    _env_int("KB_LOGIN_WINDOW", 300))
+    return Throttle(_env_int("KI_LOGIN_LIMIT", 20), _env_int("KI_LOGIN_LIMIT_ALL", 2000),
+                    _env_int("KI_LOGIN_WINDOW", 300))
 
 
 def register_throttle() -> Throttle:
-    """KB_OAUTH_REGISTER_LIMIT client registrations per address (20) per hour. Over
-    KB_OAUTH_REGISTER_LIMIT_ALL of all addresses (2000) each address gets Throttle.BUSY_PER_IP. 0 = no limit."""
-    return Throttle(_env_int("KB_OAUTH_REGISTER_LIMIT", 20), _env_int("KB_OAUTH_REGISTER_LIMIT_ALL", 2000), 3600)
+    """KI_OAUTH_REGISTER_LIMIT client registrations per address (20) per hour. Over
+    KI_OAUTH_REGISTER_LIMIT_ALL of all addresses (2000) each address gets Throttle.BUSY_PER_IP. 0 = no limit."""
+    return Throttle(_env_int("KI_OAUTH_REGISTER_LIMIT", 20), _env_int("KI_OAUTH_REGISTER_LIMIT_ALL", 2000), 3600)
 
 
 _rebuild_lock = threading.Lock()
@@ -254,10 +259,10 @@ _rebuild_proc: subprocess.Popen | None = None
 
 
 def building(lock_file: str | None = None) -> bool:
-    """True while a build holds logs/update.lock. bin/kb-refresh keeps the file and takes a flock on it,
+    """True while a build holds logs/update.lock. bin/ki-refresh keeps the file and takes a flock on it,
     so the file alone says nothing: a free flock means no build runs."""
     import fcntl
-    lock_file = lock_file or os.path.join(kb_core.KB, "logs", "update.lock")
+    lock_file = lock_file or os.path.join(ki_core.KI, "logs", "update.lock")
     try:
         fd = os.open(lock_file, os.O_RDONLY)
     except OSError:
@@ -275,12 +280,12 @@ def building(lock_file: str | None = None) -> bool:
         os.close(fd)
 
 
-REFRESH_BUSY = 75     # the exit code of `kb-refresh --force` when another build holds the lock
+REFRESH_BUSY = 75     # the exit code of `ki-refresh --force` when another build holds the lock
 REBUILD_WAIT = 3.0    # seconds to wait for the started build to confirm that it took the lock
 
 
 def _acked(ack: str, pid: int) -> bool:
-    """True when kb-refresh wrote its own pid into the ack file: it holds the lock and builds."""
+    """True when ki-refresh wrote its own pid into the ack file: it holds the lock and builds."""
     try:
         with open(ack, encoding="utf-8") as f:
             return f.read().strip() == str(pid)
@@ -290,25 +295,25 @@ def _acked(ack: str, pid: int) -> bool:
 
 def rebuild(script: str | None = None) -> str:
     """Start one forced rebuild in the background; refuse while one runs. The lock covers the check and
-    the start, and the last started process counts as running until it ends: kb-refresh takes the flock
+    the start, and the last started process counts as running until it ends: ki-refresh takes the flock
     a moment after it starts, and a second click in that moment must not start a second build.
 
     A build of cron can take the lock between the check and the start, so a held lock says nothing
-    about this child. The child itself confirms: kb-refresh writes its pid into the file
-    KB_REFRESH_ACK once it holds the lock and starts the build. The page waits up to REBUILD_WAIT
+    about this child. The child itself confirms: ki-refresh writes its pid into the file
+    KI_REFRESH_ACK once it holds the lock and starts the build. The page waits up to REBUILD_WAIT
     seconds for that line, or for the child to exit (75: another build runs; another code: it stopped)."""
     global _rebuild_proc
     with _rebuild_lock:
         if building() or (_rebuild_proc is not None and _rebuild_proc.poll() is None):
             return "A build is already running."
-        script = script or os.path.join(os.path.dirname(os.path.abspath(__file__)), "kb-refresh")
-        logs = os.path.join(kb_core.KB, "logs")
+        script = script or os.path.join(os.path.dirname(os.path.abspath(__file__)), "ki-refresh")
+        logs = os.path.join(ki_core.KI, "logs")
         fd, ack = tempfile.mkstemp(prefix=".rebuild-ack.", dir=logs if os.path.isdir(logs) else None)
         os.close(fd)
         try:
             proc = _rebuild_proc = subprocess.Popen(
-                [script, "--force"], cwd=kb_core.KB, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                start_new_session=True, env={**os.environ, "KB_REFRESH_ACK": ack})
+                [script, "--force"], cwd=ki_core.KI, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True, env={**os.environ, "KI_REFRESH_ACK": ack})
             end = time.monotonic() + REBUILD_WAIT
             started = False
             while time.monotonic() < end and proc.poll() is None:
@@ -331,6 +336,53 @@ def rebuild(script: str | None = None) -> str:
         return f"The rebuild stopped at once (exit code {code}). The status page shows the build log."
     return (f"The rebuild did not confirm its start within {REBUILD_WAIT:g} s. "
             "The status page shows whether it runs.")
+
+
+# ---------------------------------------------------------------------------------- Postgres
+def _pg() -> bool:
+    return bool(os.environ.get("KI_DATABASE_URL", "").strip())
+
+
+def _outage(e: BaseException) -> bool:
+    """True for the error of a database that is down (pg_state.Unavailable), in Postgres mode only."""
+    if not _pg() or not isinstance(e, OSError):
+        return False
+    import pg_state
+    return isinstance(e, pg_state.Unavailable)
+
+
+def _db_down() -> str:
+    """'' when the database answers (or the state is in files), else why it does not."""
+    if not _pg():
+        return ""
+    import pg_state
+    try:
+        with pg_state.session() as db:
+            db.execute("SELECT 1")
+        return ""
+    except OSError as e:
+        return str(e)
+
+
+def _outage_note(why: str) -> str:
+    return (f'<div class="note bad">{esc(why[:1].upper() + why[1:])}. Tool calls go on; this page shows what '
+            f'it can without it and comes back when the database does.</div>') if why else ""
+
+
+def _outage_page(title: str, tab: str):
+    """A page builder that reads the database: when it is down, a page with the reason, not a broken
+    connection."""
+    def wrap(fn):
+        def inner(base: str, csrf: str, *args, **kwargs) -> bytes:
+            try:
+                return fn(base, csrf, *args, **kwargs)
+            except OSError as e:
+                if not _outage(e):
+                    raise
+                return page(title, f"<main>{_outage_note(str(e))}</main>", base, tab, csrf)
+        inner.__name__, inner.__doc__ = fn.__name__, fn.__doc__
+        return inner
+    return wrap
 
 
 # ---------------------------------------------------------------------------------- facts
@@ -357,7 +409,7 @@ _graph_counts: dict = {}
 
 
 def graph_facts() -> dict:
-    g = kb_core.GRAPH
+    g = ki_core.GRAPH
     try:
         st = os.stat(g)
     except OSError:
@@ -380,27 +432,40 @@ def graph_facts() -> dict:
 
 
 def status(oauth_server) -> dict:
-    logs = os.path.join(kb_core.KB, "logs")
-    builds = _tail(os.path.join(logs, "refresh.log"), 8)
+    logs = os.path.join(ki_core.KI, "logs")
+    db_down = _db_down()
+    if _pg():
+        builds = [] if db_down else _pg_tail("refresh", 8)
+    else:
+        builds = _tail(os.path.join(logs, "refresh.log"), 8)
     helpers = []
     for name, w in (("graph worker", warm._graph), ("qmd", warm._qmd)):
         proc = getattr(w, "proc", None) if w else None
         alive = proc is not None and proc.poll() is None
         helpers.append((name, "running" if alive else "not started", _rss_mb(proc.pid) if alive else None))
     return {
-        "version": kb_core.VERSION, "contract": kb_core.API_CONTRACT, "graph": graph_facts(),
+        "version": ki_core.VERSION, "contract": ki_core.API_CONTRACT, "graph": graph_facts(),
         "builds": builds, "failed": [b for b in builds if "exit=0" not in b],
         "building": building(os.path.join(logs, "update.lock")),
         "helpers": helpers, "server_mb": _rss_mb(os.getpid()),
-        "cursors": len(kb_core.CURSORS.items),
+        "cursors": len(ki_core.CURSORS.items),
         "clients": len(oauth_server.clients) if oauth_server else 0,
         "problems": _problems_line(),
+        "db_down": db_down,
     }
+
+
+def _pg_tail(kind: str, n: int) -> list[str]:
+    import pg_state
+    try:
+        return pg_state.tail(kind, n)
+    except pg_state.Unavailable:
+        return []
 
 
 def _problems_line() -> str:
     try:
-        return kb_core.call_tool("problems", {}).split("\n", 1)[0]
+        return ki_core.call_tool("problems", {}).split("\n", 1)[0]
     except Exception:  # noqa: BLE001 - the page must render without the index
         return "(problems index not built)"
 
@@ -419,8 +484,7 @@ header{background:var(--top);border-bottom:1px solid var(--line);height:52px;pad
 header .brand{font-weight:700;font-size:16px;color:var(--ink)}header nav{display:flex;gap:22px;height:100%}
 header nav a{color:var(--ink2);display:flex;align-items:center;border-bottom:2px solid transparent;padding-top:2px}
 header nav a.on{color:var(--ink);font-weight:600;border-bottom-color:var(--accent)}
-.wait{display:inline-block;min-width:18px;padding:0 5px;margin-left:4px;border-radius:9px;background:#f2c200;color:#1c1917;
-font-size:11px;font-weight:600;line-height:18px;text-align:center}header nav a:hover{text-decoration:none;color:var(--ink)}
+header nav a:hover{text-decoration:none;color:var(--ink)}
 header .right{margin-left:auto;display:flex;gap:8px;align-items:center}
 main{padding:20px 24px 32px;max-width:1440px;margin:0 auto}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:3px;margin-bottom:16px;min-width:0}
@@ -465,9 +529,9 @@ def esc(x) -> str:
     return html.escape(str(x))
 
 
-# The access plugin the server started with (kb-http sets it once in make_server). The pages show its tabs
+# The access plugin the server started with (ki-http sets it once in make_server). The pages show its tabs
 # and links, not the plugin that addons.json names now: a switch takes effect after a restart, and the
-# pages must not change before the server does. Unset (kb-api, a test without a server): read addons.json.
+# pages must not change before the server does. Unset (ki-api, a test without a server): read addons.json.
 UNSET = object()
 _access = UNSET
 
@@ -484,50 +548,30 @@ def access():
     return plugins.access(addons.enabled())
 
 
-# How many asked questions wait for a label: the yellow mark beside the Questions tab on every page.
-# The server sets the source once (`set_badge_source`); without one there is no mark.
-_badge_source = None
-
-
-def set_badge_source(fn) -> None:
-    global _badge_source
-    _badge_source = fn
-
-
-def _waiting() -> int:
-    try:
-        return int(_badge_source()) if _badge_source else 0
-    except Exception:  # noqa: BLE001 - a broken counter must not break every admin page
-        return 0
-
-
 def page(title: str, body: str, base: str = "", tab: str = "", csrf: str = "", right: str = "",
          member: bool = False) -> bytes:
     """`member`: the signed-in person is no admin and sees only the own tokens and the how-to."""
     nav = ""
     if csrf:
-        tabs = [("Status", ""), ("Index", "/index"), ("Usage", "/usage"), ("Questions", "/questions"),
+        tabs = [("Status", ""), ("Index", "/index"), ("Usage", "/usage"),
                 ("Audit", "/audit"), ("Clients", "/clients"), ("Settings", "/settings"), ("How to", "/howto")]
         if not addons.on("audit"):
             tabs.remove(("Audit", "/audit"))
-        if not addons.on("questions"):
-            tabs.remove(("Questions", "/questions"))
+        import feedback
+        if feedback.enabled():
+            tabs.insert(-1, ("Feedback", "/feedback"))
         extra = getattr(access(), "TABS", None) or []  # the access plugin's own pages
         for label, path, _who in extra:
             tabs.insert(-1, (label, path))
         if member:
             tabs = [(label, path) for label, path, who in extra if who == "member"] + [("How to", "/howto")]
-        waiting = _waiting() if addons.on("questions") else 0
-        mark = (f' <span class="wait" title="{waiting} question{"s" if waiting != 1 else ""} without a label">'
-                f'{waiting}</span>') if waiting else ""
-        links = "".join(f'<a href="{base}/admin{p}" class="{"on" if tab == t else ""}">{t}'
-                        f'{mark if t == "Questions" else ""}</a>' for t, p in tabs)
-        nav = (f'<header><span class="brand">KB admin</span><nav>{links}</nav><div class="right">{right}'
+        links = "".join(f'<a href="{base}/admin{p}" class="{"on" if tab == t else ""}">{t}</a>' for t, p in tabs)
+        nav = (f'<header><span class="brand">KI admin</span><nav>{links}</nav><div class="right">{right}'
                f'<form method="post" action="{base}/admin/logout"><input type="hidden" name="csrf" '
                f'value="{esc(csrf)}"><button>Sign out</button></form></div></header>')
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width, initial-scale=1"><title>{esc(title)}</title>'
-            f'<style>{STYLE}</style></head><body>{nav}{body}<footer class="src"><a href="{esc(kb_core.SOURCE_URL)}">'
+            f'<style>{STYLE}</style></head><body>{nav}{body}<footer class="src"><a href="{esc(ki_core.SOURCE_URL)}">'
             f'Source</a> · AGPL-3.0-or-later</footer></body></html>').encode()
 
 
@@ -547,9 +591,9 @@ def login_page(base: str, step: str = "password", lid: str = "", error: str = ""
                   'autocomplete="current-password" required>')
     forgot = (f'<p><a href="{base}/admin/forgot">Forgot the password?</a></p>'
               if "/forgot" in (getattr(access(), "PUBLIC", None) or []) else "")
-    body = (f'<main class="login">' + panel("KB admin · sign in", f'{err}<form method="post" action="{base}/admin/login">'
+    body = (f'<main class="login">' + panel("KI admin · sign in", f'{err}<form method="post" action="{base}/admin/login">'
             f'{fields}<p><button class="primary">Sign in</button></p></form>{forgot}') + '</main>')
-    return page("KB admin · sign in", body)
+    return page("KI admin · sign in", body)
 
 
 def status_page(base: str, csrf: str, s: dict, user: dict, note: str = "") -> bytes:
@@ -562,7 +606,7 @@ def status_page(base: str, csrf: str, s: dict, user: dict, note: str = "") -> by
     rebuild_btn = ("<p>A build is running.</p>" if s["building"] else
                    f'<form method="post" action="{base}/admin/rebuild"><input type="hidden" name="csrf" '
                    f'value="{esc(csrf)}"><button class="primary">Rebuild now</button></form>')
-    body = (f'<main>{f"<div class=note>{esc(note)}</div>" if note else ""}'
+    body = (f'<main>{f"<div class=note>{esc(note)}</div>" if note else ""}{_outage_note(s.get("db_down", ""))}'
             f'<section class=panel><h2>Knowledge base</h2><div class=body><table>'
             f'<tr><th>Version</th><td>{esc(s["version"])} (tool contract {esc(s["contract"])})</td></tr>'
             f'<tr><th>Graph</th><td>built {esc(g.get("built"))}, {esc(g.get("nodes"))} nodes, '
@@ -576,15 +620,16 @@ def status_page(base: str, csrf: str, s: dict, user: dict, note: str = "") -> by
             f'<section class=panel><h2>Builds{" — <span class=bad>last failed</span>" if s["failed"] and s["builds"] and "exit=0" not in s["builds"][-1] else ""}</h2>'
             f'<div class=body><table>{builds}</table><p></p>{rebuild_btn}</div></section>'
             f'<section class=panel><h2>Warm helpers</h2><div class=body><table>{helpers}</table></div></section></main>')
-    return page("KB admin", body, base, "Status", csrf)
+    return page("KI admin", body, base, "Status", csrf)
 
 
+@_outage_page("KI admin · audit", "Audit")
 def audit_page(base: str, csrf: str, usage, query: dict | None = None) -> bytes:
     """Who did what: sign-ins and admin actions, then every tool call with its user, projects, argument,
     time and outcome. Filters by user, tool and errors are links (no scripts)."""
     query = query or {}
     if usage is None or not hasattr(usage, "calls"):
-        return page("KB admin · audit", '<main>' + panel("Audit", '<p class="muted">usage counting is off</p>')
+        return page("KI admin · audit", '<main>' + panel("Audit", '<p class="muted">usage counting is off</p>')
                     + '</main>', base, "Audit", csrf)
     user, tool = str(query.get("user", "")), str(query.get("tool", ""))
     errors = query.get("errors") in ("1", "true", "on")
@@ -618,7 +663,7 @@ def audit_page(base: str, csrf: str, usage, query: dict | None = None) -> bytes:
                     + (call_rows or '<tr><td colspan="7" class="muted">none</td></tr>') + '</table>',
                     "the last 200, kept 90 days")
             + '</div></main>')
-    return page("KB admin · audit", body, base, "Audit", csrf)
+    return page("KI admin · audit", body, base, "Audit", csrf)
 
 
 def client_users(c: dict) -> str:
@@ -631,33 +676,39 @@ def client_users(c: dict) -> str:
 
 
 # The files that the how-to page offers for download: the published name -> the source path under the
-# root of the KB and the media type. A fixed list, so a name in the URL never reaches the file system.
+# root of the KI and the media type. A fixed list, so a name in the URL never reaches the file system.
 HOWTO_FILES = {
-    "kb.md": ("skills/kb/SKILL.md", "text/markdown; charset=utf-8"),
+    "ki.md": ("skills/ki/SKILL.md", "text/markdown; charset=utf-8"),
     "doc-organization.md": ("skills/doc-organization/SKILL.md", "text/markdown; charset=utf-8"),
-    "kb-reminder.py": ("skills/kb/install/kb-reminder.py", "text/x-python; charset=utf-8"),
-    "kb-guard.py": ("skills/kb/install/kb-guard.py", "text/x-python; charset=utf-8"),
+    "ki-reminder.py": ("skills/ki/install/ki-reminder.py", "text/x-python; charset=utf-8"),
+    "ki-guard.py": ("skills/ki/install/ki-guard.py", "text/x-python; charset=utf-8"),
 }
 
 
 # One download with everything of "Set up Claude Code": the folders as ~/.claude (or .claude/ of a repository)
 # holds them, and install.py that copies them and merges the hook and the CLAUDE.md rule.
-HOWTO_BUNDLE = "kb-claude-setup.zip"
+HOWTO_BUNDLE = "ki-claude-setup.zip"
 HOWTO_BUNDLE_FILES = {
-    "skills/kb/SKILL.md": "kb.md",
+    "skills/ki/SKILL.md": "ki.md",
     "skills/doc-organization/SKILL.md": "doc-organization.md",
-    "hooks/kb-reminder.py": "kb-reminder.py",
-    "hooks/kb-guard.py": "kb-guard.py",
+    "hooks/ki-reminder.py": "ki-reminder.py",
+    "hooks/ki-guard.py": "ki-guard.py",
 }
 
-# The tools that the guard hook checks: a search with no kb call before it is refused.
+# The tools that the guard hook checks: a search with no ki call before it is refused.
 GUARD_MATCHER = "Grep|Glob|Agent|Task"
 
 CLAUDE_MD_RULE = ("## Code search\n"
-                  "Start every search of the code with the `kb` skill and its MCP tools, also a search for one "
+                  "Start every search of the code with the `ki` skill and its MCP tools, also a search for one "
                   "word. Go to Grep, Glob or a search sub-agent first only when you already know the file.\n"
-                  "When you delegate a search to a sub-agent, tell it to use the `kb` tools.\n"
+                  "When you delegate a search to a sub-agent, tell it to use the `ki` tools.\n"
                   "The index is as old as its last build: check a claim against the file before you rely on it.")
+# The rule as it read before kb was renamed to ki: install.py replaces it with the new one.
+CLAUDE_MD_KB_RULE = ("## Code search\n"
+                     "Start every search of the code with the `kb` skill and its MCP tools, also a search for one "
+                     "word. Go to Grep, Glob or a search sub-agent first only when you already know the file.\n"
+                     "When you delegate a search to a sub-agent, tell it to use the `kb` tools.\n"
+                     "The index is as old as its last build: check a claim against the file before you rely on it.")
 # The rule of the installers before 2026-11-26. install.py replaces it; a text that a person changed stays.
 CLAUDE_MD_OLD_RULE = ("## Code questions\n"
                       "For \"how does X work\", \"what connects to Y\" and \"what breaks if I change Z\" "
@@ -667,39 +718,107 @@ CLAUDE_MD_OLD_RULE = ("## Code questions\n"
                       "on it.")
 
 INSTALL_PY = r'''#!/usr/bin/env python3
-"""Install the kb skills, the two hooks and the CLAUDE.md rule for Claude Code.
+"""Set up Claude Code for the ki: the skills, the two hooks, the CLAUDE.md rule and the MCP server, then check it.
 
-  python3 install.py                      for yourself: ~/.claude, ~/.claude/CLAUDE.md
-  python3 install.py --project <repo>     for a team: <repo>/.claude, <repo>/CLAUDE.md (commit them)
+  python3 install.py                                   for yourself: ~/.claude, ~/.claude/CLAUDE.md
+  python3 install.py --project <repo>                  for a team: <repo>/.claude, <repo>/CLAUDE.md (commit them)
+  ... --mcp-command ki-mcp                             register a local KI (uv tool install knowledge-index)
+  ... --mcp-url http://127.0.0.1:8899/mcp              register a KI server; the token comes from $KI_TOKEN
+  ... --check                                          check everything above; exit 1 when a part fails
 
-A repeat changes nothing new. Hooks and text that are already there stay.
+A repeat changes nothing new. Hooks, servers and text that are already there stay. On Windows run it with
+`py -3` or `python`; the hooks then use the same interpreter (or name one with --python).
 """
 import argparse
 import json
 import os
 import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FILES = ["skills/kb/SKILL.md", "skills/doc-organization/SKILL.md", "hooks/kb-reminder.py", "hooks/kb-guard.py"]
+FILES = ["skills/ki/SKILL.md", "skills/doc-organization/SKILL.md", "hooks/ki-reminder.py", "hooks/ki-guard.py"]
 RULE = __RULE__
 OLD_RULE = __OLD_RULE__
+KB_RULE = __KB_RULE__
 # event, matcher, script: the reminder on a prompt, the guard before a search.
-HOOKS = [("UserPromptSubmit", None, "kb-reminder.py"), ("PreToolUse", __MATCHER__, "kb-guard.py")]
+HOOKS = [("UserPromptSubmit", None, "ki-reminder.py"), ("PreToolUse", __MATCHER__, "ki-guard.py")]
+SERVER = "ki"
+LEGACY_SERVER = "kb"      # before the rename to ki; an old entry still counts as the server
+LEGACY_HOOKS = ("kb-reminder.py", "kb-guard.py")
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--project", metavar="REPO", help="install into this repository instead of ~/.claude")
-    args = ap.parse_args()
+def default_python() -> str:
+    """The command the hooks run with. Windows has no python3 unless someone made one."""
+    if os.name != "nt":
+        return "python3"
+    return "py -3" if shutil.which("py") else "python"
+
+
+def places(args):
     if args.project:
         root = os.path.abspath(args.project)
-        target, claude_md = os.path.join(root, ".claude"), os.path.join(root, "CLAUDE.md")
-        hooks_dir = "$CLAUDE_PROJECT_DIR/.claude/hooks"
-    else:
-        target = os.path.join(os.path.expanduser("~"), ".claude")
-        claude_md = os.path.join(target, "CLAUDE.md")
-        hooks_dir = "$HOME/.claude/hooks"
+        return root, os.path.join(root, ".claude"), os.path.join(root, "CLAUDE.md"), "$CLAUDE_PROJECT_DIR/.claude/hooks"
+    target = os.path.join(os.path.expanduser("~"), ".claude")
+    return None, target, os.path.join(target, "CLAUDE.md"), "$HOME/.claude/hooks"
 
+
+def read_json(path):
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def write_json(path, data):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+
+
+def server_entry(args):
+    if args.mcp_url:
+        return {"type": "http", "url": args.mcp_url,
+                "headers": {"Authorization": "Bearer ${" + args.token_env + "}"}}
+    return {"command": args.mcp_command}
+
+
+def register(args, root):
+    """The MCP server: .mcp.json of the repository, or the user scope through the claude command."""
+    entry = server_entry(args)
+    if root:
+        path = os.path.join(root, ".mcp.json")
+        data = read_json(path)
+        servers = data.setdefault("mcpServers", {})
+        if servers.get(SERVER) == entry:
+            print("kept    ", path, "(the ki server is there)")
+            return
+        servers[SERVER] = entry
+        write_json(path, data)
+        print("updated ", path, "(ki server)" + (f"; set {args.token_env} in the environment" if args.mcp_url else ""))
+        return
+    claude = shutil.which("claude")
+    if args.mcp_url:
+        token = os.environ.get(args.token_env, "")
+        cmd = ["mcp", "add", "--transport", "http", SERVER, args.mcp_url, "--scope", "user"]
+        if token:
+            cmd += ["--header", f"Authorization: Bearer {token}"]
+    else:
+        cmd = ["mcp", "add", SERVER, "--scope", "user", "--", args.mcp_command]
+    if not claude:
+        print("todo     the claude command is not on PATH; run: claude " + " ".join(cmd))
+        return
+    subprocess.run([claude, "mcp", "remove", SERVER, "--scope", "user"], capture_output=True)
+    done = subprocess.run([claude, *cmd], capture_output=True, text=True)
+    print(("updated " if done.returncode == 0 else "FAILED  ") + " claude " + " ".join(cmd[:4]) + " (user scope)")
+
+
+def install(args):
+    root, target, claude_md, hooks_dir = places(args)
+    python = args.python or default_python()
     for rel in FILES:
         dest = os.path.join(target, rel)
         os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -707,25 +826,29 @@ def main() -> None:
         print("copied  ", dest)
 
     settings_path = os.path.join(target, "settings.json")
-    settings = {}
-    if os.path.exists(settings_path):
-        with open(settings_path, encoding="utf-8") as f:
-            settings = json.load(f)
+    settings = read_json(settings_path)
     added = []
     for event, matcher, script in HOOKS:
         groups = settings.setdefault("hooks", {}).setdefault(event, [])
         if any(script in h.get("command", "") for g in groups for h in g.get("hooks", [])):
             continue
-        group = {"hooks": [{"type": "command", "command": f'python3 "{hooks_dir}/{script}" 2>/dev/null || true'}]}
+        group = {"hooks": [{"type": "command", "command": f'{python} "{hooks_dir}/{script}" 2>/dev/null || true'}]}
         if matcher:
             group = {"matcher": matcher, **group}
         groups.append(group)
         added.append(script)
-    if added:
-        with open(settings_path, "w", encoding="utf-8") as f:
-            json.dump(settings, f, indent=2)
-            f.write("\n")
-        print("updated ", settings_path, "(" + ", ".join(added) + ")")
+    dropped = []
+    for event, groups in list(settings.get("hooks", {}).items()):     # the hooks of the kb days are replaced
+        for g in groups:
+            kept = [h for h in g.get("hooks", []) if not any(old in h.get("command", "") for old in LEGACY_HOOKS)]
+            if len(kept) != len(g.get("hooks", [])):
+                dropped.append(event)
+                g["hooks"] = kept
+        settings["hooks"][event] = [g for g in groups if g.get("hooks")]
+    if added or dropped:
+        write_json(settings_path, settings)
+        print("updated ", settings_path, "(" + ", ".join(added) + (
+            "; the old kb-* hooks are removed" if dropped else "") + ")")
     else:
         print("kept    ", settings_path, "(the hooks are there)")
 
@@ -735,9 +858,9 @@ def main() -> None:
             text = f.read()
     if RULE in text:
         print("kept    ", claude_md, "(the rule is there)")
-    elif OLD_RULE in text:
+    elif OLD_RULE in text or KB_RULE in text:
         with open(claude_md, "w", encoding="utf-8") as f:
-            f.write(text.replace(OLD_RULE, RULE))
+            f.write(text.replace(OLD_RULE, RULE).replace(KB_RULE, RULE))
         print("updated ", claude_md, "(the rule of an older installer is replaced)")
     elif RULE.splitlines()[0] in text or OLD_RULE.splitlines()[0] in text:
         print("kept    ", claude_md, "(it has its own text under the heading of the rule: compare it by hand)")
@@ -746,8 +869,116 @@ def main() -> None:
         with open(claude_md, "a", encoding="utf-8") as f:
             f.write(("\n" if text and not text.endswith("\n") else "") + ("\n" if text else "") + RULE + "\n")
         print("updated ", claude_md)
-    print("Done. Restart Claude Code, then check: /mcp shows kb as connected, and a Grep over the project")
-    print("before any kb call is refused with the text \"kb first\".")
+
+    if args.mcp_url or args.mcp_command:
+        register(args, root)
+    print("Done. Check it: the same command with --check. Then restart Claude Code.")
+
+
+def configured_entry(root):
+    """The ki entry (or the old kb one) Claude Code would load: .mcp.json of the repository, else ~/.claude.json."""
+    def find(servers):
+        return servers.get(SERVER) or servers.get(LEGACY_SERVER)
+    if root:
+        entry = find(read_json(os.path.join(root, ".mcp.json")).get("mcpServers", {}))
+        if entry:
+            return entry
+    try:
+        data = read_json(os.path.join(os.path.expanduser("~"), ".claude.json"))
+    except ValueError:
+        return None
+    return find(data.get("mcpServers", {}))
+
+
+def call_http(entry, token_env):
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    for key, value in (entry.get("headers") or {}).items():
+        headers[key] = value.replace("${" + token_env + "}", os.environ.get(token_env, ""))
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": "version", "arguments": {}}}).encode()
+    req = urllib.request.Request(entry["url"], data=body, headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return resp.read().decode("utf-8", "replace")
+
+
+def call_stdio(entry):
+    lines = [{"jsonrpc": "2.0", "id": 0, "method": "initialize",
+              "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                         "clientInfo": {"name": "ki-install-check", "version": "1"}}},
+             {"jsonrpc": "2.0", "method": "notifications/initialized"},
+             {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "version", "arguments": {}}}]
+    cmd = [entry["command"], *entry.get("args", [])]
+    exe = shutil.which(cmd[0]) or cmd[0]
+    done = subprocess.run([exe, *cmd[1:]], input="".join(json.dumps(m) + "\n" for m in lines),
+                          capture_output=True, text=True, timeout=60, env={**os.environ, **entry.get("env", {})})
+    return done.stdout
+
+
+def check(args):
+    root, target, claude_md, _ = places(args)
+    results = []
+
+    def mark(ok, part, detail=""):
+        results.append(ok)
+        print(("PASS" if ok else "FAIL") + f"  {part}" + (f" — {detail}" if detail else ""))
+
+    mark(os.path.isfile(os.path.join(target, "skills", "ki", "SKILL.md")), "skill", os.path.join(target, "skills"))
+    settings = read_json(os.path.join(target, "settings.json"))
+    commands = " ".join(h.get("command", "") for groups in settings.get("hooks", {}).values()
+                        for g in groups for h in g.get("hooks", []))
+    wired = all(script in commands and os.path.isfile(os.path.join(target, "hooks", script)) for _, _, script in HOOKS)
+    mark(wired, "hooks", "ki-reminder.py and ki-guard.py copied and wired in settings.json")
+    text = open(claude_md, encoding="utf-8").read() if os.path.exists(claude_md) else ""
+    mark(RULE.splitlines()[0] in text, "rule", claude_md)
+
+    entry = configured_entry(root)
+    mark(bool(entry), "mcp config", json.dumps(entry) if entry else "no ki server: install with --mcp-url or --mcp-command")
+
+    guard = os.path.join(target, "hooks", "ki-guard.py")
+    if os.path.isfile(guard):
+        cwd = root or os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp:       # a new session: an empty transcript
+            transcript = os.path.join(tmp, "session.jsonl")
+            open(transcript, "w").close()
+            payload = {"tool_name": "Grep", "tool_input": {"pattern": "x"}, "cwd": cwd, "transcript_path": transcript}
+            out = subprocess.run([sys.executable, guard], input=json.dumps(payload), capture_output=True,
+                                 text=True).stdout
+        mark('"deny"' in out, "guard", "a Grep before any ki call is refused" if '"deny"' in out
+             else "a Grep before any ki call was let through: is the ki server configured?")
+    else:
+        mark(False, "guard", "hooks/ki-guard.py is missing")
+
+    if entry:
+        try:
+            answer = call_http(entry, args.token_env) if entry.get("url") else call_stdio(entry)
+            mark("knowledge-index" in answer, "mcp answers", answer.strip().splitlines()[-1][:160] if answer.strip() else "empty answer")
+        except urllib.error.HTTPError as exc:
+            hint = f"; is {args.token_env} set to the server's token?" if exc.code == 401 else ""
+            mark(False, "mcp answers", f"HTTP {exc.code}{hint}")
+        except Exception as exc:
+            mark(False, "mcp answers", f"{type(exc).__name__}: {exc}")
+    else:
+        mark(False, "mcp answers", "no ki server to ask")
+    print("All parts work. Restart Claude Code to load them." if all(results)
+          else "Some parts fail: fix the FAIL lines and run --check again.")
+    return 0 if all(results) else 1
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--project", metavar="REPO", help="install into this repository instead of ~/.claude")
+    server = ap.add_mutually_exclusive_group()
+    server.add_argument("--mcp-url", metavar="URL", help="register a KI server over HTTP (Docker, shared server)")
+    server.add_argument("--mcp-command", metavar="CMD", help="register a local KI over stdio, e.g. ki-mcp")
+    ap.add_argument("--token-env", default="KI_TOKEN", metavar="NAME",
+                    help="the environment variable that holds the server's token (default KI_TOKEN)")
+    ap.add_argument("--python", metavar="CMD", help="the interpreter command for the hooks (default: python3; "
+                    "on Windows py -3 or python)")
+    ap.add_argument("--check", action="store_true", help="check the setup instead of installing; exit 1 on a failure")
+    args = ap.parse_args()
+    if args.check:
+        sys.exit(check(args))
+    install(args)
 
 
 if __name__ == "__main__":
@@ -766,6 +997,7 @@ def howto_bundle() -> bytes | None:
                 return None
             z.writestr(arc, found[0])
         z.writestr("install.py", (INSTALL_PY.replace("__OLD_RULE__", json.dumps(CLAUDE_MD_OLD_RULE))
+                                  .replace("__KB_RULE__", json.dumps(CLAUDE_MD_KB_RULE))
                                   .replace("__RULE__", json.dumps(CLAUDE_MD_RULE))
                                   .replace("__MATCHER__", json.dumps(GUARD_MATCHER))))
     return buf.getvalue()
@@ -800,8 +1032,8 @@ def _claude_setup(base: str) -> str:
         return {"type": "command", "command": f'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/{script}" 2>/dev/null || true'}
 
     hook = json.dumps({"hooks": {
-        "UserPromptSubmit": [{"hooks": [command("kb-reminder.py")]}],
-        "PreToolUse": [{"matcher": GUARD_MATCHER, "hooks": [command("kb-guard.py")]}]}}, indent=2)
+        "UserPromptSubmit": [{"hooks": [command("ki-reminder.py")]}],
+        "PreToolUse": [{"matcher": GUARD_MATCHER, "hooks": [command("ki-guard.py")]}]}}, indent=2)
     guideline = CLAUDE_MD_RULE
     return panel(
         "Set up Claude Code: skills, hooks, CLAUDE.md",
@@ -811,43 +1043,43 @@ def _claude_setup(base: str) -> str:
         "and the check of step 4 passes. An agent that does this setup for a person does all of it, not only "
         "the connection.</p>"
         f"<p><b>The short way.</b> Download {link(HOWTO_BUNDLE)} (the skills, the hooks and an installer), then:"
-        "<pre>cd ~/Downloads &amp;&amp; unzip -o kb-claude-setup.zip -d kb-claude-setup\n"
-        "python3 kb-claude-setup/install.py                   # for yourself, every project\n"
-        "python3 kb-claude-setup/install.py --project ~/my-repo   # or for a team: commit .claude/ and CLAUDE.md</pre>"
+        "<pre>cd ~/Downloads &amp;&amp; unzip -o ki-claude-setup.zip -d ki-claude-setup\n"
+        "python3 ki-claude-setup/install.py                   # for yourself, every project\n"
+        "python3 ki-claude-setup/install.py --project ~/my-repo   # or for a team: commit .claude/ and CLAUDE.md</pre>"
         "The installer copies the files, adds the hooks to <code>settings.json</code> and the rule to "
         "<code>CLAUDE.md</code>, and keeps what is there. A repeat changes nothing. Then restart Claude Code "
         "(step 4).</p>"
         "<p><b>By hand,</b> the same in steps (once per person or once per repository):</p>"
         "<ol class=steps>"
-        f"<li><b>Install the skills.</b> Download {link('kb.md')} and {link('doc-organization.md')}. "
+        f"<li><b>Install the skills.</b> Download {link('ki.md')} and {link('doc-organization.md')}. "
         "Each file is a <code>SKILL.md</code>: put it in a folder with the name of the skill. For yourself, "
         "in every project:"
-        "<pre>mkdir -p ~/.claude/skills/kb ~/.claude/skills/doc-organization\n"
-        "mv ~/Downloads/kb.md ~/.claude/skills/kb/SKILL.md\n"
+        "<pre>mkdir -p ~/.claude/skills/ki ~/.claude/skills/doc-organization\n"
+        "mv ~/Downloads/ki.md ~/.claude/skills/ki/SKILL.md\n"
         "mv ~/Downloads/doc-organization.md ~/.claude/skills/doc-organization/SKILL.md</pre>"
         "For a whole team, put the same folders in <code>.claude/skills/</code> of the repository and commit "
-        "them. <code>kb</code> tells the agent which tool answers which question. "
+        "them. <code>ki</code> tells the agent which tool answers which question. "
         "<code>doc-organization</code> keeps the docs in the shape that the index reads well.</li>"
-        f"<li><b>Add the two hooks.</b> Download {link('kb-reminder.py')} and {link('kb-guard.py')} to "
+        f"<li><b>Add the two hooks.</b> Download {link('ki-reminder.py')} and {link('ki-guard.py')} to "
         "<code>.claude/hooks/</code> of the repository (or <code>~/.claude/hooks/</code> and change the paths). "
         "Merge this into <code>.claude/settings.json</code>; keep the hooks that are there:"
         f"<pre>{esc(hook)}</pre>"
         "The skill fires only when the agent decides so. With many MCP servers Claude Code also hides the "
-        "<code>kb</code> tools behind its tool search. <code>kb-reminder.py</code> adds a one-line reminder to "
-        "a prompt that asks how code connects. <code>kb-guard.py</code> sets the priority: it refuses a Grep "
-        "or Glob over the project and a search sub-agent until the session calls a <code>kb</code> tool once. "
-        "It refuses nothing when the file is known, inside a sub-agent, or when <code>kb</code> is not "
-        "connected. <code>KB_GUARD=off</code> switches it off; <code>KB_GUARD_PATHS</code> limits it to the "
+        "<code>ki</code> tools behind its tool search. <code>ki-reminder.py</code> adds a one-line reminder to "
+        "a prompt that asks how code connects. <code>ki-guard.py</code> sets the priority: it refuses a Grep "
+        "or Glob over the project and a search sub-agent until the session calls a <code>ki</code> tool once. "
+        "It refuses nothing when the file is known, inside a sub-agent, or when <code>ki</code> is not "
+        "connected. <code>KI_GUARD=off</code> switches it off; <code>KI_GUARD_PATHS</code> limits it to the "
         "folders that the index covers.</li>"
         "<li><b>Add the rule to CLAUDE.md</b> of the repository (or to <code>~/.claude/CLAUDE.md</code>):"
         f"<pre>{esc(guideline)}</pre>"
         "The rule has no \"when the question is hard\" clause on purpose: an agent that may judge a search as "
         "simple goes to Grep. Sub-agents do not see the skill choice of the main session: the rule tells the "
         "main session to pass it on.</li>"
-        "<li><b>Restart Claude Code</b>, then check. <code>/mcp</code> shows <code>kb</code> as connected. "
+        "<li><b>Restart Claude Code</b>, then check. <code>/mcp</code> shows <code>ki</code> as connected. "
         "In a new session, ask for a search (\"where is the sign-in checked?\"): it starts with a "
-        "<code>kb</code> tool. A Grep over the project before any <code>kb</code> call is refused with the "
-        "text \"kb first\".</li></ol>"
+        "<code>ki</code> tool. A Grep over the project before any <code>ki</code> call is refused with the "
+        "text \"ki first\".</li></ol>"
         "<p class=muted>A downloaded file is as new as this server. Download again after an update of the "
         "server.</p>")
 
@@ -855,7 +1087,7 @@ def _claude_setup(base: str) -> str:
 def howto_page(base: str, csrf: str, login_url: str = "", member: bool = False) -> bytes:
     """How a person connects an agent to this server. The addresses come from the request, so the
     commands on the page work when pasted. `login_url` is the public address of the login webhook
-    (KB_PUBLIC_LOGIN_URL): the server itself often reaches the webhook on a loopback address."""
+    (KI_PUBLIC_LOGIN_URL): the server itself often reaches the webhook on a loopback address."""
     mcp = f"{base}/mcp"
     plugin = access()  # an access plugin answers the login at this server itself
     own = bool(getattr(plugin, "TOKENS", False))  # ... and people hold tokens that they make on its pages
@@ -865,12 +1097,12 @@ def howto_page(base: str, csrf: str, login_url: str = "", member: bool = False) 
                    "<p>The shortest way on this server. Sign in to these pages, open \"My tokens\" and make a token "
                    "for this computer. A token lives until you remove it, so there is no sign-in to repeat. Keep "
                    "it out of a file that is in git.</p>"
-                   f'<pre>claude mcp add --transport http kb {esc(mcp)} --scope user --header "Authorization: Bearer &lt;token&gt;"</pre>'
+                   f'<pre>claude mcp add --transport http ki {esc(mcp)} --scope user --header "Authorization: Bearer &lt;token&gt;"</pre>'
                    ) if own else ""
-    entry = json.dumps({"mcpServers": {"kb": {"type": "http", "url": mcp}}}, indent=2)
+    entry = json.dumps({"mcpServers": {"ki": {"type": "http", "url": mcp}}}, indent=2)
     login = login_url or "<login address>"
     ask = "" if login_url else ("<p class=muted>Ask the administrator of this server for the login address: "
-                                "KB_PUBLIC_LOGIN_URL is not set.</p>")
+                                "KI_PUBLIC_LOGIN_URL is not set.</p>")
     body = (
         "<main>"
         + panel("Connect an agent", f"<p>The address of this knowledge base for an MCP client:</p><pre>{esc(mcp)}</pre>"
@@ -878,10 +1110,10 @@ def howto_page(base: str, csrf: str, login_url: str = "", member: bool = False) 
                 "checks the account and says which projects the person may search.</p>")
         + panel("Claude Code: sign-in through the browser",
                 "<ol class=steps><li>Register the server once. For yourself, in every project:"
-                f"<pre>claude mcp add --transport http kb {esc(mcp)} --scope user</pre>"
+                f"<pre>claude mcp add --transport http ki {esc(mcp)} --scope user</pre>"
                 "Or for a whole team, in the <code>.mcp.json</code> of the repository:"
                 f"<pre>{esc(entry)}</pre></li>"
-                "<li>Start Claude Code, type <code>/mcp</code>, choose <code>kb</code>, then <b>Authenticate</b>. "
+                "<li>Start Claude Code, type <code>/mcp</code>, choose <code>ki</code>, then <b>Authenticate</b>. "
                 "The browser opens the sign-in page of this server.</li>"
                 f"<li>Enter the user name and {secret}, then the code when asked. The tools of the server "
                 "appear in the session.</li></ol>"
@@ -891,15 +1123,15 @@ def howto_page(base: str, csrf: str, login_url: str = "", member: bool = False) 
                 "start again from <code>/mcp</code>.</p>")
         + header
         + panel("Claude Code: sign-in in the terminal, no browser",
-                "<p><code>kb-login</code> from the source of this server asks for the user name, the password and the "
-                "code, keeps the token in <code>~/.claude/kb/token</code> (owner only) and registers the server so "
+                "<p><code>ki-login</code> from the source of this server asks for the user name, the password and the "
+                "code, keeps the token in <code>~/.claude/ki/token</code> (owner only) and registers the server so "
                 "that Claude Code sends the token by itself.</p>"
-                f"<pre>bin/kb-login --login-url {esc(login)} --kb-url {esc(mcp)} --add-to-claude</pre>{ask}"
+                f"<pre>bin/ki-login --login-url {esc(login)} --ki-url {esc(mcp)} --add-to-claude</pre>{ask}"
                 "<p>When the token ends, run the same command without <code>--add-to-claude</code>.</p>")
         + _claude_setup(base)
         + panel("Other MCP clients",
                 "<p>Any client that speaks MCP over HTTP works. A client with browser sign-in (OAuth) needs only "
-                "the address above. A client without it sends the token of <code>kb-login</code> in the header "
+                "the address above. A client without it sends the token of <code>ki-login</code> in the header "
                 "<code>Authorization: Bearer &lt;token&gt;</code>.</p>")
         + panel("When it does not work",
                 "<table><tr><th>What you see</th><th>Cause and fix</th></tr>"
@@ -912,7 +1144,7 @@ def howto_page(base: str, csrf: str, login_url: str = "", member: bool = False) 
                 "<tr><td>An answer that does not match the code</td><td>The index is as old as the last build on the "
                 "Status page. Check the claim against the file.</td></tr></table>")
         + "</main>")
-    return page("KB admin · how to", body, base, "How to", csrf, member=member)
+    return page("KI admin · how to", body, base, "How to", csrf, member=member)
 
 
 def clients_page(base: str, csrf: str, clients: dict, note: str = "") -> bytes:
@@ -929,30 +1161,38 @@ def clients_page(base: str, csrf: str, clients: dict, note: str = "") -> bytes:
             f'it has to sign in again, and its access tokens stop at once.</p>'
             f'<table><tr><th>Name</th><th>Users</th><th>Client id</th><th>Registered</th><th>Redirect</th><th></th></tr>'
             f'{rows or "<tr><td colspan=6>none</td></tr>"}</table></div></section></main>')
-    return page("KB admin · clients", body, base, "Clients", csrf)
+    return page("KI admin · clients", body, base, "Clients", csrf)
 
 
+@_outage_page("KI admin · settings", "Settings")
 def settings_page(base: str, csrf: str, note: str = "", bad: bool = False) -> bytes:
     """The add-on switches and the settings of bin/settings.py. A value that an env variable sets is
     shown locked: the page cannot change it."""
     import plugins
     import settings
+    import license
     on = addons.enabled()
-    env_addons = os.environ.get("KB_ADDONS")
+    env_addons = os.environ.get("KI_ADDONS")
     hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+    lic = license.status()
     rows = []
     for name, what in addons.known().items():
         state = name in on
         notes = []
         if name in plugins.installed() and _is_access(name):
-            notes.append("an access plugin: switched only on the server (kb addon on|off), then a restart")
+            notes.append("an access plugin: switched only on the server (ki addon on|off), then a restart")
         elif addons.needs_restart(name):
             notes.append("takes effect after a restart")
         lack = addons.missing(name) if state else None
         if lack:
             notes.append(f'<span class="bad">missing: {esc(lack)}</span>')
+        paid = plugins.is_bsl(name)
+        if paid and addons.gate(name, switching_on=False):
+            notes.append("needs a license")
+        elif paid and lic["state"] == "expired" and not lic["personal"]:
+            notes.append('<span class="bad">license expired</span>')
         if env_addons is not None:
-            control = '<span class="muted">set by KB_ADDONS</span>'
+            control = '<span class="muted">set by KI_ADDONS</span>'
         else:
             control = (f'<form method="post" action="{base}/admin/settings/addon" class="inline">{hidden}'
                        f'<input type="hidden" name="name" value="{esc(name)}">'
@@ -961,7 +1201,7 @@ def settings_page(base: str, csrf: str, note: str = "", bad: bool = False) -> by
         rows.append(f'<tr><td><code>{esc(name)}</code></td><td>{esc(what)}</td>'
                     f'<td class="{"ok" if state else "muted"}">{"on" if state else "off"}</td><td>{control}</td>'
                     f'<td>{"<br>".join(n if n.startswith("<span") else esc(n) for n in notes)}</td></tr>')
-    lock_note = ('<p class="muted">KB_ADDONS is set: it decides which add-ons are on, and these switches are '
+    lock_note = ('<p class="muted">KI_ADDONS is set: it decides which add-ons are on, and these switches are '
                  'read-only. Change the variable and restart the server.</p>' if env_addons is not None else
                  '<p class="muted">A switch writes <code>addons.json</code> in the data folder. Most add-ons '
                  'follow at once; the ones marked below follow after a restart.</p>')
@@ -980,13 +1220,113 @@ def settings_page(base: str, csrf: str, note: str = "", bad: bool = False) -> by
                      f'<td><b>{esc(r["value"])}</b><br><span class="muted">default {esc(r["default"])}, '
                      f'env {esc(r["env"])}</span></td><td>{control}</td></tr>')
     msg = f'<div class="note{" bad" if bad else ""}">{esc(note)}</div>' if note else ""
+    msg += _outage_note(_db_down())
+    if _pg():
+        lock_note = lock_note.replace("<code>addons.json</code> in the data folder", "the table <code>addons</code>")
     body = (f'<main>{msg}'
+            + license_box(base, csrf, lic)
             + panel("Add-ons", lock_note + '<table><tr><th>Add-on</th><th>What it gives</th><th>State</th><th></th>'
                     '<th>Note</th></tr>' + "".join(rows) + '</table>', "core add-ons and installed plugins")
             + panel("Settings", '<table><tr><th>Setting</th><th>What it does</th><th>Value</th><th></th></tr>'
-                    + "".join(srows) + '</table>', "settings.json in the config folder; an env variable wins")
+                    + "".join(srows) + '</table>', ("the table settings" if _pg() else "settings.json in the config "
+                                                    "folder") + "; an env variable wins")
             + '</main>')
-    return page("KB admin · settings", body, base, "Settings", csrf)
+    return page("KI admin · settings", body, base, "Settings", csrf)
+
+
+def license_box(base: str, csrf: str, lic: dict) -> str:
+    """The License panel of the Settings page: the key, who holds it, what it covers, the personal-use
+    declaration."""
+    import license
+    hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+    parts = []
+    if lic["state"] in ("valid", "expired"):
+        what = "all add-ons" if lic["addons"] == "all" else ", ".join(lic["addons"])
+        cls, word = ("ok", "valid") if lic["state"] == "valid" else ("bad", "expired")
+        parts.append(f'<p><b class="{cls}">{word}</b>: holder <b>{esc(lic["holder"])}</b>, add-ons: {esc(what)}, '
+                     f'{"expires" if lic["state"] == "valid" else "expired on"} {esc(lic["expires"])}.</p>')
+        if lic["state"] == "expired":
+            parts.append(f'<div class="note bad">The license expired. Add-ons that are on keep running, but a new '
+                         f'one cannot be switched on. Renew: <a href="{license.PRICING_URL}">{license.PRICING_URL}</a></div>')
+    elif lic["state"] == "invalid":
+        parts.append(f'<div class="note bad">The stored key is not usable: {esc(lic["error"])}.</div>')
+    else:
+        parts.append(f'<p class="muted">No license key. The paid add-ons (BSL 1.1) are free for personal and '
+                     f'non-commercial use; a company needs a key for one named holder: '
+                     f'<a href="{license.PRICING_URL}">{license.PRICING_URL}</a></p>')
+    if lic["personal"]:
+        parts.append(f'<p>Personal, non-commercial use declared by <b>{esc(lic["personal"]["name"])}</b> on '
+                     f'{esc(lic["personal"].get("date", ""))}.</p>')
+    if lic["source"] == "env":
+        parts.append('<p class="muted">The key is set by KI_LICENSE: change the variable.</p>')
+    else:
+        parts.append(f'<form method="post" action="{base}/admin/settings/license">{hidden}'
+                     f'<input type="hidden" name="how" value="key">'
+                     f'<input name="key" placeholder="KI1.…" size="48" aria-label="license key" autocomplete="off">'
+                     f'<button class="primary">Save key</button></form>')
+    if not lic["personal"]:
+        parts.append(f'<form method="post" action="{base}/admin/settings/license">{hidden}'
+                     f'<input type="hidden" name="how" value="personal">'
+                     f'<input name="name" placeholder="your name" size="24" aria-label="your name">'
+                     f'<button>I use it personally, not commercially</button></form>')
+    if lic["state"] != "none" or lic["personal"]:
+        parts.append(f'<form method="post" action="{base}/admin/settings/license">{hidden}'
+                     f'<input type="hidden" name="how" value="clear"><button>Remove the key and the declaration'
+                     f'</button></form>')
+    return panel("License", "".join(parts), "the paid add-ons: co-change, api-breaking")
+
+
+def change_license(form: dict) -> tuple[int, str, str]:
+    """One form of the License panel -> (status, note, audit text or ""). The caller checked the csrf value."""
+    import license
+    how = str(form.get("how", ""))
+    try:
+        if how == "key":
+            if os.environ.get("KI_LICENSE", "").strip():
+                return 409, "KI_LICENSE is set: change the variable instead.", ""
+            st = license.set_key(str(form.get("key", "")))
+            return 200, f"License saved: {st['holder']}.", f"license set for {st['holder']}"
+        if how == "personal":
+            st = license.set_personal(str(form.get("name", "")))
+            return 200, "Saved: personal, non-commercial use.", f"personal use declared by {st['personal']['name']}"
+        if how == "clear":
+            license.clear()
+            return 200, "Removed.", "license cleared"
+    except license.LicenseError as e:
+        return 400, f"Not saved: {e}.", ""
+    except OSError as e:
+        if not _outage(e):
+            raise
+        return 503, f"Not saved: {e}.", ""
+    return 400, "Nothing to do.", ""
+
+
+@_outage_page("KI admin · feedback", "Feedback")
+def feedback_page(base: str, csrf: str, note: str = "", bad: bool = False, message: str = "",
+                  contact: str = "") -> bytes:
+    """Write to the author. The server sends the message, the contact and the KI version, nothing else."""
+    import feedback
+    if not feedback.enabled():
+        return page("KI admin · feedback", '<main>' + panel("Feedback", '<p class="muted">Feedback is switched off '
+                    'on this server (KI_FEEDBACK_URL=off).</p>') + '</main>', base, "", csrf)
+    msg = f'<div class="note{" bad" if bad else ""}">{esc(note)}</div>' if note else ""
+    form = (f'<form method="post" action="{base}/admin/feedback">'
+            f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+            f'<p><textarea name="message" rows="8" cols="70" maxlength="{feedback.MAX_MESSAGE}" '
+            f'aria-label="message" placeholder="What works, what does not, what is missing">{esc(message)}</textarea></p>'
+            f'<p><input name="contact" size="40" maxlength="{feedback.MAX_CONTACT}" aria-label="contact" '
+            f'placeholder="contact, if you want an answer (optional)" value="{esc(contact)}"></p>'
+            f'<p><button class="primary">Send</button></p></form>')
+    sees = (f'<p class="muted">On Send, this server posts your message, the contact and the KI version '
+            f'({esc(ki_core.VERSION)}) to <code>{esc(feedback.url())}</code>. Nothing else leaves: no code, '
+            f'no queries. KI_FEEDBACK_URL=off hides this page.</p>')
+    return page("KI admin · feedback", f'<main>{msg}' + panel("Feedback", sees + form) + '</main>',
+                base, "Feedback", csrf)
+
+
+def send_feedback(form: dict) -> tuple[bool, str]:
+    import feedback
+    return feedback.send(str(form.get("message", "")), str(form.get("contact", "")), ki_core.VERSION)
 
 
 def _is_access(name: str) -> bool:
@@ -1010,10 +1350,10 @@ def _access_refusal(name: str, turn_on: bool) -> str | None:
     active = {n for n in addons.enabled() if plugins.is_access(n)} | ({started} if started else set())
     if not turn_on and name in active:
         return (f"{name} answers the sign-in of this server: switched off here, nobody could sign in after a "
-                f"restart. Switch it off on the server: kb addon off {name}, then restart.")
+                f"restart. Switch it off on the server: ki addon off {name}, then restart.")
     if turn_on and active - {name}:
         return (f"{', '.join(sorted(active - {name}))} answers the sign-in already, and a server has one access "
-                f"plugin. Change it on the server: kb addon on {name}, kb addon off "
+                f"plugin. Change it on the server: ki addon on {name}, ki addon off "
                 f"{sorted(active - {name})[0]}, then restart.")
     return None
 
@@ -1033,16 +1373,27 @@ def change_setting(form: dict) -> tuple[int, str, str]:
             return 409, f"{name} is set by {settings.REGISTRY[name].env}: change the variable instead.", ""
         except ValueError as e:
             return 400, str(e), ""
+        except OSError as e:
+            if not _outage(e):
+                raise
+            return 503, f"Not saved: {e}.", ""
         return 200, f"Saved: {name} = {settings.get(name)}.", f"{name} = {settings.get(name)}"
     turn_on = str(form.get("on", "")) == "1"
     if name not in addons.known():
         return 400, f"No such add-on: {name}.", ""
-    if os.environ.get("KB_ADDONS") is not None:
-        return 409, "KB_ADDONS is set: change the variable instead.", ""
+    if os.environ.get("KI_ADDONS") is not None:
+        return 409, "KI_ADDONS is set: change the variable instead.", ""
     refusal = _access_refusal(name, turn_on)
     if refusal:
         return 409, refusal, ""
-    addons.set_enabled(name, turn_on)
+    if turn_on and (why := addons.gate(name)):
+        return 403, f"Not switched on: {why}", ""
+    try:
+        addons.set_enabled(name, turn_on)
+    except OSError as e:
+        if not _outage(e):
+            raise
+        return 503, f"Not saved: {e}.", ""
     later = " It takes effect after a restart." if addons.needs_restart(name) else ""
     return 200, f"{name}: {'on' if turn_on else 'off'}.{later}", name
 
@@ -1052,58 +1403,6 @@ def change_setting(form: dict) -> tuple[int, str, str]:
 # numbers also as text. One series per chart, so one hue and no legend; a failed build is drawn as a
 # red outline with the word "failed" (status color + label, never color alone). Colors are CSS
 # variables, so the same SVG follows the light and the dark theme.
-def questions_page(base: str, csrf: str, usage, note: str = "") -> bytes:
-    """The questions people asked, and what the right answer is. An admin gives each question a label:
-    the document or symbol that must be found, "the corpus has no answer", or "skip". The labelled
-    questions are the golden set from real use (`/admin/questions.json`)."""
-    if usage is None or not hasattr(usage, "questions"):
-        return page("KB admin · questions", '<main>' + panel("Questions", '<p class="muted">usage counting is off</p>')
-                    + '</main>', base, "Questions", csrf)
-    rows = usage.questions(300)
-    todo = [r for r in rows if not r.get("labelled")]
-    done = [r for r in rows if r.get("labelled")]
-
-    def hidden(r: dict) -> str:
-        return (f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
-                f'<input type="hidden" name="tool" value="{esc(r["tool"])}">'
-                f'<input type="hidden" name="arg" value="{esc(r["arg"])}">'
-                f'<input type="hidden" name="project" value="{esc(r["project"])}">')
-
-    def when(ts: float) -> str:
-        return time.strftime("%Y-%m-%d", time.localtime(ts))
-
-    todo_rows = "".join(
-        f'<tr><td>{esc(r["tool"])}</td><td class="mono">{esc(r["arg"])}</td><td>{esc(r["project"])}</td>'
-        f'<td class="n">{r["count"]}</td><td>{when(r["last"])}</td><td>{esc(r["users"])}</td>'
-        f'<td><form method="post" action="{base}/admin/questions/label" class="label">{hidden(r)}'
-        f'<input name="expected" placeholder="path or symbol that must be found" size="34">'
-        f'<button name="how" value="expected">Save</button>'
-        f'<button name="how" value="no_answer">No answer in the corpus</button>'
-        f'<button name="how" value="skip">Skip</button></form></td></tr>' for r in todo)
-    done_rows = "".join(
-        f'<tr><td>{esc(r["tool"])}</td><td class="mono">{esc(r["arg"])}</td><td>{esc(r["project"])}</td>'
-        f'<td class="mono">{"<i>no answer in the corpus</i>" if r["no_answer"] else "<i>skipped</i>" if r["skip"] else esc(r["expected"])}</td>'
-        f'<td>{esc(r["by"])}</td>'
-        f'<td><form method="post" action="{base}/admin/questions/label">{hidden(r)}'
-        f'<button name="how" value="clear">Clear</button></form></td></tr>' for r in done)
-    head = (f'<p class="muted">{len(todo)} without a label, {len(done)} labelled. '
-            f'<a href="{base}/admin/questions.json">Download the labelled questions</a> as a golden set.</p>'
-            + (f'<p>{esc(note)}</p>' if note else ""))
-    body = ('<main><div class="stack">' + head
-            + panel("Without a label",
-                    '<table><tr><th>Tool</th><th>Question</th><th>Projects</th><th class="n">Asked</th><th>Last</th>'
-                    '<th>Users</th><th>The right answer</th></tr>'
-                    + (todo_rows or '<tr><td colspan="7" class="muted">nothing waits</td></tr>') + '</table>',
-                    "calls of search, contracts_search and code_grep; the argument is kept to 120 characters")
-            + panel("Labelled",
-                    '<table><tr><th>Tool</th><th>Question</th><th>Projects</th><th>The right answer</th><th>By</th>'
-                    '<th></th></tr>'
-                    + (done_rows or '<tr><td colspan="6" class="muted">none yet</td></tr>') + '</table>',
-                    "kept after the calls themselves are deleted")
-            + '</div></main>')
-    return page("KB admin · questions", body, base, "Questions", csrf)
-
-
 def nice(top: float) -> float:
     """A round axis maximum at or above `top` (1, 2, 2.5, 5 x 10^n)."""
     if top <= 0:
@@ -1211,7 +1510,7 @@ def _size(path: str) -> int:
 
 
 def _qmd_index() -> str | None:
-    for p in (os.path.join(kb_core.KB, ".qmd", "index.sqlite"),
+    for p in (os.path.join(ki_core.KI, ".qmd", "index.sqlite"),
               os.path.expanduser("~/.cache/qmd/index.sqlite")):
         if os.path.isfile(p):
             return p
@@ -1219,7 +1518,22 @@ def _qmd_index() -> str | None:
 
 
 def docs_facts() -> dict:
-    """Documents and embedded chunks per project, read-only from the qmd index."""
+    """Documents and embedded chunks per project, read-only from the qmd index. In Postgres mode from
+    the docs tables (bin/pg_docs.py `status`); `path` is None, and no qmd index is read: the one in
+    ~/.cache/qmd holds another corpus, and its numbers would go into the index history."""
+    if _pg():
+        import pg_docs
+        prefix = f"{ki_core.COLLECTION}-"
+        name = lambda c: c[len(prefix):] if c.startswith(prefix) else c  # noqa: E731
+        try:
+            with pg_docs.conn() as db:
+                st = pg_docs.status(db)
+        except Exception:  # noqa: BLE001 — the database is down: no numbers, as a missing qmd index
+            return {"path": None, "docs": [], "chunks": []}
+        return {"path": None,
+                "docs": sorted(((name(c), s["docs"]) for c, s in st.items() if s["docs"]), key=lambda r: -r[1]),
+                "chunks": sorted(((name(c), s["chunks"]) for c, s in st.items() if s["chunks"]),
+                                 key=lambda r: -r[1])}
     import sqlite3
     path = _qmd_index()
     if not path:
@@ -1233,7 +1547,7 @@ def docs_facts() -> dict:
         con.close()
     except sqlite3.Error:
         return {"path": path, "docs": [], "chunks": []}
-    prefix = f"{kb_core.COLLECTION}-"
+    prefix = f"{ki_core.COLLECTION}-"
     name = lambda c: c[len(prefix):] if c.startswith(prefix) else c  # noqa: E731
     return {"path": path, "docs": sorted(((name(c), n) for c, n in docs), key=lambda r: -r[1]),
             "chunks": sorted(((name(c), n) for c, n in chunks), key=lambda r: -r[1])}
@@ -1245,13 +1559,13 @@ _graph_detail: dict = {}
 def graph_detail() -> dict:
     """Nodes per type and edges per relation (cached by the graph file's identity)."""
     try:
-        st = os.stat(kb_core.GRAPH)
+        st = os.stat(ki_core.GRAPH)
     except OSError:
         return {"types": [], "relations": []}
     key = (st.st_mtime, st.st_size)
     if _graph_detail.get("key") != key:
         try:
-            with open(kb_core.GRAPH, encoding="utf-8") as f:
+            with open(ki_core.GRAPH, encoding="utf-8") as f:
                 data = json.load(f)
         except (OSError, ValueError):
             return {"types": [], "relations": []}
@@ -1276,13 +1590,22 @@ def builds() -> list[tuple[str, float, bool]]:
     """(when, seconds, failed) of the last 30 builds, from logs/refresh.log."""
     import re
     out = []
-    logs = os.path.join(kb_core.KB, "logs")
-    # builds.log is written by bin/kb itself (every build, any trigger); refresh.log by the server's
-    # kb-refresh only. Prefer the first, fall back to the second for builds made before it existed.
-    source = os.path.join(logs, "builds.log")
-    if not os.path.exists(source):
-        source = os.path.join(logs, "refresh.log")
-    for line in _tail(source, 30):
+    logs = os.path.join(ki_core.KI, "logs")
+    # builds.log is written by bin/ki itself (every build, any trigger); refresh.log by the server's
+    # ki-refresh only. Prefer the first, fall back to the second for builds made before it existed.
+    # In Postgres mode the same two kinds of rows, the same preference.
+    if _pg():
+        import pg_state
+        try:
+            lines = pg_state.tail("builds" if pg_state.has_lines("builds") else "refresh", 30)
+        except pg_state.Unavailable:
+            lines = []   # the pages that read builds say why elsewhere; /metrics keeps answering
+    else:
+        source = os.path.join(logs, "builds.log")
+        if not os.path.exists(source):
+            source = os.path.join(logs, "refresh.log")
+        lines = _tail(source, 30)
+    for line in lines:
         m = re.match(r"(\d{4}-\d\d-\d\d) (\d\d:\d\d):\d\d exit=(\d+) (\d+)s", line)
         if m:
             out.append((f"{m.group(1)[5:]} {m.group(2)}", float(m.group(4)), m.group(3) != "0"))
@@ -1293,10 +1616,15 @@ PSEUDO_NAMES = {"domain": "(domain groups)", "db": "(database tables)"}
 
 
 def _history(facts: dict) -> list[dict]:
-    """The KB's own small history of its headline numbers, one point per graph build (kept in
-    logs/index-history.json, last 60): the tiles' sparklines need no Prometheus."""
+    """The KI's own small history of its headline numbers, one point per graph build (kept in
+    logs/index-history.json, last 60): the tiles' sparklines need no Prometheus. In Postgres mode the
+    table index_history."""
     import tempfile
-    path = os.path.join(kb_core.KB, "logs", "index-history.json")
+    if _pg():
+        import pg_state
+        with _history_lock:
+            return pg_state.history(facts)
+    path = os.path.join(ki_core.KI, "logs", "index-history.json")
     with _history_lock:  # two page loads at once: one reads while the other writes
         try:
             with open(path, encoding="utf-8") as f:
@@ -1326,21 +1654,38 @@ def _history(facts: dict) -> list[dict]:
 _history_lock = threading.Lock()
 
 
+@_outage_page("KI admin · index", "Index")
 def index_page(base: str, csrf: str, usage) -> bytes:
     g = graph_facts()
     detail = graph_detail()
     docs = docs_facts()
-    out_dir = os.path.dirname(kb_core.GRAPH)
-    stores = [(label, _size(p) / 1e6) for label, p in (
-        ("staged code", os.path.join(kb_core.KB, "repos")),
+    out_dir = os.path.dirname(ki_core.GRAPH)
+    if _pg():
+        import pg_state
+        # The indexes are tables: their size on disk per group. The staged code and docs stay folders.
+        stores = [(label, _size(p) / 1e6) for label, p in (
+            ("staged code", os.path.join(ki_core.KI, "repos")),
+            ("staged docs", os.path.join(ki_core.KI, ".docs"))) if os.path.exists(p)]
+        stores += [(label, size / 1e6) for label, size in pg_state.sizes()]
+    else:
+        stores = _file_stores(docs, out_dir)
+    stores.sort(key=lambda r: -r[1])
+    return _index_body(base, csrf, usage, g, detail, docs, stores)
+
+
+def _file_stores(docs: dict, out_dir: str) -> list[tuple[str, float]]:
+    return [(label, _size(p) / 1e6) for label, p in (
+        ("staged code", os.path.join(ki_core.KI, "repos")),
         ("caller views", os.path.join(out_dir, "filtered")),
-        ("graph.json", kb_core.GRAPH),
+        ("graph.json", ki_core.GRAPH),
         ("docs search", docs["path"] or ""),
-        ("dashboard data", os.path.join(out_dir, "kb-graph-data")),
-        ("staged docs", os.path.join(kb_core.KB, ".docs")),
+        ("dashboard data", os.path.join(out_dir, "ki-graph-data")),
+        ("staged docs", os.path.join(ki_core.KI, ".docs")),
         ("graphify cache", os.path.join(out_dir, "cache")),
         ("contracts", os.path.join(out_dir, "contracts.json"))) if p and os.path.exists(p)]
-    stores.sort(key=lambda r: -r[1])
+
+
+def _index_body(base: str, csrf: str, usage, g: dict, detail: dict, docs: dict, stores: list) -> bytes:
     disk = sum(v for _, v in stores)
     b = builds()
     good = [s_ for _, s_, bad in b if not bad]
@@ -1407,7 +1752,7 @@ def index_page(base: str, csrf: str, usage) -> bytes:
             + panel("Average answer time by tool", hbars(latency, " s", fmt=lambda v: f"{v:.2f}",
                                                          empty="no calls counted yet"), "mean")
             + '</div></main>')
-    return page("KB admin · index", body, base, "Index", csrf)
+    return page("KI admin · index", body, base, "Index", csrf)
 
 
 def _rate(calls: float, hours: int) -> str:
@@ -1416,12 +1761,13 @@ def _rate(calls: float, hours: int) -> str:
     return f"{calls:,.0f} · {per_min:.2f}/min" if per_min >= 0.01 else f"{calls:,.0f} calls"
 
 
+@_outage_page("KI admin · usage", "Usage")
 def usage_page(base: str, csrf: str, usage, query: dict | None = None, hours: int = 12) -> bytes:
-    """PMM Query Analytics, KB edition: filters on the left (links, no scripts), one row per tool
+    """PMM Query Analytics, KI edition: filters on the left (links, no scripts), one row per tool
     with its calls sparkline over the last `hours` hours, calls/min, mean and p95 time, errors."""
     query = query or {}
     if usage is None:
-        return page("KB admin · usage", '<main>' + panel("Usage", '<p class="muted">usage counting is off</p>')
+        return page("KI admin · usage", '<main>' + panel("Usage", '<p class="muted">usage counting is off</p>')
                     + '</main>', base, "Usage", csrf)
     d = usage.snapshot()
     tools = d.get("tools", {})
@@ -1496,7 +1842,7 @@ def usage_page(base: str, csrf: str, usage, query: dict | None = None, hours: in
                     "the most frequent arguments")
             + _slow_panel(usage)
             + '</div></div></main>')
-    return page("KB admin · usage", body, base, "Usage", csrf)
+    return page("KI admin · usage", body, base, "Usage", csrf)
 
 
 def _slow_panel(usage) -> str:

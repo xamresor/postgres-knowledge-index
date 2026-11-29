@@ -23,6 +23,7 @@ Runs inside the graphify worker (bin/graph_worker.py), which already holds the c
 graph; networkx comes from graphify's environment.
 """
 from __future__ import annotations
+import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import math
 import os
@@ -32,7 +33,7 @@ from collections import OrderedDict
 import networkx as nx
 
 rx = None
-if os.environ.get("KB_FAST_ROUTES", "0") == "1":  # the fast-routes add-on (bin/addons.py)
+if os.environ.get("KI_FAST_ROUTES", "0") == "1":  # the fast-routes add-on (bin/addons.py)
     try:  # the same Dijkstra with a Rust core: 2-3x faster here (measured 2026-11-19)
         import rustworkx as rx
     except ImportError:  # pragma: no cover - depends on the environment

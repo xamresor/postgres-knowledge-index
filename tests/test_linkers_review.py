@@ -14,14 +14,14 @@ import sys
 import tempfile
 import unittest
 
-from _kbtest import BIN, load_script
+from _kitest import BIN, load_script
 
 lh = load_script("link_http.py")
 enrich = load_script("enrich.py")
 render_viz = load_script("render_viz.py")
 label_namespaces = load_script("label_namespaces.py")
 
-import graph as graph_io  # noqa: E402  (bin/ is on sys.path after _kbtest)
+import graph as graph_io  # noqa: E402  (bin/ is on sys.path after _kitest)
 from lang import js_ts, markdown  # noqa: E402
 
 
@@ -117,7 +117,7 @@ class PackageControllers(unittest.TestCase):
 
     def test_namespace_root_differs_from_the_folder(self):
         nodes = self.ctl("api::sw", "packages/sw/src/Http/Controllers/VehicleController.php")
-        self.assertEqual(self.link(r"SmartMonitor\Sw\Http\Controllers\VehicleController@index", nodes),
+        self.assertEqual(self.link(r"Acme\Sw\Http\Controllers\VehicleController@index", nodes),
                          {("web::load", "api::sw.index")})
 
     def test_the_longer_namespace_match_wins(self):
@@ -204,9 +204,9 @@ class DataLinks(unittest.TestCase):
             project = os.path.join(d, "shop-api")
             write(os.path.join(project, "database", "migrations", "2026_01_01_create_orders.php"),
                   self.MIGRATION)
-            write(os.path.join(d, "kb", "kb.projects.toml"),
+            write(os.path.join(d, "ki", "ki.projects.toml"),
                   f"[[project]]\nname = 'shop-api'\nroutes = '{project}'\n")
-            repos = os.path.join(d, "kb", "repos")
+            repos = os.path.join(d, "ki", "repos")
             os.makedirs(repos)
             gp = os.path.join(d, "graph.json")
             save_graph(gp, [])
@@ -303,7 +303,7 @@ class VizStableAndSafe(unittest.TestCase):
             path = os.path.join(d, "x.js")
             write(path, "old")
             with self.assertRaises(TypeError):
-                render_viz.write_js(path, "kbRecv", object())
+                render_viz.write_js(path, "kiRecv", object())
             with open(path) as fh:
                 self.assertEqual(fh.read(), "old")
             self.assertEqual(os.listdir(d), ["x.js"])

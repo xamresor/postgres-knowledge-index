@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""bin/oauth.py through bin/kb-http: the browser sign-in an MCP client runs by itself.
+"""bin/oauth.py through bin/ki-http: the browser sign-in an MCP client runs by itself.
 
 A fake API answers both webhooks of access protocol v1 (login: password, then a code; permissions); the test
 walks the client's side of the flow: discovery, registration, the login page, the code, the token,
@@ -24,15 +24,15 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
-from _kbtest import BIN
+from _kitest import BIN
 
-import kb_core
+import ki_core
 import oauth
 
-loader = importlib.machinery.SourceFileLoader("kb_http_oauth", os.path.join(BIN, "kb-http"))
+loader = importlib.machinery.SourceFileLoader("ki_http_oauth", os.path.join(BIN, "ki-http"))
 spec = importlib.util.spec_from_loader(loader.name, loader)
-kb_http = importlib.util.module_from_spec(spec)
-loader.exec_module(kb_http)
+ki_http = importlib.util.module_from_spec(spec)
+loader.exec_module(ki_http)
 
 TOKEN = "42|devtoken"
 STATE = {"valid": True}
@@ -97,14 +97,14 @@ class OAuthFlow(unittest.TestCase):
         cls.api = serve(ThreadingHTTPServer(("127.0.0.1", 0), FakeApi))
         api = f"http://127.0.0.1:{cls.api.server_address[1]}"
         cls.tmp = tempfile.TemporaryDirectory()
-        env = {"KB_LOGIN_URL": f"{api}/login", "KB_HOOK_HEADERS": '{"app":"dev"}'}
-        cls.patches = [mock.patch.object(kb_core, "KB", cls.tmp.name),
-                       mock.patch.object(kb_core, "call_tool", lambda n, a, allowed=None, caller=None: "ok"),
-                       mock.patch.object(kb_core, "PROJECTS", {"api": [], "web": []}),
-                       mock.patch.object(kb_core, "warm_qmd", lambda: None)]
+        env = {"KI_LOGIN_URL": f"{api}/login", "KI_HOOK_HEADERS": '{"app":"dev"}'}
+        cls.patches = [mock.patch.object(ki_core, "KI", cls.tmp.name),
+                       mock.patch.object(ki_core, "call_tool", lambda n, a, allowed=None, caller=None: "ok"),
+                       mock.patch.object(ki_core, "PROJECTS", {"api": [], "web": []}),
+                       mock.patch.object(ki_core, "warm_qmd", lambda: None)]
         for p in cls.patches:
             p.start()
-        cls.srv = serve(kb_http.make_server("127.0.0.1", 0, kb_http.Authenticator(url=f"{api}/permissions", ttl=0),
+        cls.srv = serve(ki_http.make_server("127.0.0.1", 0, ki_http.Authenticator(url=f"{api}/permissions", ttl=0),
                                             None, oauth_env=env))
         cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
 
@@ -161,17 +161,17 @@ class OAuthFlow(unittest.TestCase):
     # ---------------------------------------------------------------- the flow
     def test_discovery_points_to_this_server(self):
         status, headers, _ = self.call("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "ping"},
-                                       headers={"X-Forwarded-Proto": "https", "X-Forwarded-Host": "kb.example",
-                                                "X-Forwarded-Prefix": "/kb"})
+                                       headers={"X-Forwarded-Proto": "https", "X-Forwarded-Host": "ki.example",
+                                                "X-Forwarded-Prefix": "/ki"})
         self.assertEqual(status, 401)
-        self.assertIn('resource_metadata="https://kb.example/kb/.well-known/oauth-protected-resource"',
+        self.assertIn('resource_metadata="https://ki.example/ki/.well-known/oauth-protected-resource"',
                       headers["WWW-Authenticate"])
         _, _, text = self.call("GET", "/.well-known/oauth-protected-resource",
-                               headers={"X-Forwarded-Proto": "https", "X-Forwarded-Host": "kb.example",
-                                        "X-Forwarded-Prefix": "/kb"})
+                               headers={"X-Forwarded-Proto": "https", "X-Forwarded-Host": "ki.example",
+                                        "X-Forwarded-Prefix": "/ki"})
         meta = json.loads(text)
-        self.assertEqual(meta["resource"], "https://kb.example/kb/mcp")
-        self.assertEqual(meta["authorization_servers"], ["https://kb.example/kb"])
+        self.assertEqual(meta["resource"], "https://ki.example/ki/mcp")
+        self.assertEqual(meta["authorization_servers"], ["https://ki.example/ki"])
         _, _, text = self.call("GET", "/.well-known/oauth-authorization-server")
         self.assertEqual(json.loads(text)["code_challenge_methods_supported"], ["S256"])
 
@@ -207,9 +207,12 @@ class OAuthFlow(unittest.TestCase):
         new = json.loads(text)
         self.assertTrue(new["access_token"].startswith(oauth.ACCESS_PREFIX))
         self.assertNotEqual(new["access_token"], tok["access_token"])
-        status, _, _ = self.call("POST", "/token", {"grant_type": "refresh_token",
-                                                    "refresh_token": tok["refresh_token"]}, form=True)
-        self.assertEqual(status, 400)  # the old refresh token is gone
+        status, _, text = self.call("POST", "/token", {"grant_type": "refresh_token",
+                                                       "refresh_token": tok["refresh_token"]}, form=True)
+        # The same token a moment later: a second session of the client that read the stored token before
+        # the first one replaced it. It gets a pair of its own (oauth.ROTATE_OVERLAP seconds), no sign-in.
+        self.assertEqual(status, 200)
+        self.assertNotEqual(json.loads(text)["refresh_token"], new["refresh_token"])
         # an expired API token cannot be refreshed: sign in again
         STATE["valid"] = False
         status, _, text = self.call("POST", "/token", {"grant_type": "refresh_token",
@@ -259,10 +262,10 @@ class OAuthFlow(unittest.TestCase):
 
 class Off(unittest.TestCase):
     def test_off_without_login_settings(self):
-        with mock.patch.object(kb_core, "KB", tempfile.gettempdir()):
-            self.assertEqual(kb_http.login_env({}), {})
-            self.assertEqual(kb_http.login_env({"KB_LOGIN_URL": "https://a", "KB_OAUTH": "off"}), {})
-            self.assertEqual(kb_http.login_env({"KB_LOGIN_URL": "https://a"})["KB_LOGIN_URL"], "https://a")
+        with mock.patch.object(ki_core, "KI", tempfile.gettempdir()):
+            self.assertEqual(ki_http.login_env({}), {})
+            self.assertEqual(ki_http.login_env({"KI_LOGIN_URL": "https://a", "KI_OAUTH": "off"}), {})
+            self.assertEqual(ki_http.login_env({"KI_LOGIN_URL": "https://a"})["KI_LOGIN_URL"], "https://a")
 
 
 if __name__ == "__main__":
@@ -274,15 +277,15 @@ class SignInAudit(unittest.TestCase):
 
     def test_refused_and_finished_sign_ins_are_reported(self):
         seen = []
-        srv = oauth.Server({"KB_LOGIN_URL": "http://hooks/login"}, lambda t: None)
+        srv = oauth.Server({"KI_LOGIN_URL": "http://hooks/login"}, lambda t: None)
         srv.on_event = lambda user, action, detail: seen.append((user, action))
         srv.clients["c1"] = {"client_name": "Claude Code"}
         srv.txns["t1"] = {"client_id": "c1", "redirect_uri": "http://127.0.0.1:9/cb", "challenge": "x",
                           "state": "", "exp": srv.now() + 600}
-        with mock.patch.object(oauth.kb_login, "post", side_effect=oauth.kb_login.LoginError("HTTP 401: wrong")):
-            with self.assertRaises(oauth.kb_login.LoginError):
+        with mock.patch.object(oauth.ki_login, "post", side_effect=oauth.ki_login.LoginError("HTTP 401: wrong")):
+            with self.assertRaises(oauth.ki_login.LoginError):
                 srv.password_step("t1", "ann", "bad")
-        with mock.patch.object(oauth.kb_login, "post", return_value={"token": "tok"}):
+        with mock.patch.object(oauth.ki_login, "post", return_value={"token": "tok"}):
             srv.password_step("t1", "ann", "pw")
         self.assertEqual(seen, [("ann", "sign-in refused"), ("ann", "browser sign-in")])
 
@@ -295,11 +298,11 @@ class ClientUsers(unittest.TestCase):
         d = tf.mkdtemp()
         clock = [1000.0]
         path = os.path.join(d, "clients.json")
-        srv = oauth.Server({"KB_LOGIN_URL": "http://hooks/login"}, lambda t: None, path, now=lambda: clock[0])
+        srv = oauth.Server({"KI_LOGIN_URL": "http://hooks/login"}, lambda t: None, path, now=lambda: clock[0])
         srv.clients["c1"] = {"client_name": "Claude Code"}
         srv.txns["t1"] = {"client_id": "c1", "redirect_uri": "http://127.0.0.1:9/cb", "challenge": "x",
                           "state": "", "exp": clock[0] + 600}
-        with mock.patch.object(oauth.kb_login, "post", return_value={"token": "tok"}):
+        with mock.patch.object(oauth.ki_login, "post", return_value={"token": "tok"}):
             srv.password_step("t1", "ann", "pw")
         self.assertEqual(srv.clients["c1"]["users"], {"ann": 1000})
         code = next(iter(srv.codes))

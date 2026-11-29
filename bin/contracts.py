@@ -15,10 +15,10 @@ three questions the graph alone answers badly:
     incomplete front matter, a connection the code shows but no doc describes, a frontend call to a
     route that does not exist.
 
-All three are built once per `kb update` into JSON files next to the graph (`bin/kb` runs this
+All three are built once per `ki update` into JSON files next to the graph (`bin/ki` runs this
 file's CLI) and only read at query time, so a query never walks a checkout.
 
-CLI (used by bin/kb):
+CLI (used by bin/ki):
     contracts.py contracts   <graph.json> <out.json> <project>=<routes.json>...
     contracts.py connections <contracts.json> <out.json> <project>=<docs dir>...
     contracts.py problems    <connections.json> <out.json> docs:<p>=<dir> routes:<p>=<routes.json>
@@ -26,6 +26,7 @@ CLI (used by bin/kb):
     contracts.py stage-contracts <stage dir> <project>=<docs dir>...
 """
 from __future__ import annotations
+import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import json
 import os
@@ -41,15 +42,15 @@ OUT = str(paths.out_dir())
 CONTRACTS = f"{OUT}/contracts.json"
 CONNECTIONS = f"{OUT}/connections.json"
 PROBLEMS = f"{OUT}/problems.json"
-COLLECTION = os.environ.get("KB_COLLECTION", "kb")
+COLLECTION = os.environ.get("KI_COLLECTION", "ki")
 # The contract docs of each project are also a qmd collection of their own, `<COLLECTION>_contracts-<p>`
-# (bin/kb build_kb, stage_contracts): what a caller limited to some projects may read of the others.
+# (bin/ki build_docs, stage_contracts): what a caller limited to some projects may read of the others.
 CONTRACT_COLLECTION = f"{COLLECTION}_contracts-"
 # Contract docs live in <project docs>/contracts/*.md, one connection per file.
 CONTRACT_DOCS_DIR = "contracts"
 CONTRACT_KEYS = ("from", "to", "protocol", "summary")
 CONTRACTS_RESULTS = 25
-MAX_OUT = 200_000   # kb_core pages the answer (PAGE_CHARS)
+MAX_OUT = 200_000   # ki_core pages the answer (PAGE_CHARS)
 
 
 class NotBuilt(LookupError):
@@ -159,7 +160,7 @@ def stage_contracts(stage: str, roots: dict[str, str]) -> int:
     Each project's copy is its own qmd collection (`contract_collection`), and nothing else is in it:
     a caller limited to some projects reads the contract docs of the others only there, never in their
     doc collections. So no file name can make another doc look like a contract doc. A folder for every
-    project, also one without contract docs: kb_core can name the collection of every docs project.
+    project, also one without contract docs: ki_core can name the collection of every docs project.
 
     The new copy is built next to the old one and swapped in whole, so a removed or replaced contract
     doc does not stay. Read like a source file (graph.read_source): a regular file inside the docs root,
@@ -198,11 +199,21 @@ _json_lock = threading.Lock()
 
 
 def load_index(path: str) -> list[dict]:
-    """A JSON index of the build, cached by mtime (a rebuild replaces the file atomically)."""
+    """A JSON index of the build, cached by mtime (a rebuild replaces the file atomically). With
+    KI_DATABASE_URL the three indexes of the build come from Postgres (bin/pg_index.py)."""
+    kind = os.path.basename(path).removesuffix(".json")
+    if kind in ("contracts", "connections", "problems"):
+        import pg_backend
+        if pg_backend.on():
+            import pg_index
+            rows = pg_index.load(kind)
+            if rows is None:
+                raise NotBuilt(f"{os.path.basename(path)} is not built yet (run `ki update`)")
+            return rows
     try:
         mtime = os.path.getmtime(path)
     except OSError:
-        raise NotBuilt(f"{os.path.basename(path)} is not built yet (run `kb update`)") from None
+        raise NotBuilt(f"{os.path.basename(path)} is not built yet (run `ki update`)") from None
     with _json_lock:
         hit = _JSON_CACHE.get(path)
         if hit is None or hit[0] != mtime:
@@ -592,7 +603,7 @@ def problems(project: str, allowed: set[str] | None, path: str | None = None,
     return (head + "\n\n" + body)[:MAX_OUT]
 
 
-# --------------------------------------------------------------------------- CLI (bin/kb)
+# --------------------------------------------------------------------------- CLI (bin/ki)
 def _main_contracts(argv: list[str]) -> int:
     src, dst, *specs = argv
     with open(src, encoding="utf-8") as f:
@@ -667,5 +678,5 @@ if __name__ == "__main__":
             "problems": _main_problems, "stage-contracts": _main_stage_contracts}
     if len(sys.argv) >= 3 and sys.argv[1] in cmds:
         sys.exit(cmds[sys.argv[1]](sys.argv[2:]))
-    print(__doc__.split("CLI (used by bin/kb):")[1], file=sys.stderr)
+    print(__doc__.split("CLI (used by bin/ki):")[1], file=sys.stderr)
     sys.exit(2)

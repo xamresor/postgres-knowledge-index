@@ -6,7 +6,7 @@ Dispatchable, .log(), ...). Each is referenced by dozens of files, so a force-di
 collapses the whole graph into a central hairball. Stripping these meaningless hubs (and their
 edges) declutters the layout while leaving every domain relationship intact.
 
-The prune list is curated only: the symbols in kb.hubs.txt. There is no degree-based detection:
+The prune list is curated only: the symbols in ki.hubs.txt. There is no degree-based detection:
 after dedupe, a high-degree node without a definition is usually a real domain service whose
 definition graphify did not capture. A node the project DEFINES itself (it has `contains` or
 `method` edges, a file node contains it, or it has an AST source_file and source_location) is never
@@ -14,7 +14,7 @@ pruned, even when its label is in the list: a project's own `Controller` base cl
 framework noise. Such a node loses only its INFERRED incoming edges (name guesses, e.g. every
 `->log()` call matched to the project's one `log()` method).
 
-Usage: declutter.py <graph.json> <kb.hubs.txt>
+Usage: declutter.py <graph.json> <ki.hubs.txt>
 """
 from __future__ import annotations
 

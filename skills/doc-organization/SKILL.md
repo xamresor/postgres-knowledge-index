@@ -14,7 +14,7 @@ first when it has them (its CLAUDE.md, AGENTS.md or `docs/README.md`); use this 
 ## Before you write
 
 1. Read `docs/README.md` (the index) and find the domain the change belongs to. Search the docs first:
-   the `kb` tool `search` with `domain: docs`, or grep. Extend the existing doc; do not start a second
+   the `ki` tool `search` with `domain: docs`, or grep. Extend the existing doc; do not start a second
    one on the same subject.
 2. No domain fits? Create `docs/<domain>/README.md` and add one row to the index table
    `Domain | Location | What it covers`, with the words people will search for.
@@ -25,7 +25,7 @@ first when it has them (its CLAUDE.md, AGENTS.md or `docs/README.md`); use this 
 - **Order:** what it does in plain words, the flow, the rules, the endpoints or commands, then
   **Entry points** with the real paths and class names.
 - **Names exactly, in backticks:** `` `RefundService` ``, `` `.approve()` ``, `` `POST v1/orders/{order}/refunds` ``.
-  The KB links a doc to the code only through exact names.
+  The KI links a doc to the code only through exact names.
 - **Links:** relative Markdown links to other docs (`[refunds](../billing/refunds.md)`), or `[[wikilinks]]`
   in a wiki. Each link becomes an edge the agent can walk.
 - **Now vs future:** `docs/<domain>/` describes the code as it is, checked against it. Designs not
@@ -39,7 +39,7 @@ first when it has them (its CLAUDE.md, AGENTS.md or `docs/README.md`); use this 
 
 - The doc changes in the same commit as the code it describes.
 - The index row in `docs/README.md` is still true (and new docs have one).
-- With the `kb` tools, after the next build: `search` with `domain: docs` finds the doc for a question
+- With the `ki` tools, after the next build: `search` with `domain: docs` finds the doc for a question
   it answers; `graph_explain` on a class it describes lists it under `documents`; `problems` shows no
   missing contract doc for the connection you described.
 

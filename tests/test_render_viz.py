@@ -20,7 +20,7 @@ import sys
 import tempfile
 import unittest
 
-from _kbtest import BIN
+from _kitest import BIN
 
 import render_viz
 
@@ -67,7 +67,7 @@ class DataContractTest(unittest.TestCase):
 
     def test_manifest_carries_everything_the_shell_needs(self):
         fn, (manifest,) = parse_js(os.path.join(self.dir.name, render_viz.MANIFEST))
-        self.assertEqual(fn, "kbManifest")
+        self.assertEqual(fn, "kiManifest")
         for key in ("domains", "superNodes", "fileMap", "dataPath", "nodeCount", "generatedAt"):
             self.assertIn(key, manifest, key)
         self.assertEqual(manifest["nodeCount"], 3, "the synthetic domain node is not a member")
@@ -82,14 +82,14 @@ class DataContractTest(unittest.TestCase):
     def test_one_file_per_domain_with_members_and_intra_edges(self):
         fn, (domain, payload) = parse_js(
             os.path.join(self.dir.name, render_viz.DATA_DIR, "Billing.js"))
-        self.assertEqual((fn, domain), ("kbRecv", "Billing"))
+        self.assertEqual((fn, domain), ("kiRecv", "Billing"))
         self.assertEqual({n["id"] for n in payload["nodes"]},
                          {"api::a.php::A", "api::a.php::pay()"})
         self.assertEqual(len(payload["edges"]), 1, "the method edge is domain-internal")
 
     def test_cross_domain_edges_go_to_the_cross_file(self):
         fn, (cross,) = parse_js(os.path.join(self.dir.name, render_viz.DATA_DIR, "_cross.js"))
-        self.assertEqual(fn, "kbCross")
+        self.assertEqual(fn, "kiCross")
         self.assertEqual(cross, [["web::x.ts::call", "Web", "api::a.php::A", "Billing",
                                   "http_request"]])
 
@@ -99,13 +99,13 @@ class DataContractTest(unittest.TestCase):
 
     def test_search_index_is_label_id_domain(self):
         fn, (index,) = parse_js(os.path.join(self.dir.name, render_viz.DATA_DIR, "_index.js"))
-        self.assertEqual(fn, "kbIndex")
+        self.assertEqual(fn, "kiIndex")
         self.assertEqual(len(index), 3)
         self.assertEqual(len(index[0]), 3)
 
     def test_status_snapshot_is_stamped(self):
         fn, (status,) = parse_js(os.path.join(self.dir.name, render_viz.STATUS))
-        self.assertEqual(fn, "kbStatus")
+        self.assertEqual(fn, "kiStatus")
         self.assertEqual(status["graph"]["nodes"], 4)
         self.assertEqual(status["graph"]["projects"], 2)
         self.assertIn("built_at", status["graph"])
@@ -116,12 +116,12 @@ class DataContractTest(unittest.TestCase):
 class EscapingTest(unittest.TestCase):
     def test_script_end_tag_inside_a_label_cannot_break_out(self):
         """A repo may contain a symbol named `</script>`; the generated file must survive it."""
-        out = render_viz._js_call("kbRecv", "d", {"label": "</script><img src=x>"})
+        out = render_viz._js_call("kiRecv", "d", {"label": "</script><img src=x>"})
         self.assertNotIn("</script", out)
         self.assertIn("<\\/script", out)
 
     def test_generated_file_is_a_single_call(self):
-        self.assertTrue(render_viz._js_call("kbCross", []).endswith(");\n"))
+        self.assertTrue(render_viz._js_call("kiCross", []).endswith(");\n"))
 
 
 class ShellRulesTest(unittest.TestCase):
@@ -155,14 +155,14 @@ class ShellRulesTest(unittest.TestCase):
         self.assertIn(render_viz.STATUS, html)
 
     def test_receivers_load_before_the_data_that_calls_them(self):
-        """The data files call kbManifest()/kbStatus() as they load; app.js defines them. Loading the
+        """The data files call kiManifest()/kiStatus() as they load; app.js defines them. Loading the
         data first threw a ReferenceError and left an empty page (v0.5.0 → v0.10.0)."""
         html = self.read("index.html")
         self.assertLess(html.index('src="app.js"'), html.index(render_viz.MANIFEST))
 
     def test_no_leftover_template_placeholders(self):
         """0.5.0 removed the `__PLACEHOLDER__` substitution; nothing may reintroduce it."""
-        self.assertNotIn("__", re.sub(r"__kb\w+", "", self.read("index.html")))
+        self.assertNotIn("__", re.sub(r"__ki\w+", "", self.read("index.html")))
 
     def test_the_interface_is_english(self):
         """Committed UI strings stay English (public repo, readers who did not write the corpus)."""

@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Baseline for docs search: recall@5, MRR, and the share of confident wrong answers.
 
-Retrieval only, no LLM expansion, no reranker (the kb default, KB_DOCS_MODE=light).
+Retrieval only, no LLM expansion, no reranker (the ki default, KI_DOCS_MODE=light).
 Backends:
   bm25    qmd search                       raw BM25 score, 0..1
-  lex     the lex: lines of the kb query document only (OR of the content words), raw BM25 from --explain
+  lex     the lex: lines of the ki query document only (OR of the content words), raw BM25 from --explain
   vec     qmd query "vec: <q>" --no-rerank raw cosine of the best chunk (from --explain)
   hybrid  qmd query <lex+vec document built by bin/query_build.py> --no-rerank
-          = what the kb `search` tool sends to qmd; the printed score is rank-based (1, 0.5, 0.33, ...),
+          = what the ki `search` tool sends to qmd; the printed score is rank-based (1, 0.5, 0.33, ...),
           so the raw best cosine and raw best BM25 score are read from --explain
-  tool    bin/kb_core.search(domain=docs, project=all): the real tool, as the MCP server calls it, with
+  tool    bin/ki_core.search(domain=docs, project=all): the real tool, as the MCP server calls it, with
           its "is this enough?" check (bin/docs_grade.py): a refused question counts as "not found"
   tool-raw  the same tool with `refuse: false`: always the nearest hits (the behaviour before the check)
 
@@ -24,8 +24,8 @@ Three numbers per backend:
              one of the expected files. A refusal is never confident. Backends without a refusal
              answer every question with a hit confidently.
 
-The two question sets are your own and stay out of git: `bench/local/golden-kb.json` (questions with the
-expected files) and `bench/local/no-answer-kb.json` (questions the corpus cannot answer), both
+The two question sets are your own and stay out of git: `bench/local/golden-ki.json` (questions with the
+expected files) and `bench/local/no-answer-ki.json` (questions the corpus cannot answer), both
 `{"queries": [{"id", "query", "type", "expected_files"}]}`.
 """
 from __future__ import annotations
@@ -38,15 +38,15 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-KB = os.path.dirname(HERE)
-sys.path.insert(0, os.path.join(KB, "bin"))
+KI = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(KI, "bin"))
 import query_build  # noqa: E402
 
 N = 10
 
 
 def qmd(args: list[str]) -> list[dict]:
-    p = subprocess.run(["qmd", *args, "--format", "json", "-n", str(N)], cwd=KB, capture_output=True,
+    p = subprocess.run(["qmd", *args, "--format", "json", "-n", str(N)], cwd=KI, capture_output=True,
                        text=True, timeout=600)
     m = re.search(r"^\[", p.stdout, re.M)
     if not m:
@@ -103,8 +103,8 @@ def run_lex(q: str):
 
 def _tool(q: str, refuse: bool):
     import docs_grade
-    import kb_core
-    out = kb_core.search({"q": q, "domain": "docs", "project": "all", "limit": N, "refuse": refuse})
+    import ki_core
+    out = ki_core.search({"q": q, "domain": "docs", "project": "all", "limit": N, "refuse": refuse})
     refused = docs_grade.REFUSED_MARK in out
     paths = [] if refused else re.findall(r"^qmd://([^\s:]+)", out, re.M)
     sc = re.findall(r"^Score:\s*(\d+)%", out, re.M)
@@ -156,8 +156,8 @@ def main() -> int:
         path_ = sys.argv[2] if len(sys.argv) > 2 else os.path.join(HERE, "local", "baseline-raw.json")
         print(summary(json.load(open(path_))))
         return 0
-    gold = json.load(open(os.path.join(HERE, "local", "golden-kb.json")))["queries"]
-    noans = json.load(open(os.path.join(HERE, "local", "no-answer-kb.json")))["queries"]
+    gold = json.load(open(os.path.join(HERE, "local", "golden-ki.json")))["queries"]
+    noans = json.load(open(os.path.join(HERE, "local", "no-answer-ki.json")))["queries"]
     out_path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "local", "baseline-raw.json")
     only = sys.argv[2:] or list(BACKENDS)
     res = json.load(open(out_path)) if os.path.exists(out_path) and len(only) < len(BACKENDS) else {}

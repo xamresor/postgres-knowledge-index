@@ -4,16 +4,17 @@ Used only when the text-layer parser found nothing, because OCR is slower by ord
 its output is **noisy**: numbers become letters, table columns merge, hyphenation invents words. That
 is why its documents are stamped `confidence: OCR` — a search hit from here is a lead, not a quote.
 
-Languages are taken from `KB_OCR_LANGS` (tesseract syntax, e.g. `eng+lav+rus`); the default is `eng`
+Languages are taken from `KI_OCR_LANGS` (tesseract syntax, e.g. `eng+lav+rus`); the default is `eng`
 because a wrong language model produces confident nonsense rather than an error.
 
 Budgets: a PDF is rendered one page at a time, each page scaled to fit SCALE_TO pixels, and the page
 image is deleted before the next one, so a compact scan of many pages never fills the temp disk.
-At most `KB_OCR_MAX_PAGES` pages (default 200) are read; the text says when it stopped early.
+At most `KI_OCR_MAX_PAGES` pages (default 200) are read; the text says when it stopped early.
 An image file (PNG, JPEG, TIFF) goes to tesseract as it is: the memory cap of `run_tool`
-(`KB_EXTRACT_MAX_MEM_MB`) makes a huge-pixel image fail instead of filling the memory.
+(`KI_EXTRACT_MAX_MEM_MB`) makes a huge-pixel image fail instead of filling the memory.
 """
 from __future__ import annotations
+import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import os
 import tempfile
@@ -32,7 +33,7 @@ DEFAULT_MAX_PAGES = 200
 
 def _max_pages() -> int:
     try:
-        return max(1, int(os.environ.get("KB_OCR_MAX_PAGES", DEFAULT_MAX_PAGES)))
+        return max(1, int(os.environ.get("KI_OCR_MAX_PAGES", DEFAULT_MAX_PAGES)))
     except ValueError:
         return DEFAULT_MAX_PAGES
 
@@ -43,7 +44,7 @@ def _ocr_image(image: Path, langs: str) -> str:
 
 
 def extract(path: Path) -> str:
-    langs = os.environ.get("KB_OCR_LANGS", "eng")
+    langs = os.environ.get("KI_OCR_LANGS", "eng")
     if path.suffix.lower() != ".pdf":
         text = _ocr_image(path, langs).strip()
         if not text:
@@ -85,7 +86,7 @@ def extract(path: Path) -> str:
     if not text:
         raise ExtractError(f"{path.name}: OCR produced nothing across {pages} page(s)")
     if more:
-        text += f"\n\n<!-- OCR read only the first {limit} pages (KB_OCR_MAX_PAGES) -->"
+        text += f"\n\n<!-- OCR read only the first {limit} pages (KI_OCR_MAX_PAGES) -->"
     return text
 
 

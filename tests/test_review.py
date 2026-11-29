@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """bin/review.py: diff parsing, line -> symbol mapping, dependents with undirected edges, routes,
-docs, notes; and review_context through kb_core with the caller's projects."""
+docs, notes; and review_context through ki_core with the caller's projects."""
 from __future__ import annotations
 
 import json
 import unittest
 from unittest import mock
 
-from _kbtest import BIN  # noqa: F401
+from _kitest import BIN  # noqa: F401
 
-import kb_core
+import ki_core
 import review
 
 DIFF = """diff --git a/apps/api/app/Http/OrderController.php b/apps/api/app/Http/OrderController.php
@@ -121,11 +121,11 @@ class ToolTests(unittest.TestCase):
         def fake_once(argv, view):
             seen["payload"], seen["view"] = json.loads(argv[1]), view
             return "ok"
-        with mock.patch.object(kb_core, "PROJECTS", {"api": [], "web": []}), \
-                mock.patch.object(kb_core.contracts, "load_index", lambda p: ROUTES), \
-                mock.patch.object(kb_core.warm, "graph", lambda: None), \
-                mock.patch.object(kb_core.warm, "graph_once", fake_once):
-            out = kb_core.call_tool("review_context", {"diff": DIFF}, allowed)
+        with mock.patch.object(ki_core, "PROJECTS", {"api": [], "web": []}), \
+                mock.patch.object(ki_core.contracts, "load_index", lambda p: ROUTES), \
+                mock.patch.object(ki_core.warm, "graph", lambda: None), \
+                mock.patch.object(ki_core.warm, "graph_once", fake_once):
+            out = ki_core.call_tool("review_context", {"diff": DIFF}, allowed)
         return out, seen
 
     def test_callers_outside_the_callers_projects_are_dropped(self):
@@ -140,10 +140,10 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(seen["payload"]["routes"][0]["callers"][0]["repo"], "web")
 
     def test_needs_input_and_known_project(self):
-        with self.assertRaises(kb_core.ToolError):
-            kb_core.call_tool("review_context", {})
-        with mock.patch.object(kb_core, "PROJECTS", {"api": []}), self.assertRaises(kb_core.ToolError):
-            kb_core.call_tool("review_context", {"files": ["a.php"], "project": "secret"}, {"api"})
+        with self.assertRaises(ki_core.ToolError):
+            ki_core.call_tool("review_context", {})
+        with mock.patch.object(ki_core, "PROJECTS", {"api": []}), self.assertRaises(ki_core.ToolError):
+            ki_core.call_tool("review_context", {"files": ["a.php"], "project": "secret"}, {"api"})
 
 
 if __name__ == "__main__":

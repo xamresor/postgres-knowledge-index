@@ -1,7 +1,7 @@
 {
   "private": true,
   "name": "knowledge-index-docs",
-  "description": "The documentation site (VitePress). The KB itself needs no Node.",
+  "description": "The documentation site (VitePress). The KI itself needs no Node.",
   "scripts": {
     "docs:dev": "vitepress dev docs",
     "docs:build": "vitepress build docs",

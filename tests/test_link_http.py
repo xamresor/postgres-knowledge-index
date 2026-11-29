@@ -8,7 +8,7 @@ Stdlib only — run with `python3 -m unittest discover tests` (no pytest needed)
 """
 import unittest
 
-from _kbtest import load_script
+from _kitest import load_script
 
 lh = load_script("link_http.py")
 
@@ -230,7 +230,7 @@ class CallSourceIsTheFunction(unittest.TestCase):
         import subprocess
         import sys
         import tempfile
-        from _kbtest import BIN
+        from _kitest import BIN
         with tempfile.TemporaryDirectory() as d:
             src = os.path.join(d, "web", "src")
             os.makedirs(src)
@@ -332,7 +332,7 @@ class LinkEdgesEndToEnd(unittest.TestCase):
         import subprocess
         import sys
         import tempfile
-        from _kbtest import BIN
+        from _kitest import BIN
         with tempfile.TemporaryDirectory() as d:
             src = os.path.join(d, "web", "src")
             for rel, text in files.items():

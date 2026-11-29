@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from _kbtest import BIN  # noqa: F401  (puts bin/ on sys.path)
+from _kitest import BIN  # noqa: F401  (puts bin/ on sys.path)
 
 import parsers
 from parsers import pdf_ocr, pdf_text
@@ -120,11 +120,11 @@ class OcrTest(unittest.TestCase):
         with mock.patch.object(pdf_ocr, "_ocr_image", return_value="text") as ocr, \
              mock.patch.dict("os.environ", {}, clear=False):
             import os
-            os.environ.pop("KB_OCR_LANGS", None)
+            os.environ.pop("KI_OCR_LANGS", None)
             pdf_ocr.extract(Path("a.png"))
             self.assertEqual(ocr.call_args[0][1], "eng")
         with mock.patch.object(pdf_ocr, "_ocr_image", return_value="text") as ocr, \
-             mock.patch.dict("os.environ", {"KB_OCR_LANGS": "eng+lav"}):
+             mock.patch.dict("os.environ", {"KI_OCR_LANGS": "eng+lav"}):
             pdf_ocr.extract(Path("a.png"))
             self.assertEqual(ocr.call_args[0][1], "eng+lav")
 

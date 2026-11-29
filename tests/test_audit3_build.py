@@ -2,7 +2,7 @@
 """Third audit round of the build (2026-11-24): one test class per finding.
 
 Project names that reach `rm -rf`, a failed copy that left a half-staged project, a forced refresh
-that did nothing, a curated hub that is also a real method, `kb label` damaging the graph, an unknown
+that did nothing, a curated hub that is also a real method, `ki label` damaging the graph, an unknown
 `serves` project, extraction without fallback, budgets or retries, doc mentions across projects, a
 first refresh that never built, stale dashboard files, packaging, and unsafe links in the staged code.
 """
@@ -24,7 +24,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from _kbtest import BIN, load_script
+from _kitest import BIN, load_script
 
 import graph as graph_io  # noqa: E402
 import parsers  # noqa: E402
@@ -32,12 +32,14 @@ from lang import markdown, php_laravel  # noqa: E402
 from parsers import pdf_ocr, pdf_text  # noqa: E402
 
 render_viz = load_script("render_viz.py")
-_loader = importlib.machinery.SourceFileLoader("kb_extract_a3", os.path.join(BIN, "extract"))
-extract = importlib.util.module_from_spec(importlib.util.spec_from_loader("kb_extract_a3", _loader))
-sys.modules["kb_extract_a3"] = extract
+_loader = importlib.machinery.SourceFileLoader("ki_extract_a3", os.path.join(BIN, "extract"))
+extract = importlib.util.module_from_spec(importlib.util.spec_from_loader("ki_extract_a3", _loader))
+sys.modules["ki_extract_a3"] = extract
 _loader.exec_module(extract)
 
 ROOT = os.path.dirname(BIN)
+# A graphify graph of one large PHP project, as the reference (tests/real/README.md).
+REAL_API_GRAPH = os.environ.get("KI_TEST_API_GRAPH") or os.path.join(ROOT, "tests", "real", "api-graph.json")
 
 
 def write(path: str, text: str) -> None:
@@ -68,14 +70,14 @@ exit 0
 """
 
 
-class KbCase(unittest.TestCase):
-    """bin/kb in a temp KB_HOME with a fake graphify and qmd."""
+class KiCase(unittest.TestCase):
+    """bin/ki in a temp KI_HOME with a fake graphify and qmd."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.d = d = self._tmp.name
-        self.home, self.fake = os.path.join(d, "kb"), os.path.join(d, "fakebin")
+        self.home, self.fake = os.path.join(d, "ki"), os.path.join(d, "fakebin")
         self.src = os.path.join(d, "app", "src")
         write(os.path.join(self.src, "a.py"), "x = 1\n")
         os.makedirs(self.home)
@@ -83,17 +85,17 @@ class KbCase(unittest.TestCase):
         exe(os.path.join(self.fake, "qmd"), "#!/bin/sh\nexit 0\n")
         self.log = os.path.join(d, "calls.log")
         open(self.log, "w").close()
-        self.env = {**os.environ, "KB_HOME": self.home, "FAKE_LOG": self.log, "KB_ADDONS": "none",
+        self.env = {**os.environ, "KI_HOME": self.home, "FAKE_LOG": self.log, "KI_ADDONS": "none",
                     "PATH": self.fake + os.pathsep + os.environ["PATH"]}
-        self.env.pop("KB_ROUTES_DIR", None)
+        self.env.pop("KI_ROUTES_DIR", None)
         self.config(f'[[project]]\nname = "one"\ncode = ["{self.src}"]\n')
 
     def config(self, text: str) -> None:
-        write(os.path.join(self.home, "kb.projects.toml"), text)
+        write(os.path.join(self.home, "ki.projects.toml"), text)
 
-    def kb(self, cmd: str = "graph", **extra) -> subprocess.CompletedProcess:
+    def ki(self, cmd: str = "graph", **extra) -> subprocess.CompletedProcess:
         open(self.log, "w").close()
-        return subprocess.run(["bash", os.path.join(BIN, "kb"), cmd], env={**self.env, **extra},
+        return subprocess.run(["bash", os.path.join(BIN, "ki"), cmd], env={**self.env, **extra},
                               capture_output=True, text=True, timeout=120)
 
     def calls(self) -> list[str]:
@@ -106,65 +108,65 @@ class KbCase(unittest.TestCase):
 
 
 # --- 1. Project names ------------------------------------------------------------------------------
-class ProjectNames(KbCase):
+class ProjectNames(KiCase):
     def test_a_name_that_is_a_path_is_refused_and_deletes_nothing(self):
         keep = os.path.join(self.home, "repos", "other", "keep.txt")
         write(keep, "x\n")
         for name in (".", "..", "../x", "a/b", "-rf", ".hidden", "a b", ""):
             with self.subTest(name=name):
                 self.config(f'[[project]]\nname = "{name}"\ncode = ["{self.src}"]\n')
-                p = self.kb()
+                p = self.ki()
                 self.assertNotEqual(p.returncode, 0)
                 self.assertTrue(os.path.isfile(keep))
-                self.assertTrue(os.path.isfile(os.path.join(self.home, "kb.projects.toml")))
+                self.assertTrue(os.path.isfile(os.path.join(self.home, "ki.projects.toml")))
 
     def test_letters_digits_dash_and_underscore_pass(self):
         self.config(f'[[project]]\nname = "sw-api_2"\ncode = ["{self.src}"]\n')
-        self.ok(self.kb())
+        self.ok(self.ki())
 
-    def test_the_name_of_the_kb_own_docs_is_refused_when_they_exist(self):
+    def test_the_name_of_the_ki_own_docs_is_refused_when_they_exist(self):
         write(os.path.join(self.home, "docs", "x.md"), "# x\n")
-        self.config(f'[[project]]\nname = "kb"\ncode = ["{self.src}"]\n')
-        p = self.kb()
+        self.config(f'[[project]]\nname = "ki"\ncode = ["{self.src}"]\n')
+        p = self.ki()
         self.assertNotEqual(p.returncode, 0)
-        self.assertIn("KB_SELF_DOCS_NAME", p.stderr)
-        self.ok(self.kb(KB_SELF_DOCS_NAME="kb-self"))
+        self.assertIn("KI_SELF_DOCS_NAME", p.stderr)
+        self.ok(self.ki(KI_SELF_DOCS_NAME="ki-self"))
 
 
 # --- 2. A failed copy keeps the last good stage ----------------------------------------------------
-class FailedCopyKeepsTheStage(KbCase):
+class FailedCopyKeepsTheStage(KiCase):
     def test_a_failed_rsync_keeps_the_previous_stage_and_the_next_run_retries(self):
         if os.geteuid() == 0:
             self.skipTest("root reads every file")
-        self.ok(self.kb())
+        self.ok(self.ki())
         staged = os.path.join(self.home, "repos", "one", "src", "a.py")
         write(os.path.join(self.src, "a.py"), "x = 2  # changed\n")
         locked = os.path.join(self.src, "b.py")
         write(locked, "y = 1\n")
         os.chmod(locked, 0)
         self.addCleanup(os.chmod, locked, 0o644)
-        p = self.kb()
+        p = self.ki()
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("copying", p.stderr)
         self.assertEqual(read(staged), "x = 1\n")             # the old copy, not a partial new one
         self.assertEqual([n for n in os.listdir(os.path.join(self.home, "repos")) if n != "one"], [])
         os.chmod(locked, 0o644)
-        p = self.ok(self.kb())
+        p = self.ok(self.ki())
         self.assertNotIn("unchanged — graph kept", p.stdout)
         self.assertEqual(read(staged), "x = 2  # changed\n")
         self.assertTrue(any(c.startswith("update") for c in self.calls()))
 
     def test_the_graphify_cache_survives_the_swap(self):
-        self.ok(self.kb())
+        self.ok(self.ki())
         cache = os.path.join(self.home, "repos", "one", "graphify-out", "cache.marker")
         write(cache, "x\n")
         write(os.path.join(self.src, "a.py"), "x = 3\n")
-        self.ok(self.kb())
+        self.ok(self.ki())
         self.assertTrue(os.path.isfile(cache))
 
 
 # --- 12. Unsafe links and special files in the staged code -----------------------------------------
-class StagingLinks(KbCase):
+class StagingLinks(KiCase):
     def test_links_out_of_the_code_folder_and_devices_are_not_staged(self):
         secret = os.path.join(self.d, "secret.php")
         write(secret, "<?php // NOTE: secret\n")
@@ -172,7 +174,7 @@ class StagingLinks(KbCase):
         os.symlink(secret, os.path.join(self.src, "leak.php"))
         os.symlink("a.py", os.path.join(self.src, "inside.py"))
         os.mkfifo(os.path.join(self.src, "pipe.php"))
-        self.ok(self.kb())
+        self.ok(self.ki())
         staged = os.path.join(self.home, "repos", "one", "src")
         names = set(os.listdir(staged))
         self.assertNotIn("block.php", names)
@@ -222,9 +224,9 @@ class SafeSourceReads(unittest.TestCase):
         self.assertFalse(any("outside the project" in x for x in labels), labels)
 
 
-# --- 3 and 9. kb-refresh ---------------------------------------------------------------------------
-class KbRefresh(unittest.TestCase):
-    """bin/kb-refresh with a fake `kb` next to it that logs how it was called."""
+# --- 3 and 9. ki-refresh ---------------------------------------------------------------------------
+class KiRefresh(unittest.TestCase):
+    """bin/ki-refresh with a fake `ki` next to it that logs how it was called."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -232,21 +234,21 @@ class KbRefresh(unittest.TestCase):
         self.d = d = self._tmp.name
         self.bin = os.path.join(d, "bin")
         os.makedirs(self.bin)
-        for f in ("kb-refresh", "paths.py"):
+        for f in ("ki-refresh", "paths.py", "ki_env.py"):
             shutil.copy2(os.path.join(BIN, f), self.bin)
-        self.log = os.path.join(d, "kb.log")
-        exe(os.path.join(self.bin, "kb"), f'#!/bin/sh\necho "$* force=${{KB_FORCE:-0}}" >> "{self.log}"\n')
-        self.home = os.path.join(d, "kb")
+        self.log = os.path.join(d, "ki.log")
+        exe(os.path.join(self.bin, "ki"), f'#!/bin/sh\necho "$* force=${{KI_FORCE:-0}}" >> "{self.log}"\n')
+        self.home = os.path.join(d, "ki")
         self.code = os.path.join(d, "code")        # not a git checkout
         os.makedirs(self.code)
         self.routes = os.path.join(d, "routes")
         os.makedirs(self.routes)
-        write(os.path.join(self.home, "kb.projects.toml"),
+        write(os.path.join(self.home, "ki.projects.toml"),
               f'[[project]]\nname = "one"\ncode = ["{self.code}"]\n')
-        self.env = {**os.environ, "KB_HOME": self.home, "KB_ROUTES_DIR": self.routes}
+        self.env = {**os.environ, "KI_HOME": self.home, "KI_ROUTES_DIR": self.routes}
 
     def refresh(self, *args: str) -> list[str]:
-        p = subprocess.run(["bash", os.path.join(self.bin, "kb-refresh"), *args], env=self.env,
+        p = subprocess.run(["bash", os.path.join(self.bin, "ki-refresh"), *args], env=self.env,
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
         return read(self.log).splitlines() if os.path.exists(self.log) else []
@@ -260,7 +262,7 @@ class KbRefresh(unittest.TestCase):
 
     def test_a_config_or_route_table_change_builds(self):
         self.refresh()
-        write(os.path.join(self.home, "kb.projects.toml"),
+        write(os.path.join(self.home, "ki.projects.toml"),
               f'[[project]]\nname = "one"\ncode = ["{self.code}"]\ndocs = "{self.code}"\n')
         self.assertEqual(len(self.refresh()), 2)
         write(os.path.join(self.routes, "one.json"), "[]\n")
@@ -307,12 +309,11 @@ class DeclutterDefinedHub(unittest.TestCase):
              "confidence": "EXTRACTED"}]}, "Controller\n")
         self.assertEqual(len(out["links"]), 1)
 
-    @unittest.skipUnless(os.path.isfile("/var/www/kb/repos/api/graphify-out/graph.json"),
-                         "the real api graph of this machine")
+    @unittest.skipUnless(os.path.isfile(REAL_API_GRAPH), "no real api graph (tests/real/README.md)")
     def test_real_api_graph_drops_the_guessed_log_calls(self):
-        with open("/var/www/kb/repos/api/graphify-out/graph.json") as fh:
+        with open(REAL_API_GRAPH) as fh:
             g = json.load(fh)
-        hubs = read(os.path.join(ROOT, "kb.hubs.txt"))
+        hubs = read(os.path.join(ROOT, "ki.hubs.txt"))
         out = self.run_declutter(g, hubs)
         hub = [n["id"] for n in g["nodes"] if n["label"] == ".log()"
                and n.get("source_file") and n.get("source_location")]
@@ -321,31 +322,31 @@ class DeclutterDefinedHub(unittest.TestCase):
         self.assertGreater(len(g["links"]) - len(out["links"]), 600)
 
 
-# --- 5. kb label ------------------------------------------------------------------------------------
-class KbLabel(KbCase):
+# --- 5. ki label ------------------------------------------------------------------------------------
+class KiLabel(KiCase):
     def test_label_runs_the_build_path_from_the_merge(self):
-        self.ok(self.kb())
-        p = self.ok(self.kb("label"))
+        self.ok(self.ki())
+        p = self.ok(self.ki("label"))
         self.assertIn("Merging into one cross-repo graph", p.stdout)
         self.assertIn("Enriching", p.stdout)
         self.assertNotIn("Inputs unchanged", p.stdout)
         self.assertFalse(any(c.startswith("update") for c in self.calls()))   # no project rebuild
-        self.assertIn("Inputs unchanged", self.ok(self.kb()).stdout)
+        self.assertIn("Inputs unchanged", self.ok(self.ki()).stdout)
 
 
 # --- 6. An unknown project in `serves` --------------------------------------------------------------
-class ServesUnknownProject(KbCase):
+class ServesUnknownProject(KiCase):
     def test_serves_must_name_a_project_with_routes(self):
         self.config(f'[[project]]\nname = "web"\ncode = ["{self.src}"]\ncalls = ["{self.src}"]\n'
                     'serves = "apii"\n')
-        p = self.kb()
+        p = self.ki()
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("apii", p.stderr)
         self.assertNotIn("Traceback", p.stderr)
         self.config(f'[[project]]\nname = "api"\ndocs = "{self.d}"\n\n'
                     f'[[project]]\nname = "web"\ncode = ["{self.src}"]\ncalls = ["{self.src}"]\n'
                     'serves = "api"\n')
-        p = self.kb()
+        p = self.ki()
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("routes", p.stderr)
 
@@ -433,10 +434,10 @@ class ExtractFallback(unittest.TestCase):
 
     def test_an_oversized_file_is_skipped(self):
         p = fake_parser("pdf_text", result="text")
-        with mock.patch.dict(os.environ, {"KB_EXTRACT_MAX_MB": "0.000001"}):
+        with mock.patch.dict(os.environ, {"KI_EXTRACT_MAX_MB": "0.000001"}):
             err = self.run_extract([p])
         self.assertEqual(p.calls, [])
-        self.assertIn("KB_EXTRACT_MAX_MB", err)
+        self.assertIn("KI_EXTRACT_MAX_MB", err)
 
 
 class ParserErrors(unittest.TestCase):
@@ -452,7 +453,7 @@ class ParserErrors(unittest.TestCase):
 
 
 class OcrBudget(unittest.TestCase):
-    """OCR of a PDF renders one page at a time, at a capped size, and stops at KB_OCR_MAX_PAGES."""
+    """OCR of a PDF renders one page at a time, at a capped size, and stops at KI_OCR_MAX_PAGES."""
 
     def test_pages_are_rendered_one_at_a_time_and_capped(self):
         rendered: list[list[str]] = []
@@ -473,7 +474,7 @@ class OcrBudget(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, \
                 mock.patch.object(pdf_ocr, "shutil_which", return_value="/usr/bin/pdftoppm"), \
                 mock.patch("subprocess.run", side_effect=fake_run), \
-                mock.patch.dict(os.environ, {"KB_OCR_MAX_PAGES": "3"}):
+                mock.patch.dict(os.environ, {"KI_OCR_MAX_PAGES": "3"}):
             pdf = Path(d) / "many.pdf"
             pdf.write_bytes(b"%PDF")
             text = pdf_ocr.extract(pdf)
@@ -519,7 +520,7 @@ class StaleDashboardFiles(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             gp, out = os.path.join(d, "graph.json"), os.path.join(d, "out")
             data = os.path.join(out, render_viz.DATA_DIR)
-            write(os.path.join(data, "d_gone.js"), "kbRecv('Gone', {})\n")
+            write(os.path.join(data, "d_gone.js"), "kiRecv('Gone', {})\n")
             write(os.path.join(data, "notes.txt"), "not ours\n")
             with open(gp, "w") as fh:
                 json.dump({"nodes": [{"id": "api::A", "label": "A", "domain": "Billing", "repo": "api"}],
@@ -554,7 +555,7 @@ class Packaging(unittest.TestCase):
     def test_demo_build_works_without_git(self):
         text = read(os.path.join(ROOT, "examples", "demo", "build.sh"))
         self.assertIn("rsync -a", text)
-        self.assertRegex(text, r"git -C \"\$KB\" rev-parse")
+        self.assertRegex(text, r"git -C \"\$KI\" rev-parse")
 
 
 if __name__ == "__main__":

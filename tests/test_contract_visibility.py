@@ -9,21 +9,21 @@ import tempfile
 import unittest
 from unittest import mock
 
-from _kbtest import BIN  # noqa: F401
+from _kitest import BIN  # noqa: F401
 
 import access
 import contracts
 import docs_grade
-import kb_core
+import ki_core
 import settings
 
 
 def own():
-    return mock.patch.dict(os.environ, {"KB_CONTRACTS": "own"})
+    return mock.patch.dict(os.environ, {"KI_CONTRACTS": "own"})
 
 
 def everything():
-    return mock.patch.dict(os.environ, {"KB_CONTRACTS": "all"})
+    return mock.patch.dict(os.environ, {"KI_CONTRACTS": "all"})
 
 
 class Isolated(unittest.TestCase):
@@ -39,7 +39,7 @@ class Isolated(unittest.TestCase):
         env = mock.patch.dict(os.environ)
         env.start()
         self.addCleanup(env.stop)
-        os.environ.pop("KB_CONTRACTS", None)
+        os.environ.pop("KI_CONTRACTS", None)
 
 
 # ------------------------------------------------------------------------------------------ settings
@@ -53,9 +53,9 @@ class SettingsStore(Isolated):
         self.assertEqual(settings.get("contracts"), "own")
         self.assertEqual(settings.source("contracts"), ("file", None))
         self.assertEqual([n for n in os.listdir(self.tmp.name) if ".tmp" in n], [])  # atomic: no temp file left
-        with mock.patch.dict(os.environ, {"KB_CONTRACTS": "all"}):
+        with mock.patch.dict(os.environ, {"KI_CONTRACTS": "all"}):
             self.assertEqual(settings.get("contracts"), "all")      # the env variable wins
-            self.assertEqual(settings.source("contracts"), ("env", "KB_CONTRACTS"))
+            self.assertEqual(settings.source("contracts"), ("env", "KI_CONTRACTS"))
             with self.assertRaises(settings.Locked):
                 settings.set_value("contracts", "own")
 
@@ -74,7 +74,7 @@ class SettingsStore(Isolated):
             settings.set_value("contracts", "some")
         with self.assertRaises(KeyError):
             settings.set_value("nope", "x")
-        with mock.patch.dict(os.environ, {"KB_CONTRACTS": "onw"}):   # a typo reads as the closed choice
+        with mock.patch.dict(os.environ, {"KI_CONTRACTS": "onw"}):   # a typo reads as the closed choice
             self.assertEqual(settings.get("contracts"), "own")
         with open(settings.state_file(), "w") as f:
             json.dump({"contracts": 7, "other": "x"}, f)
@@ -132,12 +132,12 @@ class ContractIndexes(Isolated):
             json.dump(contracts.build_connections({p: os.path.join(d, p) for p in ("sw", "web", "api")}, rows), f)
         for p in (mock.patch.object(contracts, "CONTRACTS", self.contracts),
                   mock.patch.object(contracts, "CONNECTIONS", self.connections),
-                  mock.patch.object(kb_core, "PROJECTS", {"api": [], "web": [], "sw": [], "admin": []})):
+                  mock.patch.object(ki_core, "PROJECTS", {"api": [], "web": [], "sw": [], "admin": []})):
             p.start()
             self.addCleanup(p.stop)
 
     def call(self, name, args, allowed):
-        return kb_core.call_tool(name, args, allowed)
+        return ki_core.call_tool(name, args, allowed)
 
 
 class ContractsSearchVisibility(ContractIndexes):
@@ -191,9 +191,9 @@ class ConnectionsVisibility(ContractIndexes):
         with own():
             out = self.call("connections", {}, {"web"})
         self.assertIn("web -> api | http | Web uses the API", out)     # its own contract doc
-        self.assertIn("qmd://kb_contracts-web/contracts/web-api.md", out)
+        self.assertIn("qmd://ki_contracts-web/contracts/web-api.md", out)
         self.assertIn("web -> (hidden) | http", out)                  # its call to sw, the other side cut
-        for secret in ("sw", "vraa", "Secret", "payments", "admin", "kb-api", "Pushes"):
+        for secret in ("sw", "vraa", "Secret", "payments", "admin", "ki-api", "Pushes"):
             self.assertNotIn(secret, out)
         self.assertIn("(hidden) -> web | ws", out)                    # sw's doc about web: no summary, no doc
 
@@ -213,16 +213,16 @@ class ConnectionsVisibility(ContractIndexes):
 
 # ------------------------------------------------------------------------------------------ docs
 class DocsVisibility(Isolated):
-    HITS = [{"file": "qmd://kb-web/login.md", "line": 3, "docid": "#b2", "title": "Login", "score": 0.8,
+    HITS = [{"file": "qmd://ki-web/login.md", "line": 3, "docid": "#b2", "title": "Login", "score": 0.8,
              "snippet": "fe text"},
-            {"file": "qmd://kb_contracts-sw/contracts/sw-vraa.md", "line": 1, "docid": "#c3", "title": "Contract",
+            {"file": "qmd://ki_contracts-sw/contracts/sw-vraa.md", "line": 1, "docid": "#c3", "title": "Contract",
              "score": 0.7, "snippet": "Secret SOAP"}]
 
     def setUp(self):
         super().setUp()
         for name, value in (("PROJECTS", {"sw": [], "web": []}), ("DOC_PROJECTS", {"sw", "web"}),
                             ("HOME_PROJECTS", [])):
-            p = mock.patch.object(kb_core, name, value)
+            p = mock.patch.object(ki_core, name, value)
             p.start()
             self.addCleanup(p.stop)
 
@@ -236,48 +236,48 @@ class DocsVisibility(Isolated):
 
     def test_doc_allowed(self):
         with everything():
-            self.assertTrue(access.doc_allowed("qmd://kb_contracts-sw/contracts/x.md", {"web"}))
-            self.assertFalse(access.doc_allowed("qmd://kb-sw/contracts/x.md", {"web"}))  # its doc collection
+            self.assertTrue(access.doc_allowed("qmd://ki_contracts-sw/contracts/x.md", {"web"}))
+            self.assertFalse(access.doc_allowed("qmd://ki-sw/contracts/x.md", {"web"}))  # its doc collection
         with own():
-            self.assertFalse(access.doc_allowed("qmd://kb_contracts-sw/contracts/x.md", {"web"}))
-            self.assertTrue(access.doc_allowed("qmd://kb_contracts-web/contracts/x.md", {"web"}))
-            self.assertTrue(access.doc_allowed("qmd://kb-web/contracts/x.md", {"web"}))
+            self.assertFalse(access.doc_allowed("qmd://ki_contracts-sw/contracts/x.md", {"web"}))
+            self.assertTrue(access.doc_allowed("qmd://ki_contracts-web/contracts/x.md", {"web"}))
+            self.assertTrue(access.doc_allowed("qmd://ki-web/contracts/x.md", {"web"}))
 
     def test_own_search_asks_only_the_own_collections(self):
         cmds = []
-        with own(), mock.patch.object(kb_core, "run", self.qmd(cmds)):
-            out = kb_core.call_tool("search", {"q": "login", "domain": "docs", "refuse": False}, {"web"})
-        self.assertIn("qmd://kb-web/login.md", out)
-        self.assertNotIn("kb-sw", out)
+        with own(), mock.patch.object(ki_core, "run", self.qmd(cmds)):
+            out = ki_core.call_tool("search", {"q": "login", "domain": "docs", "refuse": False}, {"web"})
+        self.assertIn("qmd://ki-web/login.md", out)
+        self.assertNotIn("ki-sw", out)
         self.assertNotIn("contract docs", out)
         self.assertEqual(len(cmds), 1)
-        self.assertNotIn("kb-sw", cmds[0])
+        self.assertNotIn("ki-sw", cmds[0])
         cmds = []
-        with everything(), mock.patch.object(kb_core, "run", self.qmd(cmds)):
-            out = kb_core.call_tool("search", {"q": "login", "domain": "docs", "refuse": False}, {"web"})
-        self.assertIn("qmd://kb_contracts-sw/contracts/sw-vraa.md", out)
+        with everything(), mock.patch.object(ki_core, "run", self.qmd(cmds)):
+            out = ki_core.call_tool("search", {"q": "login", "domain": "docs", "refuse": False}, {"web"})
+        self.assertIn("qmd://ki_contracts-sw/contracts/sw-vraa.md", out)
 
     def test_own_docs_get_refuses_a_hidden_contract_doc(self):
-        with own(), mock.patch.object(kb_core, "run",
-                                      lambda cmd, **kw: "qmd://kb_contracts-sw/contracts/sw-vraa.md  #c3\n---\nSecret"):
+        with own(), mock.patch.object(ki_core, "run",
+                                      lambda cmd, **kw: "qmd://ki_contracts-sw/contracts/sw-vraa.md  #c3\n---\nSecret"):
             self.assertIn("not found in your projects",
-                          kb_core.call_tool("docs_get", {"path": "#c3"}, {"web"}))
-            self.assertIn("Secret", kb_core.call_tool("docs_get", {"path": "#c3"}))   # local mode
+                          ki_core.call_tool("docs_get", {"path": "#c3"}, {"web"}))
+            self.assertIn("Secret", ki_core.call_tool("docs_get", {"path": "#c3"}))   # local mode
 
     def test_own_grade_counts_no_contract_docs_of_other_projects(self):
         seen = []
 
-        def open_index(kb, collections=None, skip_prefix=""):
+        def open_index(ki, collections=None, skip_prefix=""):
             seen.append(collections)
             return None
         with mock.patch.object(docs_grade, "open_index", open_index), \
                 mock.patch.object(docs_grade, "first_hit", lambda out: "x"), \
                 mock.patch.object(docs_grade, "grade", lambda q, out, index: mock.Mock(weak=False)):
             with own():
-                kb_core._judge({}, "q", "qmd://kb-web/a.md", lambda extra: "", {"web"})
+                ki_core._judge({}, "q", "qmd://ki-web/a.md", lambda extra: "", {"web"})
             with everything():
-                kb_core._judge({}, "q", "qmd://kb-web/a.md", lambda extra: "", {"web"})
-        self.assertEqual(seen, [["kb-web"], ["kb-web", "kb_contracts-sw"]])
+                ki_core._judge({}, "q", "qmd://ki-web/a.md", lambda extra: "", {"web"})
+        self.assertEqual(seen, [["ki-web"], ["ki-web", "ki_contracts-sw"]])
 
 
 # ------------------------------------------------------------------------------------------ graph

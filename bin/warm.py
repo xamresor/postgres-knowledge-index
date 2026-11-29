@@ -18,10 +18,11 @@ Both are optional. Any failure (not installed, crashed, timed out) returns None 
 the old one-process-per-call path, so a broken worker never breaks a tool. A crashed worker is
 started again on the next call. One request at a time per worker (a lock); a call takes milliseconds.
 
-Only the servers turn this on (`enable()` in bin/kb-mcp and bin/kb-http). Tests and the build scripts
-import kb_core without it.
+Only the servers turn this on (`enable()` in bin/ki-mcp and bin/ki-http). Tests and the build scripts
+import ki_core without it.
 """
 from __future__ import annotations
+import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import json
 import os
@@ -37,7 +38,7 @@ ENABLED = False
 
 def enable() -> None:
     global ENABLED
-    ENABLED = os.environ.get("KB_WARM", "1") != "0"
+    ENABLED = os.environ.get("KI_WARM", "1") != "0"
 
 
 class Overflow(Exception):
@@ -111,7 +112,7 @@ class _Proc:
 
     def _start(self) -> None:
         import addons
-        env = {**os.environ, "KB_FAST_ROUTES": "1" if addons.on("fast-routes") else "0"}
+        env = {**os.environ, "KI_FAST_ROUTES": "1" if addons.on("fast-routes") else "0"}
         self.proc = subprocess.Popen(
             self.argv, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True, bufsize=1, start_new_session=True, env=env)
@@ -225,7 +226,7 @@ def _filtered(graph: str) -> bool:
 class GraphWorker(_Proc):
     """graph_worker.py kept running. It also re-warms itself after a rebuild: the first call on a new
     graph.json parses it again and cuts each caller's view (2-9 s on a 23k-node graph, measured
-    2026-11-20). A server that rebuilds after every commit (kb-refresh) paid that on the first call
+    2026-11-20). A server that rebuilds after every commit (ki-refresh) paid that on the first call
     of every project set, many times a day. So the views used lately are cut again in the background
     as soon as a build has finished, before anyone asks."""
 
@@ -269,23 +270,30 @@ class GraphWorker(_Proc):
             if self.graph_path != graph:
                 self.graph_path = graph
             if self._watcher is None:   # check and start under one lock: one watcher, ever
-                self._watcher = threading.Thread(target=self._watch, name="kb-rewarm", daemon=True)
+                self._watcher = threading.Thread(target=self._watch, name="ki-rewarm", daemon=True)
                 self._watcher.start()
 
     @staticmethod
     def build_done(graph: str) -> float | None:
         """The finished build's time: graph.json's mtime once it has stopped changing and the build's
-        end mark (.kb-post-manifest, written last by `kb update`) is not older than it."""
+        end mark (.ki-post-manifest, written last by `ki update`) is not older than it. In Postgres
+        mode (`graph` is "@pg") it is the published build number: a publish is one transaction."""
+        if graph == "@pg":
+            import pg_backend
+            try:
+                return pg_backend.graph_build() if pg_backend.on() else None
+            except Exception:  # noqa: BLE001 — the watcher asks again on its next poll
+                return None
         try:
             g = os.path.getmtime(graph)
         except OSError:
             return None
-        mark = os.path.join(os.path.dirname(graph), ".kb-post-manifest")
+        mark = os.path.join(os.path.dirname(graph), ".ki-post-manifest")
         try:
             if os.path.getmtime(mark) + 1 < g:
                 return None        # graph.json is newer than the end mark: a build is still running
         except OSError:
-            pass                   # an older bin/kb without the mark: fall back to "stopped changing"
+            pass                   # an older bin/ki without the mark: fall back to "stopped changing"
         return g
 
     def rewarm(self) -> int:
@@ -326,7 +334,7 @@ class GraphWorker(_Proc):
 
 def graph_once(argv: list[str], view: dict | None = None, timeout: float = 120.0) -> str | None:
     """One request to a fresh graph worker that exits after it: the same answers without the warm
-    process (KB_WARM=0, tests, scripts). None when graphify's interpreter is not found."""
+    process (KI_WARM=0, tests, scripts). None when graphify's interpreter is not found."""
     py = graphify_python()
     if not py:
         return None
@@ -334,7 +342,7 @@ def graph_once(argv: list[str], view: dict | None = None, timeout: float = 120.0
     if view:
         message["view"] = view
     import addons
-    env = {**os.environ, "KB_FAST_ROUTES": "1" if addons.on("fast-routes") else "0"}
+    env = {**os.environ, "KI_FAST_ROUTES": "1" if addons.on("fast-routes") else "0"}
     try:
         _code, stdout, _err, cut = run_capped([py, os.path.join(HERE, "graph_worker.py")], ONCE_MAX_BYTES,
                                               timeout, input_text=json.dumps(message) + "\n", env=env)
@@ -369,7 +377,7 @@ class QmdWorker(_Proc):
         self.proc.stdin.write(json.dumps({
             "jsonrpc": "2.0", "id": mid, "method": "initialize",
             "params": {"protocolVersion": "2025-06-18", "capabilities": {},
-                       "clientInfo": {"name": "kb", "version": "1"}}}) + "\n")
+                       "clientInfo": {"name": "ki", "version": "1"}}}) + "\n")
         self.proc.stdin.flush()
         self._read(lambda r: r.get("id") == mid)
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0",
@@ -418,7 +426,7 @@ def hit_path(hit: dict) -> str:
 
 
 def format_hits(hits: list[dict]) -> str:
-    """qmd's hits in the CLI's text layout, which the rest of kb_core parses. Format only hits that
+    """qmd's hits in the CLI's text layout, which the rest of ki_core parses. Format only hits that
     are already authorized: the text is never filtered again. A snippet line that starts with
     `qmd://` is indented, so it never reads as the start of a hit."""
     blocks = []
@@ -481,7 +489,7 @@ def qmd(cwd: str | None = None) -> QmdWorker | None:
     if not ENABLED:
         return None
     # `qmd mcp` picks its index once, at start: `<cwd>/.qmd` when it exists, else the global one.
-    # A server that starts before the first build (the Docker order: `up`, then `kb build`) must not
+    # A server that starts before the first build (the Docker order: `up`, then `ki build`) must not
     # start the worker yet, or the worker keeps the empty global index until a restart.
     if _qmd is None and cwd and not os.environ.get("INDEX_PATH") \
             and not os.path.isfile(os.path.join(cwd, ".qmd", "index.yml")):
@@ -496,10 +504,10 @@ _keepalive_on = False
 
 
 def keepalive_seconds() -> int:
-    """KB_WARM_KEEPALIVE: how often the qmd worker is asked to stay loaded (default 240 s, under qmd's
+    """KI_WARM_KEEPALIVE: how often the qmd worker is asked to stay loaded (default 240 s, under qmd's
     5 minutes). 0 switches it off: the model (~650 MB) then leaves the memory when nobody searches."""
     try:
-        return max(0, int(os.environ.get("KB_WARM_KEEPALIVE", "240")))
+        return max(0, int(os.environ.get("KI_WARM_KEEPALIVE", "240")))
     except ValueError:
         return 240
 

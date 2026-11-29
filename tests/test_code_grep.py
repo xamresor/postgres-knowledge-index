@@ -8,9 +8,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from _kbtest import BIN  # noqa: F401
+from _kitest import BIN  # noqa: F401
 
-import kb_core
+import ki_core
 
 
 class CodeGrep(unittest.TestCase):
@@ -26,26 +26,27 @@ class CodeGrep(unittest.TestCase):
             os.makedirs(os.path.dirname(p), exist_ok=True)
             with open(p, "w") as f:
                 f.write(text)
-        for patch in (mock.patch.object(kb_core, "KB", self.tmp.name),
-                      mock.patch.object(kb_core, "PROJECTS", {"api": [], "web": []})):
+        for patch in (mock.patch.object(ki_core, "KI", self.tmp.name),
+                      mock.patch.object(ki_core, "PROJECTS", {"api": [], "web": []}),
+                      mock.patch.dict(os.environ, {"KI_ADDONS": "code-grep"})):
             patch.start()
             self.addCleanup(patch.stop)
 
     def grep(self, allowed=None, **args):
-        return kb_core.call_tool("code_grep", args, allowed)
+        return ki_core.call_tool("code_grep", args, allowed)
 
     def test_a_path_glob_works_with_and_without_ripgrep(self):
         for rg in ("/usr/bin/rg", None):
             if rg and not shutil.which("rg"):
                 continue
-            with mock.patch.object(kb_core.shutil, "which", lambda name, _r=rg: _r):
+            with mock.patch.object(ki_core.shutil, "which", lambda name, _r=rg: _r):
                 out = self.grep(pattern="SOS|sos_alarm", glob="src/stores/*")
                 self.assertIn("web:src/stores/SOSAlarm.js:1:", out, rg)
                 self.assertIn("(no matches)", self.grep(pattern="SOS", glob="lib/*"))
 
     def test_generated_laravel_caches_are_skipped(self):
         for rg in (shutil.which("rg"), None):
-            with mock.patch.object(kb_core.shutil, "which", lambda name, _r=rg: _r):
+            with mock.patch.object(ki_core.shutil, "which", lambda name, _r=rg: _r):
                 self.assertNotIn("bootstrap/cache", self.grep(pattern="BILLING_SECRET"))
 
     def test_finds_text_in_every_visible_project(self):
@@ -58,7 +59,7 @@ class CodeGrep(unittest.TestCase):
         out = self.grep({"api"}, pattern="BILLING_SECRET")
         self.assertIn("api:config/billing.php", out)
         self.assertNotIn("web:", out)
-        with self.assertRaises(kb_core.ToolError):
+        with self.assertRaises(ki_core.ToolError):
             self.grep({"api"}, pattern="x", project="web")
 
     def test_glob_case_limit(self):
@@ -67,13 +68,42 @@ class CodeGrep(unittest.TestCase):
         self.assertIn("(no matches)", self.grep(pattern="NOTHING_LIKE_THIS"))
 
     def test_bad_pattern_and_option_injection(self):
-        with self.assertRaises(kb_core.ToolError):
+        with self.assertRaises(ki_core.ToolError):
             self.grep(pattern="(unclosed")
         self.assertIn("(no matches)", self.grep(pattern="--version"))   # a pattern, never an option
 
     def test_without_ripgrep(self):
-        with mock.patch.object(kb_core.shutil, "which", lambda name: None):
+        with mock.patch.object(ki_core.shutil, "which", lambda name: None):
             self.assertIn("api:config/billing.php", self.grep(pattern="BILLING_SECRET"))
+
+
+class CodeGrepOffByDefault(unittest.TestCase):
+    """The add-on `code-grep` is off unless it is switched on: no tool, no call, no word in the instructions."""
+
+    def setUp(self):
+        p = mock.patch.dict(os.environ, {"KI_ADDONS": "none"})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_not_listed(self):
+        self.assertNotIn("code_grep", [t["name"] for t in ki_core.tools()])
+
+    def test_a_call_is_refused_and_names_the_add_on(self):
+        with self.assertRaises(ki_core.ToolError) as cm:
+            ki_core.call_tool("code_grep", {"pattern": "x"})
+        self.assertIn("code-grep", str(cm.exception))
+
+    def test_instructions_do_not_mention_it(self):
+        self.assertNotIn("code_grep", ki_core.instructions())
+
+    def test_run_code_description_does_not_list_it(self):
+        desc = ki_core.TOOLS_BY_NAME["run_code"]["description"]
+        self.assertNotIn("'code_grep'|", desc)
+
+    def test_switched_on(self):
+        with mock.patch.dict(os.environ, {"KI_ADDONS": "code-grep"}):
+            self.assertIn("code_grep", [t["name"] for t in ki_core.tools()])
+            self.assertIn("code_grep", ki_core.instructions())
 
 
 if __name__ == "__main__":

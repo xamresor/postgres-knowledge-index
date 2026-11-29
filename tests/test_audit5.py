@@ -21,13 +21,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from _kbtest import BIN
+from _kitest import BIN
 
 import access
 import admin
 import contracts
 import docs_grade
-import kb_core
+import ki_core
 import oauth
 import parsers
 import settings
@@ -59,7 +59,7 @@ def _settings(test: unittest.TestCase, mode: str) -> None:
     p.start()
     test.addCleanup(p.stop)
     settings._cache.clear()
-    env = mock.patch.dict(os.environ, {"KB_CONTRACTS": mode})
+    env = mock.patch.dict(os.environ, {"KI_CONTRACTS": mode})
     env.start()
     test.addCleanup(env.stop)
 
@@ -108,44 +108,44 @@ class ContractStage(unittest.TestCase):
         self.assertEqual(self.staged(), {})
 
     def test_the_build_makes_an_excluded_collection_per_project(self):
-        home, fake = os.path.join(self.tmp.name, "kb"), os.path.join(self.tmp.name, "fakebin")
+        home, fake = os.path.join(self.tmp.name, "ki"), os.path.join(self.tmp.name, "fakebin")
         log = os.path.join(self.tmp.name, "qmd.log")
         write(os.path.join(fake, "qmd"), f'#!/bin/sh\necho "$*" >> "{log}"\nexit 0\n')
         os.chmod(os.path.join(fake, "qmd"), 0o755)
         write(os.path.join(self.docs, "contracts", "sw-web.md"), "the contract")
         write(os.path.join(self.docs, "contracts___private.md"), "PRIVATE")
-        write(os.path.join(home, "kb.projects.toml"), f'[[project]]\nname = "sw"\ndocs = "{self.docs}"\n')
-        env = {**os.environ, "KB_HOME": home, "KB_ADDONS": "none", "KB_EXTRACT": "0",
+        write(os.path.join(home, "ki.projects.toml"), f'[[project]]\nname = "sw"\ndocs = "{self.docs}"\n')
+        env = {**os.environ, "KI_HOME": home, "KI_ADDONS": "none", "KI_EXTRACT": "0",
                "PATH": fake + os.pathsep + os.environ["PATH"]}
-        p = subprocess.run(["bash", os.path.join(BIN, "kb"), "kb"], env=env, capture_output=True, text=True,
+        p = subprocess.run(["bash", os.path.join(BIN, "ki"), "docs"], env=env, capture_output=True, text=True,
                            timeout=120)
         self.assertEqual(p.returncode, 0, p.stdout[-800:] + p.stderr[-800:])
         cstage = os.path.join(home, ".docs-contracts", "sw")
         self.assertEqual(os.listdir(os.path.join(cstage, "contracts")), ["sw-web.md"])
         calls = Path(log).read_text()
-        self.assertIn(f"collection add {cstage} --name kb_contracts-sw", calls)
-        self.assertIn("collection exclude kb_contracts-sw", calls)
+        self.assertIn(f"collection add {cstage} --name ki_contracts-sw", calls)
+        self.assertIn("collection exclude ki_contracts-sw", calls)
 
 
 class ContractCollectionAccess(unittest.TestCase):
     """A hidden project's doc collection is closed as a whole; its contract collection opens under `all`."""
 
-    HITS = {"kb-web": [{"file": "qmd://kb-web/login.md", "line": 1, "docid": "#a", "title": "Login", "score": 0.9,
+    HITS = {"ki-web": [{"file": "qmd://ki-web/login.md", "line": 1, "docid": "#a", "title": "Login", "score": 0.9,
                         "snippet": "own"}],
-            "kb-sw": [{"file": "qmd://kb-sw/contracts/private.md", "line": 1, "docid": "#p", "title": "x",
+            "ki-sw": [{"file": "qmd://ki-sw/contracts/private.md", "line": 1, "docid": "#p", "title": "x",
                        "score": 0.99, "snippet": "PRIVATE"}],
-            "kb_contracts-sw": [{"file": "qmd://kb_contracts-sw/contracts/sw-web.md", "line": 1, "docid": "#c",
+            "ki_contracts-sw": [{"file": "qmd://ki_contracts-sw/contracts/sw-web.md", "line": 1, "docid": "#c",
                                  "title": "Contract", "score": 0.8, "snippet": "the contract"}],
-            "kb_contracts-web": [{"file": "qmd://kb_contracts-web/contracts/web-sw.md", "line": 1, "docid": "#w",
+            "ki_contracts-web": [{"file": "qmd://ki_contracts-web/contracts/web-sw.md", "line": 1, "docid": "#w",
                                   "title": "Own contract", "score": 0.7, "snippet": "copy"}]}
 
     def setUp(self):
         for name, value in (("PROJECTS", {"sw": [], "web": []}), ("DOC_PROJECTS", {"sw", "web"}),
                             ("HOME_PROJECTS", [])):
-            p = mock.patch.object(kb_core, name, value)
+            p = mock.patch.object(ki_core, name, value)
             p.start()
             self.addCleanup(p.stop)
-        p = mock.patch.object(kb_core.warm, "qmd", return_value=None)
+        p = mock.patch.object(ki_core.warm, "qmd", return_value=None)
         p.start()
         self.addCleanup(p.stop)
 
@@ -159,52 +159,52 @@ class ContractCollectionAccess(unittest.TestCase):
     def search(self, allowed, mode: str = "all") -> tuple[str, list]:
         _settings(self, mode)
         cmds = []
-        with mock.patch.object(kb_core, "run", self.qmd(cmds)):
-            out = kb_core.call_tool("search", {"q": "contract", "domain": "docs", "refuse": False}, allowed)
+        with mock.patch.object(ki_core, "run", self.qmd(cmds)):
+            out = ki_core.call_tool("search", {"q": "contract", "domain": "docs", "refuse": False}, allowed)
         return out, cmds
 
     def test_all_reads_the_contract_collections_of_the_others_only(self):
         out, cmds = self.search({"web"})
-        self.assertIn("qmd://kb_contracts-sw/contracts/sw-web.md", out)
+        self.assertIn("qmd://ki_contracts-sw/contracts/sw-web.md", out)
         self.assertNotIn("PRIVATE", out)
-        self.assertNotIn("kb_contracts-web", out)        # its own copy: it reads kb-web already
+        self.assertNotIn("ki_contracts-web", out)        # its own copy: it reads ki-web already
         asked = [c for cmd in cmds for i, c in enumerate(cmd) if i and cmd[i - 1] == "-c"]
-        self.assertEqual(sorted(asked), ["kb-web", "kb_contracts-sw"])
+        self.assertEqual(sorted(asked), ["ki-web", "ki_contracts-sw"])
 
     def test_own_reads_no_collection_of_another_project(self):
         out, cmds = self.search({"web"}, "own")
-        self.assertNotIn("kb_contracts-sw", out)
-        self.assertNotIn("kb-sw", " ".join(" ".join(c) for c in cmds))
+        self.assertNotIn("ki_contracts-sw", out)
+        self.assertNotIn("ki-sw", " ".join(" ".join(c) for c in cmds))
 
     def test_a_local_search_has_no_duplicates(self):
         out, _ = self.search(None)
-        self.assertNotIn("kb_contracts-", out)
-        self.assertIn("qmd://kb-sw/contracts/private.md", out)    # a local caller sees everything
+        self.assertNotIn("ki_contracts-", out)
+        self.assertIn("qmd://ki-sw/contracts/private.md", out)    # a local caller sees everything
 
     def test_doc_allowed_and_docs_get(self):
         _settings(self, "all")
-        for path in ("qmd://kb-sw/contracts/private.md", "qmd://kb-sw/contracts/sw-web.md", "qmd://kb-sw/a.md"):
+        for path in ("qmd://ki-sw/contracts/private.md", "qmd://ki-sw/contracts/sw-web.md", "qmd://ki-sw/a.md"):
             self.assertFalse(access.doc_allowed(path, {"web"}), path)
-        self.assertTrue(access.doc_allowed("qmd://kb_contracts-sw/contracts/sw-web.md:3", {"web"}))
-        with mock.patch.object(kb_core, "run", lambda cmd, **kw: "qmd://kb-sw/contracts/private.md  #p\nPRIVATE"):
-            self.assertIn("not found in your projects", kb_core.call_tool("docs_get", {"path": "#p"}, {"web"}))
-        with mock.patch.dict(os.environ, {"KB_CONTRACTS": "own"}):
+        self.assertTrue(access.doc_allowed("qmd://ki_contracts-sw/contracts/sw-web.md:3", {"web"}))
+        with mock.patch.object(ki_core, "run", lambda cmd, **kw: "qmd://ki-sw/contracts/private.md  #p\nPRIVATE"):
+            self.assertIn("not found in your projects", ki_core.call_tool("docs_get", {"path": "#p"}, {"web"}))
+        with mock.patch.dict(os.environ, {"KI_CONTRACTS": "own"}):
             settings._cache.clear()
-            self.assertFalse(access.doc_allowed("qmd://kb_contracts-sw/contracts/sw-web.md", {"web"}))
-            self.assertTrue(access.doc_allowed("qmd://kb_contracts-web/contracts/web-sw.md", {"web"}))
+            self.assertFalse(access.doc_allowed("qmd://ki_contracts-sw/contracts/sw-web.md", {"web"}))
+            self.assertTrue(access.doc_allowed("qmd://ki_contracts-web/contracts/web-sw.md", {"web"}))
 
     def test_the_grade_counts_the_collections_the_caller_searches(self):
         seen = []
-        with mock.patch.object(docs_grade, "open_index", lambda kb, *a, **k: seen.append((a, k))), \
+        with mock.patch.object(docs_grade, "open_index", lambda ki, *a, **k: seen.append((a, k))), \
                 mock.patch.object(docs_grade, "first_hit", lambda out: "x"), \
                 mock.patch.object(docs_grade, "grade", lambda q, out, index: mock.Mock(weak=False)):
             _settings(self, "all")
-            kb_core._judge({}, "q", "qmd://kb-web/a.md", lambda extra: "", {"web"})
-            kb_core._judge({}, "q", "qmd://kb-web/a.md", lambda extra: "", None)
-        self.assertEqual(seen, [((["kb-web", "kb_contracts-sw"],), {}), ((), {"skip_prefix": "kb_contracts-"})])
+            ki_core._judge({}, "q", "qmd://ki-web/a.md", lambda extra: "", {"web"})
+            ki_core._judge({}, "q", "qmd://ki-web/a.md", lambda extra: "", None)
+        self.assertEqual(seen, [((["ki-web", "ki_contracts-sw"],), {}), ((), {"skip_prefix": "ki_contracts-"})])
 
     def test_a_contract_doc_link_points_into_its_contract_collection(self):
-        self.assertEqual(contracts.doc_uri("sw", "contracts/sw-web.md"), "qmd://kb_contracts-sw/contracts/sw-web.md")
+        self.assertEqual(contracts.doc_uri("sw", "contracts/sw-web.md"), "qmd://ki_contracts-sw/contracts/sw-web.md")
 
 
 # --- 2. The problem scanner reads call sites like link_http -----------------------------------------
@@ -278,7 +278,7 @@ class ToolExitCode(unittest.TestCase):
 
     def test_the_cut_at_the_output_cap_keeps_its_note(self):
         self.tool("big", "yes 'line of text' | head -c 200000; exit 0")
-        with mock.patch.dict(os.environ, {"KB_EXTRACT_MAX_OUTPUT_MB": "0.01"}):
+        with mock.patch.dict(os.environ, {"KI_EXTRACT_MAX_OUTPUT_MB": "0.01"}):
             text, _ = parsers.run_tool([os.path.join(self.tmp.name, "bin", "big")], timeout=20)
         self.assertIn("output cut at", text)
 
@@ -308,7 +308,7 @@ class ToolExitCode(unittest.TestCase):
 # --- 5. A token that lost its transaction is ended ---------------------------------------------------
 class LostTransaction(unittest.TestCase):
     def test_the_second_submit_hands_its_token_to_on_drop(self):
-        srv = oauth.Server({"KB_LOGIN_URL": "http://127.0.0.1:1/x"}, lambda t: None, "")
+        srv = oauth.Server({"KI_LOGIN_URL": "http://127.0.0.1:1/x"}, lambda t: None, "")
         dropped = []
         srv.on_drop = dropped.append
         client = srv.register({"redirect_uris": ["http://127.0.0.1:5000/cb"]})
@@ -327,7 +327,7 @@ class RebuildAck(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         os.makedirs(os.path.join(self.tmp.name, "logs"))
         self.lock = os.path.join(self.tmp.name, "logs", "update.lock")
-        p = mock.patch.object(kb_core, "KB", self.tmp.name)
+        p = mock.patch.object(ki_core, "KI", self.tmp.name)
         p.start()
         self.addCleanup(p.stop)
         p = mock.patch.object(admin, "_rebuild_proc", None)
@@ -348,36 +348,36 @@ class RebuildAck(unittest.TestCase):
 
     def test_the_child_that_takes_the_lock_confirms(self):
         msg = admin.rebuild(self.script(f'exec 8>"{self.lock}"; flock -n 8 || exit 75; '
-                                        'echo $$ >"$KB_REFRESH_ACK"; sleep 1'))
+                                        'echo $$ >"$KI_REFRESH_ACK"; sleep 1'))
         self.assertIn("Rebuild started", msg)
         admin._rebuild_proc.wait(5)
         self.assertEqual([f for f in os.listdir(os.path.join(self.tmp.name, "logs")) if "ack" in f], [])
 
 
-# --- 6 and 7. kb-refresh: the ack and the route tables outside KB_ROUTES_DIR ------------------------
-class KbRefreshInputs(unittest.TestCase):
+# --- 6 and 7. ki-refresh: the ack and the route tables outside KI_ROUTES_DIR ------------------------
+class KiRefreshInputs(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         d = self._tmp.name
         self.bin = os.path.join(d, "pkg", "bin")
         os.makedirs(self.bin)
-        for f in ("kb-refresh", "paths.py"):
+        for f in ("ki-refresh", "paths.py", "ki_env.py"):
             shutil.copy2(os.path.join(BIN, f), self.bin)
         write(os.path.join(d, "pkg", "VERSION"), "1.0.0\n")
-        self.log = os.path.join(d, "kb.log")
-        write(os.path.join(self.bin, "kb"), f'#!/bin/sh\necho "$*" >> "{self.log}"\n')
-        os.chmod(os.path.join(self.bin, "kb"), 0o755)
-        self.home = os.path.join(d, "kb")
+        self.log = os.path.join(d, "ki.log")
+        write(os.path.join(self.bin, "ki"), f'#!/bin/sh\necho "$*" >> "{self.log}"\n')
+        os.chmod(os.path.join(self.bin, "ki"), 0o755)
+        self.home = os.path.join(d, "ki")
         self.routes = os.path.join(d, "outside", "api.json")
         write(self.routes, '[{"uri": "a"}]\n')
-        write(os.path.join(self.home, "kb.projects.toml"),
+        write(os.path.join(self.home, "ki.projects.toml"),
               f'[[project]]\nname = "one"\ncode = ["{d}"]\nroutes = "{self.routes}"\n')
-        self.env = {**os.environ, "KB_HOME": self.home}
-        self.env.pop("KB_ROUTES_DIR", None)
+        self.env = {**os.environ, "KI_HOME": self.home}
+        self.env.pop("KI_ROUTES_DIR", None)
 
     def refresh(self, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
-        return subprocess.run(["bash", os.path.join(self.bin, "kb-refresh"), *args], env=env or self.env,
+        return subprocess.run(["bash", os.path.join(self.bin, "ki-refresh"), *args], env=env or self.env,
                               capture_output=True, text=True, timeout=60)
 
     def builds(self) -> int:
@@ -396,8 +396,8 @@ class KbRefreshInputs(unittest.TestCase):
 
     def test_force_writes_its_pid_to_the_ack_file(self):
         ack = os.path.join(self._tmp.name, "ack")
-        p = subprocess.Popen(["bash", os.path.join(self.bin, "kb-refresh"), "--force"],
-                             env={**self.env, "KB_REFRESH_ACK": ack})
+        p = subprocess.Popen(["bash", os.path.join(self.bin, "ki-refresh"), "--force"],
+                             env={**self.env, "KI_REFRESH_ACK": ack})
         self.assertEqual(p.wait(60), 0)
         self.assertEqual(Path(ack).read_text().strip(), str(p.pid))
 

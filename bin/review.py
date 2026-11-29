@@ -22,7 +22,7 @@ import re
 from bisect import bisect_right
 from collections import defaultdict, deque
 
-# kb-http refuses a request body over 1 MB, so a larger diff never reaches the tool there.
+# ki-http refuses a request body over 1 MB, so a larger diff never reaches the tool there.
 MAX_DIFF = 1_000_000
 # `files`: at most this many items, and this many changed lines after the ranges are expanded. The
 # line sets go to the graph worker as JSON; without a cap, 2000 items of "x:1-9999" took 1.3 GB.

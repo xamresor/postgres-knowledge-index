@@ -19,7 +19,7 @@ import sys
 import tempfile
 import unittest
 
-from _kbtest import BIN
+from _kitest import BIN
 
 DEDUPE = os.path.join(BIN, "dedupe.py")
 
@@ -153,7 +153,7 @@ class FileLabelsAreNotSymbolsTest(unittest.TestCase):
 
     def test_every_known_code_suffix_marks_a_file(self):
         import lang
-        from _kbtest import load_script
+        from _kitest import load_script
         dedupe = load_script("dedupe.py")
         for suffix in lang.FILE_LABEL_SUFFIXES:
             with self.subTest(suffix=suffix):

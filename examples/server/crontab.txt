@@ -1,9 +1,9 @@
-# Crontab of the `kb` user (crontab -e). A template: replace /srv/kb.
-# kb-refresh compares the HEADs of the indexed checkouts with the last build and exits at once when
-# nothing changed or a build runs. It runs `kb update` under nice 19.
-# Set KB_REFRESH_WAIT_LOCK=<file> if your deploy script holds a lock while it resets the checkouts.
-* * * * * cd /srv/kb && PATH=/srv/kb/.local/bin:/usr/local/bin:/usr/bin:/bin bin/kb-refresh
+# Crontab of the `ki` user (crontab -e). A template: replace /srv/ki.
+# ki-refresh compares the HEADs of the indexed checkouts with the last build and exits at once when
+# nothing changed or a build runs. It runs `ki update` under nice 19.
+# Set KI_REFRESH_WAIT_LOCK=<file> if your deploy script holds a lock while it resets the checkouts.
+* * * * * cd /srv/ki && PATH=/srv/ki/.local/bin:/usr/local/bin:/usr/bin:/bin bin/ki-refresh
 # Safety net: one full rebuild a night, also when no commit arrived. A tick without a change does not
 # take the build lock, so it does not block this line. When a real build runs at 02:30, --force exits 75
 # ("busy") and refresh.log says so.
-30 2 * * * cd /srv/kb && PATH=/srv/kb/.local/bin:/usr/local/bin:/usr/bin:/bin bin/kb-refresh --force
+30 2 * * * cd /srv/ki && PATH=/srv/ki/.local/bin:/usr/local/bin:/usr/bin:/bin bin/ki-refresh --force

@@ -1,5 +1,5 @@
 <img width="1469" height="842" alt="Screenshot from 2026-07-09 22-06-41" src="https://github.com/user-attachments/assets/88c10be3-36cc-4173-b298-07163019cf17" />
-# Knowledge Index — GraphRAG for code
+# Knowledge Index (KI) — GraphRAG for code
 
 **Documentation: [knowledge-index.sereda.lv](https://knowledge-index.sereda.lv)** — getting started, every setting, the shared server.
 
@@ -28,36 +28,22 @@ Red edges are routes: a Vue view's `api.get('/orders')` linked to the controller
 
 ## Quick start
 
-1. **Two tools** the KB drives: `graphify` (`uv tool install graphifyy`) and `qmd`
-   (`npm i -g @tobilu/qmd`), plus Python 3.11+.
-2. **Install:**
-   ```bash
-   uv tool install knowledge-index     # or: pipx install knowledge-index
-   kb-install                          # checks the tools, writes a config to fill in
-   ```
-3. **Name your projects** in `kb.projects.toml` (`kb --version` shows where it is): the code folders, the
-   docs folder, and for a Laravel API the app folder (its routes become graph edges).
-   ```toml
-   [[project]]
-   name   = "api"
-   code   = ["/srv/shop/api/app"]
-   docs   = "/srv/shop/api/docs"
-   routes = "/srv/shop/api"
+KI is one Docker stack: Postgres with pgvector, an embedding server, the KI server and a refresh service that
+rebuilds the index when a repository gets a new commit. You need Docker with Docker Compose.
 
-   [[project]]
-   name   = "web"
-   code   = ["/srv/shop/web/src"]
-   calls  = ["/srv/shop/web/src"]      # its API calls are linked to ...
-   serves = "api"                      # ... the controllers of this project
-   ```
-4. **Build:** `kb build` (a few minutes the first time; `kb update` after that).
-5. **Connect your agent:** `claude mcp add kb -- kb-mcp` (or the `.mcp.json` entry in
-   [docs/install.md](docs/install.md#1-mcp-server-config)), then restart the session.
-6. **Make kb the first search tool:** install the `kb` skill, the two hooks and the `CLAUDE.md` rule
-   ([Install, step 3](docs/install.md#3-make-kb-the-first-search-tool-required)). Do not stop at step 5: an agent with the tools only
-   connected keeps to grep and never asks the knowledge base.
+```bash
+git clone https://github.com/xamresor/postgres-knowledge-index
+docker build -t knowledge-index:local postgres-knowledge-index
+# a folder with compose.postgres.yml, .env (two random secrets) and config/ki.projects.toml
+docker compose -f compose.postgres.yml up -d
+```
 
-That is the whole core. Everything else is optional and off until you turn it on.
+The first build runs by itself. The MCP server answers on `http://127.0.0.1:8899/mcp` with the token from `.env`.
+Every step and file: [Getting started](docs/getting-started.md). Or let your agent do it in one task:
+[docs/agent-setup.md](docs/agent-setup.md).
+
+The earlier file-based prototype (one developer, no Docker) lives in its own repository:
+[github.com/xamresor/knowledge-index](https://github.com/xamresor/knowledge-index).
 
 ## What the agent gets
 
@@ -69,7 +55,8 @@ That is the whole core. Everything else is optional and off until you turn it on
 | `graph_routes` | several ways from A to B, with the routes on the way |
 | `review_context` | a diff: what changed, what depends on it, the routes and screens it reaches, the docs to check |
 | `search` | docs and code by meaning |
-| `code_grep` | exact text with a regular expression: config keys, SQL, error messages |
+| `docs_get` | a document by path; with Postgres it needs the add-on `docs-text` (off by default), else read the file in your checkout |
+| `code_grep` | add-on `code-grep`, off by default: exact text with a regular expression. Without it, search exact text in your checkout with `grep` or `rg` |
 | `repo_map` | a first look at a project: what most of the code leans on; with `unused`, dead-code candidates |
 
 Long answers come in pages with a cursor; `connections` and `problems` show the service map and its gaps.
@@ -78,7 +65,7 @@ Long answers come in pages with a cursor; `connections` and `problems` show the 
 
 Off until you install them; an add-on that is off adds no tool, page or route.
 
-| Add-on | `kb addon install …` gives | Needs |
+| Add-on | `ki addon install …` gives | Needs |
 |---|---|---|
 | `tool-multicall` | `batch`: several tool calls in one request | — |
 | `code-mode` | `run_code`: a small program that calls the tools, in a sandbox | Node 22+ |
@@ -86,10 +73,10 @@ Off until you install them; an add-on that is off adds no tool, page or route.
 | `metrics` | `GET /metrics` for Prometheus, Grafana or PMM | — |
 | `audit` | an Audit tab: sign-ins, admin actions, every tool call with user and argument | the admin pages |
 
-`kb addon list` shows what is on, `kb addon remove <name>` switches one off. The admin pages (`/admin`:
+`ki addon list` shows what is on, `ki addon remove <name>` switches one off. The admin pages (`/admin`:
 status, charts, usage, sign-in clients, settings) are part of the core: on a shared server they need
-`KB_ADMINS` or an access plugin with roles. An add-on can also live
-outside this repository, under its own licence: `kb addon install <folder with plugin.py>` (see
+`KI_ADMINS` or an access plugin with roles. An add-on can also live
+outside this repository, under its own licence: `ki addon install <folder with plugin.py>` (see
 `bin/plugins.py` for the four names a plugin defines). A team server with browser
 sign-in and access per project: [docs/server.md](docs/server.md); it asks your own system who may see
 what through two webhooks, [docs/access-protocol.md](docs/access-protocol.md).
@@ -98,11 +85,11 @@ what through two webhooks, [docs/access-protocol.md](docs/access-protocol.md).
 
 - [The documentation site](https://knowledge-index.sereda.lv): everything below, with search, and the
   [configuration reference](https://knowledge-index.sereda.lv/configuration) of every setting.
-- [Install and configure](docs/install.md): requirements, the configuration, the dashboard, wiring the KB
+- [Install and configure](docs/install.md): requirements, the configuration, the dashboard, wiring the KI
   into each project.
 - [The shared server](docs/server.md): sign-in, access per project, speed, admin pages, metrics.
 - [Review context on pull requests](docs/server.md#review-context-on-pull-requests): what a branch touches.
-- [Writing docs the KB can use](docs/documentation-guide.md), and the `doc-organization` skill that
+- [Writing docs the KI can use](docs/documentation-guide.md), and the `doc-organization` skill that
   applies it.
 - [Design](docs/design.md): where it sits among similar tools, the plugins, the rules, the roadmap.
 - [Changelog](CHANGELOG.md).
@@ -110,5 +97,5 @@ what through two webhooks, [docs/access-protocol.md](docs/access-protocol.md).
 ## License
 
 [AGPL-3.0-or-later](LICENSE): free software, use, study, share and modify it. Copyright (C) 2026 Romans Sereda.
-Changed versions must stay under the AGPL, and that includes running a changed KB as a service for other people:
+Changed versions must stay under the AGPL, and that includes running a changed KI as a service for other people:
 its users can then ask for the source of what they use. Versions up to 0.13.0 were released under GPL-3.0-or-later.

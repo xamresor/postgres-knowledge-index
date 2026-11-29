@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from _kbtest import BIN
+from _kitest import BIN
 
 import link_scip
 
@@ -126,7 +126,7 @@ class Link(unittest.TestCase):
     def test_calls_mapped_deduped_and_unknown_skipped(self):
         g = sample_graph()
         added = link_scip.link(g, "api", link_scip.decode(fixture()))
-        new = [e for e in g["links"] if e.get("_origin") == "kb-scip"]
+        new = [e for e in g["links"] if e.get("_origin") == "ki-scip"]
         self.assertEqual({(e["source"], e["target"]) for e in new}, {("e.charge", "p.book"), ("e.other", "p.book")})
         self.assertEqual(added, 2)
         for e in new:
@@ -171,14 +171,14 @@ class Runner(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_main(self, addons: str, **env) -> subprocess.CompletedProcess:
-        e = {k: v for k, v in os.environ.items() if k != "KB_SCIP_PHP"}
-        e.update(KB_ADDONS=addons, PATH="/usr/bin:/bin", **env)   # no scip-php on this PATH
+        e = {k: v for k, v in os.environ.items() if k != "KI_SCIP_PHP"}
+        e.update(KI_ADDONS=addons, PATH="/usr/bin:/bin", **env)   # no scip-php on this PATH
         return subprocess.run([sys.executable, os.path.join(BIN, "link_scip.py"), self.graph, self.repos,
                                f"api={self.root}"], env=e, capture_output=True, text=True, check=True)
 
     def edges(self) -> list:
         with open(self.graph) as f:
-            return [e for e in json.load(f)["links"] if e.get("_origin") == "kb-scip"]
+            return [e for e in json.load(f)["links"] if e.get("_origin") == "ki-scip"]
 
     def test_off_changes_nothing(self):
         with open(os.path.join(self.root, "index.scip"), "wb") as f:
@@ -214,7 +214,7 @@ class Runner(unittest.TestCase):
         with open(tool, "w") as f:   # checks that vendor/ is linked in, then writes the index
             f.write(f"#!/bin/sh\ntest -d vendor && test -f composer.json || exit 3\ncp {fx} index.scip\n")
         os.chmod(tool, os.stat(tool).st_mode | stat.S_IEXEC)
-        p = self.run_main("scip", KB_SCIP_PHP=tool)
+        p = self.run_main("scip", KI_SCIP_PHP=tool)
         self.assertIn("(indexed)", p.stdout)
         self.assertEqual(len(self.edges()), 2)
         staged = os.path.join(self.repos, "api")
@@ -235,7 +235,7 @@ class Runner(unittest.TestCase):
             f.write(f"#!/bin/sh\nfor p in app database/factories tests helpers.php; do test -e $p || exit 4; done\n"
                     f"cp {fx} index.scip\n")
         os.chmod(tool, os.stat(tool).st_mode | stat.S_IEXEC)
-        p = self.run_main("scip", KB_SCIP_PHP=tool)
+        p = self.run_main("scip", KI_SCIP_PHP=tool)
         self.assertIn("(indexed)", p.stdout)
         self.assertEqual(sorted(os.listdir(os.path.join(self.repos, "api"))), ["app"])   # placeholders removed
 
@@ -243,7 +243,7 @@ class Runner(unittest.TestCase):
         os.makedirs(os.path.join(self.data, "scip"))
         with open(os.path.join(self.data, "scip", "api.scip"), "wb") as f:
             f.write(fixture())
-        p = self.run_main("scip", KB_SCIP_PHP="/bin/false")
+        p = self.run_main("scip", KI_SCIP_PHP="/bin/false")
         self.assertIn("(ready)", p.stdout)
         self.assertIn("indexer failed", p.stderr)
         self.assertEqual(len(self.edges()), 2)
@@ -259,18 +259,18 @@ class Runner(unittest.TestCase):
         os.chmod(tool, os.stat(tool).st_mode | stat.S_IEXEC)
         out = os.path.join(self.repos, "api", "graphify-out")
         os.makedirs(out)
-        with open(os.path.join(out, ".kb-manifest"), "w") as f:
+        with open(os.path.join(out, ".ki-manifest"), "w") as f:
             f.write("sig-1")
-        self.assertIn("(indexed)", self.run_main("scip", KB_SCIP_PHP=tool).stdout)
-        self.assertIn("(cached)", self.run_main("scip", KB_SCIP_PHP=tool).stdout)
-        with open(os.path.join(out, ".kb-manifest"), "w") as f:
+        self.assertIn("(indexed)", self.run_main("scip", KI_SCIP_PHP=tool).stdout)
+        self.assertIn("(cached)", self.run_main("scip", KI_SCIP_PHP=tool).stdout)
+        with open(os.path.join(out, ".ki-manifest"), "w") as f:
             f.write("sig-2")
-        self.assertIn("(indexed)", self.run_main("scip", KB_SCIP_PHP=tool).stdout)
+        self.assertIn("(indexed)", self.run_main("scip", KI_SCIP_PHP=tool).stdout)
         with open(runs) as f:
             self.assertEqual(len(f.read().split()), 2)
 
     def test_addon_is_known(self):
-        with mock.patch.dict(os.environ, {"KB_ADDONS": "scip"}):
+        with mock.patch.dict(os.environ, {"KI_ADDONS": "scip"}):
             import addons
             self.assertTrue(addons.on("scip"))
 

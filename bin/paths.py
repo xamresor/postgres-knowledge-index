@@ -7,20 +7,21 @@ repo root — its code sits in a read-only site-packages directory — so the tw
 
     PACKAGE_ROOT   read-only, ships with the tool: bin/, web/, VERSION, *.example
     DATA_HOME      writable, per machine: graphify-out/, repos/, .docs/
-    CONFIG_HOME    writable, per machine: kb.projects.toml, aliases.toml
+    CONFIG_HOME    writable, per machine: ki.projects.toml, aliases.toml
 
 **Checkout mode is preserved on purpose.** If the directory above `bin/` looks like a checkout (it has
-a VERSION file and a bin/kb next to it), all three are that directory — exactly as before, so an
+a VERSION file and a bin/ki next to it), all three are that directory — exactly as before, so an
 existing clone keeps working with no migration and no surprise about where its files went.
 
-Installed mode follows the XDG spec, with `KB_HOME` as a single override for people who want
+Installed mode follows the XDG spec, with `KI_HOME` as a single override for people who want
 everything in one place (including on machines where XDG variables are not set):
 
-    KB_HOME=/srv/kb            -> data and config both under /srv/kb
+    KI_HOME=/srv/ki            -> data and config both under /srv/ki
     XDG_DATA_HOME / XDG_CONFIG_HOME respected otherwise
     fallback: ~/.local/share/knowledge-index and ~/.config/knowledge-index
 """
 from __future__ import annotations
+import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import os
 from pathlib import Path
@@ -38,7 +39,8 @@ def _is_checkout(path: Path) -> bool:
     exactly the bug this replaced: an installed copy called itself a checkout and pointed its data
     directory at site-packages.
     """
-    return (path / "pyproject.toml").is_file() and (path / "bin" / "kb").is_file()
+    return (path / "pyproject.toml").is_file() and (
+        (path / "bin" / "ki").is_file() or (path / "bin" / "ki").is_file())
 
 
 def _xdg(env: str, default: str) -> Path:
@@ -48,7 +50,7 @@ def _xdg(env: str, default: str) -> Path:
 
 def data_home() -> Path:
     """Writable root for generated artefacts. Created on demand by the caller that writes."""
-    if override := os.environ.get("KB_HOME"):
+    if override := os.environ.get("KI_HOME"):
         return Path(override).expanduser()
     if _is_checkout(PACKAGE_ROOT):
         return PACKAGE_ROOT
@@ -56,8 +58,8 @@ def data_home() -> Path:
 
 
 def config_home() -> Path:
-    """Writable root for hand-edited config (`kb.projects.toml`, `aliases.toml`)."""
-    if override := os.environ.get("KB_HOME"):
+    """Writable root for hand-edited config (`ki.projects.toml`, `aliases.toml`)."""
+    if override := os.environ.get("KI_HOME"):
         return Path(override).expanduser()
     if _is_checkout(PACKAGE_ROOT):
         return PACKAGE_ROOT
@@ -73,6 +75,7 @@ def out_dir() -> Path:
 
 
 def config_file(name: str) -> Path:
+    """A config file of the config home."""
     return config_home() / name
 
 
@@ -126,13 +129,13 @@ def stage_web() -> Path:
 
 
 def _sh_exports() -> str:
-    """Shell assignments for bin/kb, so bash and python agree on every path."""
+    """Shell assignments for bin/ki, so bash and python agree on every path."""
     return "\n".join([
-        f'KB_PACKAGE="{PACKAGE_ROOT}"',
-        f'KB_DATA="{data_home()}"',
-        f'KB_CONFIG="{config_home()}"',
-        f'KB_OUT="{out_dir()}"',
-        f'KB_WEB="{web_staged()}"',
+        f'KI_PACKAGE="{PACKAGE_ROOT}"',
+        f'KI_DATA="{data_home()}"',
+        f'KI_CONFIG="{config_home()}"',
+        f'KI_OUT="{out_dir()}"',
+        f'KI_WEB="{web_staged()}"',
     ])
 
 

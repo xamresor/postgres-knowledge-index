@@ -3,7 +3,7 @@
 
 Why this module exists
 ----------------------
-A local session sees everything (`allowed = None`). A shared server (bin/kb-http) answers many
+A local session sees everything (`allowed = None`). A shared server (bin/ki-http) answers many
 people, and each may see only some projects. The filter is applied to the *inputs* of the tools,
 never by parsing their text output:
 
@@ -18,10 +18,10 @@ never by parsing their text output:
     collection of their own, `<COLLECTION>_contracts-<project>` (bin/contracts.py `stage_contracts`),
     and nothing else goes there. The doc collection of a hidden project stays closed as a whole: no
     rule on a path name opens a file of it (qmd normalises names, so a path proves nothing).
-    The setting `contracts` (bin/settings.py, env KB_CONTRACTS)
+    The setting `contracts` (bin/settings.py, env KI_CONTRACTS)
     decides who sees them: `all` (the default) shows them to every caller, whatever the filter;
     `own` shows only the contract docs of allowed projects and keeps no node of another project.
-    `KB_CONTRACT_EDGES=0` hides the edges to other projects under `all` as well (`own` hides them
+    `KI_CONTRACT_EDGES=0` hides the edges to other projects under `all` as well (`own` hides them
     anyway).
 
   * **path search** runs on a second copy without the domain anchors (`path_graph`). It is always
@@ -31,6 +31,7 @@ CLI: `access.py filter [--contracts=keep|drop] <graph.json> <out.json> <project>
      `access.py routes <graph.json> <out.json>` (what path_graph runs).
 """
 from __future__ import annotations
+import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import contextlib
 import fcntl
@@ -50,8 +51,8 @@ import settings  # noqa: E402
 
 GRAPH = str(paths.graph_path())
 FILTERED_DIR = str(paths.out_dir() / "filtered")
-COLLECTION = os.environ.get("KB_COLLECTION", "kb")
-KEEP_CONTRACTS = os.environ.get("KB_CONTRACT_EDGES", "1") != "0"
+COLLECTION = os.environ.get("KI_COLLECTION", "ki")
+KEEP_CONTRACTS = os.environ.get("KI_CONTRACT_EDGES", "1") != "0"
 # Node `repo` values that are not projects: domain anchors and db tables.
 PSEUDO_REPOS = {"domain", "db"}
 
@@ -103,7 +104,7 @@ def doc_allowed(path: str, allowed: set[str]) -> bool:
 def filter_graph(g: dict, allowed: set[str], keep_contracts: bool | None = None) -> dict:
     """Graph `g` reduced to the nodes of the `allowed` repos.
 
-    `keep_contracts` None: KEEP_CONTRACTS (KB_CONTRACT_EDGES) under `contracts: all`, False under `own`.
+    `keep_contracts` None: KEEP_CONTRACTS (KI_CONTRACT_EDGES) under `contracts: all`, False under `own`.
 
     - A node of a real repo stays only when its repo is allowed.
     - A pseudo node (repo `domain`/`db`) stays only when it links to a kept real node.
@@ -159,14 +160,14 @@ _filter_lock = threading.Lock()
 
 
 def job_slot():
-    """The job slot a cut runs in. kb_core sets its graph slot here (KB_MAX_GRAPH_JOBS): the cut is a
+    """The job slot a cut runs in. ki_core sets its graph slot here (KI_MAX_GRAPH_JOBS): the cut is a
     Python process that loads the whole graph, like a graphify process. The CLI runs without one."""
     return contextlib.nullcontext()
 
 
 def wait_seconds() -> float:
-    """How long a caller waits for the filter lock. kb_core sets its own job wait here."""
-    return float(os.environ.get("KB_JOB_WAIT", "120"))
+    """How long a caller waits for the filter lock. ki_core sets its own job wait here."""
+    return float(os.environ.get("KI_JOB_WAIT", "120"))
 
 
 @contextlib.contextmanager

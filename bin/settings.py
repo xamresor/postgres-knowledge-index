@@ -13,13 +13,20 @@ with its choices, its default, its description and the env variable that overrid
     new one and two processes never lose each other's change. Reads are cached by mtime: a change
     takes effect on the next call, without a restart (unless the setting says `restart`).
   * **The env variable.** When it is set, it wins, and the Settings page shows the value as locked
-    ("set by KB_CONTRACTS").
+    ("set by KI_CONTRACTS").
   * **A bad value** (in the env or in the file) reads as the setting's `invalid` value. For a setting
     that guards access this is the closed choice, so a typo never opens more than intended.
+
+  * **Postgres.** With KI_DATABASE_URL set, the values are rows of the table `settings` instead of the
+    file (bin/pg_state.py). A save bumps a counter in the same transaction; a reader asks for that
+    counter at most every PG_TTL seconds, so a change made by another process holds within that time.
+    While the database is down, the last values read stay; with none read yet, a setting reads as its
+    `invalid` value (the closed choice), never as the open default.
 
 CLI: `settings.py list` | `settings.py get <key>` | `settings.py set <key> <value>`.
 """
 from __future__ import annotations
+import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import contextlib
 import fcntl
@@ -27,6 +34,7 @@ import json
 import os
 import sys
 import threading
+import time
 from dataclasses import dataclass
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -50,7 +58,7 @@ REGISTRY: dict[str, Setting] = {s.key: s for s in (
             "http_request edges to other projects). all: every signed-in user sees every contract. own: a "
             "user sees only the contracts that touch an allowed project; the other side shows as a bare "
             "endpoint (method and URI).",
-            "KB_CONTRACTS", invalid="own"),
+            "KI_CONTRACTS", invalid="own"),
 )}
 
 
@@ -60,6 +68,33 @@ class Locked(PermissionError):
 
 _cache: dict = {}
 _lock = threading.Lock()
+PG_TTL = 2.0   # seconds a reader trusts the values it read from Postgres before it asks again
+
+
+def _pg() -> bool:
+    return bool(os.environ.get("KI_DATABASE_URL", "").strip())
+
+
+def _pg_values() -> dict:
+    """The rows of `settings`, cached for PG_TTL and then while the save counter stays the same."""
+    import pg_state
+    with _lock:
+        cache = _cache.get("pg")
+        now = time.monotonic()
+        if cache and now - cache[0] < PG_TTL:
+            return dict(cache[1])
+        try:
+            with pg_state.session() as db:
+                rev = pg_state.rev(db, "settings")
+                values = cache[1] if cache and cache[2] == rev else \
+                    {k: v for k, v in db.execute("SELECT key, value FROM settings")}
+        except OSError:
+            if cache:      # the database is down: the last values read stay
+                return dict(cache[1])
+            # nothing read yet: every setting that has a closed choice takes it
+            return {s.key: s.invalid for s in REGISTRY.values() if s.invalid is not None}
+        _cache["pg"] = (now, values, rev)
+        return dict(values)
 
 
 @contextlib.contextmanager
@@ -82,6 +117,8 @@ def state_file() -> str:
 
 
 def _file_values() -> dict:
+    if _pg():
+        return _pg_values()
     path = state_file()
     try:
         mtime = os.path.getmtime(path)
@@ -106,7 +143,7 @@ def _checked(s: Setting, raw) -> str:
 
 
 def source(key: str) -> tuple[str, str | None]:
-    """Where the value comes from: ("env", "KB_…"), ("file", None) or ("default", None)."""
+    """Where the value comes from: ("env", "KI_…"), ("file", None) or ("default", None)."""
     s = REGISTRY[key]
     if os.environ.get(s.env, "").strip():
         return "env", s.env
@@ -135,6 +172,15 @@ def set_value(key: str, value: str) -> None:
     value = str(value).strip().lower()
     if value not in s.choices:
         raise ValueError(f"{key}: one of {', '.join(s.choices)}")
+    if _pg():
+        import pg_state
+        with _lock, pg_state.session() as db, db.transaction():
+            pg_state.lock(db, "settings")
+            db.execute("INSERT INTO settings (key, value) VALUES (%s, %s) ON CONFLICT (key) "
+                       "DO UPDATE SET value = EXCLUDED.value", (key, value))
+            pg_state.bump(db, "settings")
+            _cache.clear()
+        return
     path = state_file()
     with _lock, _file_lock(path):
         try:
@@ -156,8 +202,12 @@ def set_value(key: str, value: str) -> None:
 
 def generation() -> str:
     """A value that changes on every settings save and with the effective value of every setting (an env
-    variable too). A cursor of kb_core keys its owner on it: a cursor made under one policy (contracts
+    variable too). A cursor of ki_core keys its owner on it: a cursor made under one policy (contracts
     all) must not be read on under another (own)."""
+    if _pg():
+        values = ",".join(f"{k}={get(k)}" for k in sorted(REGISTRY))
+        cache = _cache.get("pg")
+        return values + (f"@pg{cache[2]}" if cache else "@pg-down")
     try:
         mtime = os.stat(state_file()).st_mtime_ns
     except OSError:

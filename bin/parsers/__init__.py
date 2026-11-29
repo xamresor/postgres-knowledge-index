@@ -17,6 +17,7 @@ Three rules the registry enforces so this stays honest:
    the rest of this project wraps `graphify` and `qmd`. No PDF libraries, no OCR bindings.
 """
 from __future__ import annotations
+import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import datetime
 import importlib
@@ -55,8 +56,8 @@ class ToolFailed(ExtractError):
         self.stderr = stderr
 
 
-DEFAULT_MAX_OUTPUT_MB = 20   # KB_EXTRACT_MAX_OUTPUT_MB: text that one tool run may produce
-DEFAULT_MAX_MEM_MB = 2048     # KB_EXTRACT_MAX_MEM_MB: memory (data segment) of one tool run
+DEFAULT_MAX_OUTPUT_MB = 20   # KI_EXTRACT_MAX_OUTPUT_MB: text that one tool run may produce
+DEFAULT_MAX_MEM_MB = 2048     # KI_EXTRACT_MAX_MEM_MB: memory (data segment) of one tool run
 
 
 def _mb(name: str, default: float) -> int:
@@ -71,15 +72,15 @@ def run_tool(cmd: list[str], timeout: float) -> tuple[str, str]:
     """Run an extraction tool with caps: (stdout, stderr) as text.
 
     A small file can expand without limit: a .docx is a zip, a PNG can have 50 000 x 50 000 pixels.
-    So the tool runs with a memory cap (RLIMIT_DATA, KB_EXTRACT_MAX_MEM_MB) and a cap on every file it
-    writes (RLIMIT_FSIZE, KB_EXTRACT_MAX_OUTPUT_MB). Its stdout goes to a temp file, not to memory.
-    Output over the cap is cut, and the text says so; stderr is kept up to 4 KB. A tool that exits with
+    So the tool runs with a memory cap (RLIMIT_DATA, KI_EXTRACT_MAX_MEM_MB) and a cap on every file it
+    writes (RLIMIT_FSIZE, KI_EXTRACT_MAX_OUTPUT_MB). Its stdout goes to a temp file, not to memory.
+    Output over the cap is cut, and the text says so; stderr is kept up to 4 KI. A tool that exits with
     an error (also one that runs out of memory) raises ToolFailed: the text it wrote before is not the
     whole document. The only failure that keeps its output is the cut at the output cap, with the note.
     A timeout or an OS error is transient: the next build tries again.
     """
-    out_cap = _mb("KB_EXTRACT_MAX_OUTPUT_MB", DEFAULT_MAX_OUTPUT_MB)
-    mem_cap = _mb("KB_EXTRACT_MAX_MEM_MB", DEFAULT_MAX_MEM_MB)
+    out_cap = _mb("KI_EXTRACT_MAX_OUTPUT_MB", DEFAULT_MAX_OUTPUT_MB)
+    mem_cap = _mb("KI_EXTRACT_MAX_MEM_MB", DEFAULT_MAX_MEM_MB)
 
     def limits() -> None:  # runs in the child, before the tool starts
         resource.setrlimit(resource.RLIMIT_DATA, (mem_cap, mem_cap))
@@ -104,7 +105,7 @@ def run_tool(cmd: list[str], timeout: float) -> tuple[str, str]:
         raise ToolFailed(f"{cmd[0]} failed (exit {proc.returncode}): {why}", proc.returncode, stderr)
     text = data[:out_cap].decode("utf-8", errors="replace")
     if cut:
-        text += f"\n\n<!-- output cut at {out_cap / 2**20:g} MB (KB_EXTRACT_MAX_OUTPUT_MB) -->"
+        text += f"\n\n<!-- output cut at {out_cap / 2**20:g} MB (KI_EXTRACT_MAX_OUTPUT_MB) -->"
     return text, stderr
 
 

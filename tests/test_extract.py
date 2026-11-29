@@ -15,12 +15,12 @@ import importlib.machinery
 import importlib.util
 import sys
 
-from _kbtest import BIN
+from _kitest import BIN
 
 # bin/extract has no .py suffix, so name the loader explicitly.
-_loader = importlib.machinery.SourceFileLoader("kb_extract", os.path.join(BIN, "extract"))
-extract = importlib.util.module_from_spec(importlib.util.spec_from_loader("kb_extract", _loader))
-sys.modules["kb_extract"] = extract
+_loader = importlib.machinery.SourceFileLoader("ki_extract", os.path.join(BIN, "extract"))
+extract = importlib.util.module_from_spec(importlib.util.spec_from_loader("ki_extract", _loader))
+sys.modules["ki_extract"] = extract
 _loader.exec_module(extract)
 
 

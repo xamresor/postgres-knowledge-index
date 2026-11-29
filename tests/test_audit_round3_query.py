@@ -14,10 +14,10 @@ import time
 import unittest
 from unittest import mock
 
-from _kbtest import BIN  # noqa: F401
+from _kitest import BIN  # noqa: F401
 
 import contracts
-import kb_core
+import ki_core
 import repomap
 import review
 
@@ -25,7 +25,7 @@ import review
 def _projects(test, projects=("api", "bo2", "sw"), home=()):
     for name, value in (("PROJECTS", {p: [] for p in projects}), ("DOC_PROJECTS", set(projects)),
                         ("HOME_PROJECTS", list(home))):
-        p = mock.patch.object(kb_core, name, value)
+        p = mock.patch.object(ki_core, name, value)
         p.start()
         test.addCleanup(p.stop)
 
@@ -61,18 +61,18 @@ class WorkerSearchCap(unittest.TestCase):
     def test_long_question_is_cut_to_ten(self):
         q = ("alpha bravo charlie delta echo foxtrot golf hotel india juliet "
              "verylongspecificterm kilo")
-        with mock.patch.object(kb_core, "DOCS_MODE", "light"):
-            searches, _ = kb_core._searches({}, q)
+        with mock.patch.object(ki_core, "DOCS_MODE", "light"):
+            searches, _ = ki_core._searches({}, q)
             self.assertLessEqual(len(searches), 10)
             self.assertEqual(searches[-1]["type"], "vec")
             self.assertIn("verylongspecificterm", [s["query"] for s in searches])
-            lex, _ = kb_core._searches({"_lex_only": True}, q)
+            lex, _ = ki_core._searches({"_lex_only": True}, q)
             self.assertLessEqual(len(lex), 10)
             self.assertTrue(all(s["type"] == "lex" for s in lex))
 
     def test_short_question_is_unchanged(self):
-        with mock.patch.object(kb_core, "DOCS_MODE", "light"):
-            searches, _ = kb_core._searches({}, "customer invoice")
+        with mock.patch.object(ki_core, "DOCS_MODE", "light"):
+            searches, _ = ki_core._searches({}, "customer invoice")
         self.assertEqual([s["type"] for s in searches], ["lex", "lex", "vec"])
 
 
@@ -80,27 +80,27 @@ class CursorBudgets(unittest.TestCase):
     """3: a byte cap per owner; under pressure the putting owner's own oldest answers go first."""
 
     def test_one_owner_cannot_push_out_another(self):
-        c = kb_core.Cursors(600, 100, max_bytes=800, per_owner=50)   # 100 bytes per owner
+        c = ki_core.Cursors(600, 100, max_bytes=800, per_owner=50)   # 100 bytes per owner
         b = c.put("b" * 50, "t", ("B",))
         for _ in range(10):
             c.put("a" * 90, "t", ("A",))
         self.assertEqual(c.get(b, "t", ("B",))[0], "b" * 50)
 
     def test_pressure_drops_the_callers_own_first(self):
-        c = kb_core.Cursors(600, 100, max_bytes=200, per_owner=50, owner_bytes=150)
+        c = ki_core.Cursors(600, 100, max_bytes=200, per_owner=50, owner_bytes=150)
         b = c.put("b" * 80, "t", ("B",))
         a1 = c.put("a" * 60, "t", ("A",))
         c.put("a" * 60, "t", ("A",))
         c.put("a" * 30, "t", ("A",))
         self.assertEqual(c.get(b, "t", ("B",))[0], "b" * 80)
-        with self.assertRaises(kb_core.ToolError):
+        with self.assertRaises(ki_core.ToolError):
             c.get(a1, "t", ("A",))
 
     def test_neighbour_text_is_capped(self):
-        worker = mock.Mock(run=mock.Mock(return_value="x\n" * (kb_core.MAX_OUT)))
-        with mock.patch.object(kb_core.warm, "graph", return_value=worker):
-            out = kb_core._explain_node(("A", "class", "api", "a.php", "n1"), None)
-        self.assertLess(len(out), kb_core.MAX_OUT + 500)
+        worker = mock.Mock(run=mock.Mock(return_value="x\n" * (ki_core.MAX_OUT)))
+        with mock.patch.object(ki_core.warm, "graph", return_value=worker):
+            out = ki_core._explain_node(("A", "class", "api", "a.php", "n1"), None)
+        self.assertLess(len(out), ki_core.MAX_OUT + 500)
         self.assertIn("cut at", out)
 
 
@@ -113,7 +113,7 @@ ROWS = [
 
 class GraphCalls(unittest.TestCase):
     def setUp(self):
-        p = mock.patch.object(kb_core, "labels", lambda graph=None: ROWS)
+        p = mock.patch.object(ki_core, "labels", lambda graph=None: ROWS)
         p.start()
         self.addCleanup(p.stop)
         self.cmds = []
@@ -127,22 +127,22 @@ class GraphCalls(unittest.TestCase):
     def test_pin_narrows_the_scope_and_strips_the_prefix(self):
         """4: `sw:Customer` asks for `Customer` in the project sw."""
         _projects(self)
-        with mock.patch.object(kb_core, "run", self.fake_run(lambda c: "Node: Customer")), \
-                mock.patch.object(kb_core.warm, "graph", lambda: None), \
-                mock.patch.object(kb_core.access, "path_graph", lambda g: g), \
-                mock.patch.object(kb_core, "graph_for", lambda p: "G-" + ",".join(sorted(p or ["all"]))):
-            out = kb_core.call_tool("graph_affected", {"symbol": "sw:Customer"}, None)
+        with mock.patch.object(ki_core, "run", self.fake_run(lambda c: "Node: Customer")), \
+                mock.patch.object(ki_core.warm, "graph", lambda: None), \
+                mock.patch.object(ki_core.access, "path_graph", lambda g: g), \
+                mock.patch.object(ki_core, "graph_for", lambda p: "G-" + ",".join(sorted(p or ["all"]))):
+            out = ki_core.call_tool("graph_affected", {"symbol": "sw:Customer"}, None)
         self.assertIn("[projects: sw]", out)
         self.assertEqual(self.cmds[0][2], "Customer")
 
     def test_pin_of_a_hidden_project_is_refused(self):
         _projects(self)
-        with self.assertRaisesRegex(kb_core.ToolError, "not allowed project: sw"):
-            kb_core.call_tool("graph_affected", {"symbol": "sw:Customer"}, {"api"})
+        with self.assertRaisesRegex(ki_core.ToolError, "not allowed project: sw"):
+            ki_core.call_tool("graph_affected", {"symbol": "sw:Customer"}, {"api"})
 
     def test_member_syntax_is_not_a_pin(self):
         _projects(self)
-        cmd, args, terms = kb_core._pinned(["graphify", "explain", "Order::create"], {}, None,
+        cmd, args, terms = ki_core._pinned(["graphify", "explain", "Order::create"], {}, None,
                                            ("Order::create",))
         self.assertEqual(terms, ("Order::create",))
 
@@ -151,11 +151,11 @@ class GraphCalls(unittest.TestCase):
         _projects(self, home=("bo2",))
         def answer(cmd):
             return "No node matching 'Customer'" if "G-bo2" in cmd else "Node: Customer (one only)"
-        with mock.patch.object(kb_core, "run", self.fake_run(answer)), \
-                mock.patch.object(kb_core.warm, "graph", lambda: None), \
-                mock.patch.object(kb_core.warm, "graph_once", lambda argv, view: "All connections (0):"), \
-                mock.patch.object(kb_core, "graph_for", lambda p: "G-" + ",".join(sorted(p or ["all"]))):
-            out = kb_core.call_tool("graph_explain", {"symbol": "Customer"}, None)
+        with mock.patch.object(ki_core, "run", self.fake_run(answer)), \
+                mock.patch.object(ki_core.warm, "graph", lambda: None), \
+                mock.patch.object(ki_core.warm, "graph_once", lambda argv, view: "All connections (0):"), \
+                mock.patch.object(ki_core, "graph_for", lambda p: "G-" + ",".join(sorted(p or ["all"]))):
+            out = ki_core.call_tool("graph_explain", {"symbol": "Customer"}, None)
         self.assertIn("ID:        c1", out)
         self.assertIn("ID:        c3", out)
         self.assertIn("all (nothing in bo2)", out)
@@ -219,7 +219,7 @@ class GrepExitTwo(unittest.TestCase):
             os.chmod(locked, 0)
             try:
                 lines: list[str] = []
-                kb_core._grep_root(["grep", "-rnI", "-E", "needle", "--", "."], d, "api", "", lines, 50)
+                ki_core._grep_root(["grep", "-rnI", "-E", "needle", "--", "."], d, "api", "", lines, 50)
             finally:
                 os.chmod(locked, stat.S_IRUSR | stat.S_IWUSR)
         self.assertTrue(any("a.txt" in ln for ln in lines))
@@ -227,8 +227,8 @@ class GrepExitTwo(unittest.TestCase):
 
     def test_bad_pattern_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
-            with self.assertRaisesRegex(kb_core.ToolError, "bad pattern"):
-                kb_core._grep_root(["grep", "-rn", "-E", "(", "--", "."], d, "api", "", [], 50)
+            with self.assertRaisesRegex(ki_core.ToolError, "bad pattern"):
+                ki_core._grep_root(["grep", "-rn", "-E", "(", "--", "."], d, "api", "", [], 50)
 
 
 class BoundedOutput(unittest.TestCase):
@@ -238,14 +238,14 @@ class BoundedOutput(unittest.TestCase):
         # small and memory-safe: 10000 bytes, then the producer hangs; the old code waited for it
         code = "import sys, time\nsys.stdout.write('x' * 10000); sys.stdout.flush(); time.sleep(60)"
         start = time.monotonic()
-        out = kb_core.run([sys.executable, "-c", code], timeout=15, limit=1000)
+        out = ki_core.run([sys.executable, "-c", code], timeout=15, limit=1000)
         self.assertLess(time.monotonic() - start, 10)
         self.assertEqual(out, "x" * 1000)
 
     def test_docs_get_refuses_a_hidden_path_before_qmd(self):
-        with mock.patch.object(kb_core, "run") as run, \
-                mock.patch.object(kb_core.access, "contract_mode", return_value="own"):
-            out = kb_core.docs_get("qmd://kb-billing/secret.md", {"api"})
+        with mock.patch.object(ki_core, "run") as run, \
+                mock.patch.object(ki_core.access, "contract_mode", return_value="own"):
+            out = ki_core.docs_get("qmd://ki-billing/secret.md", {"api"})
         self.assertIn("not found", out)
         run.assert_not_called()
 
@@ -254,16 +254,16 @@ class CursorOwner(unittest.TestCase):
     """10: the owner key holds the grant type, the contracts mode and the settings generation."""
 
     def test_policy_changes_change_the_owner(self):
-        with mock.patch.object(kb_core.access, "contract_mode", return_value="all"):
-            a = kb_core._cursor_owner("ann", {"api"})
-            full = kb_core._cursor_owner("ann", kb_core.AllProjects({"api"}))
-        with mock.patch.object(kb_core.access, "contract_mode", return_value="own"):
-            b = kb_core._cursor_owner("ann", {"api"})
+        with mock.patch.object(ki_core.access, "contract_mode", return_value="all"):
+            a = ki_core._cursor_owner("ann", {"api"})
+            full = ki_core._cursor_owner("ann", ki_core.AllProjects({"api"}))
+        with mock.patch.object(ki_core.access, "contract_mode", return_value="own"):
+            b = ki_core._cursor_owner("ann", {"api"})
         self.assertNotEqual(a, b)
         self.assertNotEqual(a, full)
-        with mock.patch.object(kb_core.access, "contract_mode", return_value="all"), \
-                mock.patch.object(kb_core.settings, "generation", create=True, return_value=7):
-            c = kb_core._cursor_owner("ann", {"api"})
+        with mock.patch.object(ki_core.access, "contract_mode", return_value="all"), \
+                mock.patch.object(ki_core.settings, "generation", create=True, return_value=7):
+            c = ki_core._cursor_owner("ann", {"api"})
         self.assertNotEqual(a, c)
 
 
