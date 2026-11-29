@@ -14,6 +14,14 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+### Added: the server ships its skills (Skills over MCP)
+- `bin/mcp_skills.py`: both transports (`ki-mcp`, `ki-http`/`ki-api`) answer `skills/list`, `skills/get`, `resources/list`
+  and `resources/read` on `skill://<name>/...` (extension `io.modelcontextprotocol/skills`, MCP 2026-07-28), and declare
+  `resources` plus the extension in `initialize` and in the new `server/discover`. The skills are the folders of `skills/`
+  (`ki`, `doc-organization`); the `install/` folder with the hooks is not part of a skill. An agent connected to ki reads
+  how to use ki from ki, and the text changes with the server. `ki-claude-setup` still installs the skill for clients
+  without the extension. Test: `tests/test_mcp_skills.py`.
+
 ### Changed
 - Doc search in Postgres mode cuts documents into vectors by section by default (`KI_CHUNKING=sections`; `KI_CHUNKING=qmd` brings qmd's chunks back; `KI_DOCS_FUSION=sum` was already the default). Rebuild to re-embed. Held-out set of 224 questions: recall@5 0.79 -> 0.89, MRR 0.70 -> 0.80; the "not found" check is as precise as before (0.65 -> 0.67), no retune.
 

@@ -9,7 +9,8 @@ they are allowed to see. That needs a network transport *and* identity, and iden
 this tool must not invent: it asks an endpoint you already run.
 
 Transport: MCP "streamable HTTP", JSON answers only. POST /mcp with one JSON-RPC message or a batch.
-Methods: initialize, notifications/initialized, tools/list, tools/call, ping. GET /mcp -> 405 (no SSE).
+Methods: initialize, server/discover, notifications/initialized, tools/list, tools/call, ping, and the skills of
+bin/mcp_skills.py (skills/list, skills/get, resources/list, resources/read). GET /mcp -> 405 (no SSE).
 The tools are the core's (`ki_core.TOOLS`) plus `usage`; every call goes through `ki_core.call_tool`
 with the caller's project set, so the access filter lives in one place (bin/access.py).
 

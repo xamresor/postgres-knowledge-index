@@ -61,6 +61,10 @@ Get the setup bundle and run its installer. It copies the `ki` skill, adds two h
 that makes the KI the first search tool), adds the rule to `CLAUDE.md`, and registers the MCP server. A
 repeat changes nothing; what is already there stays.
 
+A client that knows Skills over MCP (extension `io.modelcontextprotocol/skills`) also gets the `ki` skill straight from
+the server (`skills/list`, `resources/read` on `skill://ki/SKILL.md`), always in the server's version. The bundle is
+still needed for the hooks, the rule and for clients without the extension.
+
 ```bash
 # write it in the container, then copy it out
 docker compose -f compose.postgres.yml exec ki ki-claude-setup --out /tmp/ki-claude-setup.zip
