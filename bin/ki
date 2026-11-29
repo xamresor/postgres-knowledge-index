@@ -450,6 +450,10 @@ prepare_git() {
   local creds
   creds="$("$PY" "$KI/bin/sync_sources.py" git-env "$CFG")" || exit 1
   eval "$creds"
+  # The token variables, for the steps that run code of the indexed projects (php artisan, the SCIP
+  # indexers in bin/link_scip.py): they get an environment without them.
+  KI_TOKEN_VARS="$("$PY" "$KI/bin/sync_sources.py" token-vars "$CFG" 2>/dev/null)" || KI_TOKEN_VARS=""
+  export KI_TOKEN_VARS
   while IFS='|' read -r name code docs routes calls serves git branch gout; do
     [ -n "$git" ] || { rm -rf -- "$CACHE/code-grep/$name"; continue; }
     mirror="$CACHE/git/$name.git"
@@ -604,6 +608,14 @@ ki_coverage() {
   "$PY" "$KI/bin/lang_coverage.py" "${specs[@]}"
 }
 
+# `env` without the code-host token variables (KI_TOKEN_VARS, set in prepare_git; the defaults when unset):
+# for a command that runs the indexed project's own code. $@: env's arguments.
+without_tokens() {
+  local v unset=()
+  for v in ${KI_TOKEN_VARS:-KI_GITHUB_TOKEN KI_GITLAB_TOKEN KI_BITBUCKET_TOKEN KI_GITEA_TOKEN}; do unset+=(-u "$v"); done
+  env "${unset[@]}" "$@"
+}
+
 # Does `routes` name a file to read (a route table, an OpenAPI spec) rather than a Laravel app folder?
 is_route_file() { case "$1" in *.json|*.yaml|*.yml) return 0 ;; *) return 1 ;; esac; }
 
@@ -678,7 +690,7 @@ build_graph() {
       # A ready table must be a regular file of at most 64 MB: a pipe or a device would hang the build
       # while it holds the build lock, and a huge file would fill the disk.
       if { { [ -n "$rfile" ] && read_route_table "$rfile" "$KI_DATA/routes.$name.json.new"; } \
-             || { [ -z "$rfile" ] && env -C "$routes" LOG_CHANNEL=null php artisan route:list --json >"$KI_DATA/routes.$name.json.new" 2>/dev/null; }; } \
+             || { [ -z "$rfile" ] && without_tokens -C "$routes" LOG_CHANNEL=null php artisan route:list --json >"$KI_DATA/routes.$name.json.new" 2>/dev/null; }; } \
          && "$PY" -c 'import json,sys; assert isinstance(json.load(open(sys.argv[1])), list)' "$KI_DATA/routes.$name.json.new" 2>/dev/null; then
         mv -f "$KI_DATA/routes.$name.json.new" "$KI_DATA/routes.$name.json"
       else

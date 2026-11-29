@@ -592,9 +592,16 @@ def _python_env(staged: str, root: str) -> tuple[list[str], list[str]]:
 PREPARE = {"composer-autoload": _composer_autoload, "python-env": _python_env}
 
 
+#: A config file up to this size is copied into the copy; a folder or a bigger file is linked.
+COPY_MAX = 1 << 20
+
+
 def _link_in(patterns: tuple[str, ...], pairs: list[tuple[str, str]]) -> list[str]:
-    """Link the files the code filter leaves out (config, dependencies) into the copy, from the project
-    root and from each code folder to its place in the copy. Returns the links made."""
+    """Bring the files the code filter leaves out (config, dependencies) into the copy, from the project
+    root and from each code folder to its place in the copy. A small regular file (package.json,
+    tsconfig.json, go.mod) is copied: scip-typescript does not read a symlinked package.json and then names
+    no package, so no other project could reach its symbols. A folder (node_modules, vendor) is linked.
+    Returns what was made."""
     made = []
     for src_dir, dst_dir in pairs:
         if not src_dir or not os.path.isdir(src_dir) or not os.path.isdir(dst_dir):
@@ -602,10 +609,23 @@ def _link_in(patterns: tuple[str, ...], pairs: list[tuple[str, str]]) -> list[st
         for pattern in patterns:
             for src in sorted(glob.glob(os.path.join(glob.escape(src_dir), pattern))):
                 dst = os.path.join(dst_dir, os.path.basename(src))
-                if not os.path.lexists(dst):
+                if os.path.lexists(dst):
+                    continue
+                if os.path.isfile(src) and os.path.getsize(src) <= COPY_MAX:
+                    shutil.copyfile(src, dst)
+                else:
                     os.symlink(src, dst)
-                    made.append(dst)
+                made.append(dst)
     return made
+
+
+def _indexer_env() -> dict[str, str]:
+    """The environment of an indexer: this one without the tokens of the code hosts. The default token
+    variables, and the ones the config's `token_env` names (bin/ki passes them in KI_TOKEN_VARS)."""
+    import sync_sources  # noqa: PLC0415
+    secret = {h["token_env"] for h in sync_sources.HOSTS.values()}
+    secret |= set(os.environ.get("KI_TOKEN_VARS", "").split())
+    return {k: v for k, v in os.environ.items() if k not in secret}
 
 
 def _project_args(ix, staged: str, code_dirs: list[str]) -> list[str]:
@@ -630,7 +650,7 @@ def run_indexer(ix, cmd: list[str], staged: str, root: str, pairs: list[tuple[st
             created, extra = PREPARE[ix.prepare](staged, root)
             made += created
         timeout = int(os.environ.get("KI_SCIP_TIMEOUT", "600"))
-        p = subprocess.run(cmd + _project_args(ix, staged, code_dirs) + extra, cwd=staged,
+        p = subprocess.run(cmd + _project_args(ix, staged, code_dirs) + extra, cwd=staged, env=_indexer_env(),
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=timeout, check=False)
         if p.returncode != 0 or not os.path.isfile(produced):
             tail = p.stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or ["no index.scip"]

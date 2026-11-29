@@ -288,6 +288,22 @@ class RouteTableFromAFile(unittest.TestCase):
         self.assertIn("using the previous route table", p.stderr)
         self.assertEqual(self.table(), self.rows)
 
+    def test_artisan_runs_without_the_tokens_of_the_code_hosts(self):
+        # `php artisan` runs the indexed app's own code: it gets no code-host token, neither a default
+        # variable nor one that a [[source]] names in `token_env`.
+        with open(os.path.join(self.env["PATH"].split(os.pathsep)[0], "php"), "w") as f:
+            # only the variables in question: a failing assertion must not print the whole environment
+            f.write('#!/bin/sh\necho "gh=$KI_GITHUB_TOKEN gt=$KI_GITEA_TOKEN acme=$KI_ACME_TOKEN '
+                    'log=$LOG_CHANNEL" >> "$FAKE_PHP_LOG"\nexit 1\n')
+        with open(os.path.join(self.home, "ki.projects.toml"), "w") as f:
+            f.write(f'[[project]]\nname = "one"\ncode = ["{self.src}"]\nroutes = "{self.src}"\n\n'
+                    '[[source]]\nhost = "gitea"\norg = "acme"\nurl = "https://git.example"\n'
+                    'token_env = "KI_ACME_TOKEN"\n')
+        self.build(KI_GITHUB_TOKEN="tok-gh-1", KI_GITEA_TOKEN="tok-gt-2", KI_ACME_TOKEN="tok-acme-3")
+        with open(self.php_log) as f:
+            env = f.read()
+        self.assertEqual(env.strip(), "gh= gt= acme= log=null")
+
     def test_without_a_file_artisan_still_runs(self):
         self.config(self.src)
         p = self.build()

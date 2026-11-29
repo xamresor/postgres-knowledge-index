@@ -25,6 +25,7 @@ too many repositories, an empty answer where the last one had repositories) keep
   sync_sources.py git-env <config>                                  shell lines: the credential helper
   sync_sources.py tick <config> <stamp> <interval>                  ki-refresh: git-env + KI_SYNC_DUE=0|1
   sync_sources.py due <config> <stamp> <interval>                   ki update: exit 0 when a sync is due
+  sync_sources.py token-vars <config>                               the token variables (defaults + token_env)
   sync_sources.py names <config> <synced.json>                      the synced projects the build uses
 """
 from __future__ import annotations
@@ -592,6 +593,14 @@ def git_env(data: dict, env: dict) -> dict[str, str]:
     return out
 
 
+def token_vars(data: dict) -> list[str]:
+    """The names of the variables that may hold a code-host token: each host's default and every `token_env`.
+    The build keeps them away from the tools that run the indexed code (php artisan, SCIP indexers)."""
+    names = {h["token_env"] for h in HOSTS.values()}
+    names |= {s["token_env"] for s in sources(data)}
+    return sorted(names)
+
+
 def _exports(values: dict[str, str]) -> str:
     return "".join(f"export {k}={shlex.quote(v)}\n" for k, v in values.items())
 
@@ -624,6 +633,9 @@ def main(argv: list[str]) -> int:
         if cmd == "tick" and len(args) == 3:
             sys.stdout.write(_exports(git_env(data, dict(os.environ))))
             print(f"KI_SYNC_DUE={1 if sync_due(data, args[1], args[2]) else 0}")
+            return 0
+        if cmd == "token-vars" and len(args) == 1:
+            print(" ".join(token_vars(data)))
             return 0
         if cmd == "due" and len(args) == 3:
             return 0 if sync_due(data, args[1], args[2]) else 1

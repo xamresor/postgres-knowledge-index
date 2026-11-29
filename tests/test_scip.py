@@ -667,6 +667,27 @@ class Indexers(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.root)), ["lib", "node_modules", "package.json",
                                                          "tsconfig.base.json", "tsconfig.json"])
 
+    def test_config_files_are_copied_and_folders_linked(self):
+        # scip-typescript names the package from package.json, but not from a symlinked one: the index then
+        # said `npm . .` and no other project's reference (`npm shoplib 1.2.0`) could reach it (seen live).
+        self.tool("scip-typescript", f"test -L package.json && exit 3\ntest -L tsconfig.json && exit 4\n"
+                  f"test -L node_modules || exit 5\ncp {self.fx} index.scip\n")
+        p = self.run_main()
+        self.assertIn("(indexed)", p.stdout, p.stderr)
+        self.assertEqual(sorted(os.listdir(self.root)), ["lib", "node_modules", "package.json",
+                                                         "tsconfig.base.json", "tsconfig.json"])
+
+    def test_the_tokens_of_the_code_hosts_do_not_reach_the_indexer(self):
+        # An indexer is a third-party tool reading the project's code; it needs no code-host token.
+        # only the variables in question: a failing assertion must not print the whole environment
+        self.tool("scip-typescript", 'echo "gh=$KI_GITHUB_TOKEN gl=$KI_GITLAB_TOKEN acme=$KI_ACME_TOKEN '
+                  f'keep=$KI_KEEP_ME" > {self.log}\ncp {self.fx} index.scip\n')
+        self.run_main(KI_GITHUB_TOKEN="tok-gh-1", KI_GITLAB_TOKEN="tok-gl-2", KI_ACME_TOKEN="tok-acme-3",
+                      KI_TOKEN_VARS="KI_ACME_TOKEN", KI_KEEP_ME="yes")
+        with open(self.log) as f:
+            env = f.read()
+        self.assertEqual(env.strip(), "gh= gl= acme= keep=yes")
+
     def test_a_tsconfig_in_a_code_folder_becomes_the_project_argument(self):
         os.rename(os.path.join(self.root, "tsconfig.json"), os.path.join(self.code, "tsconfig.json"))
         self.tool("scip-typescript", f'echo "$*" > {self.log}\ntest -f lib/tsconfig.json || exit 3\n'
