@@ -1,7 +1,8 @@
 # Knowledge Index
 
 > GraphRAG for code: one search over related code repositories and their docs, for AI agents (MCP). It runs
-> as a Docker stack with Postgres and pgvector, self-hosted, no API keys.
+> as a Docker stack with Postgres and pgvector, self-hosted, no cloud AI keys needed. Frontend-to-endpoint links: Laravel APIs with Vue or
+> React; the code graph and docs search work for other languages too.
 
 To install and set it up for a person, read and follow one page, in one task:
 

@@ -1,13 +1,16 @@
 # Licenses and add-ons
 
-The core of Knowledge Index is free software (AGPL-3.0-or-later). Two add-ons in `addons/` are paid for company
+The core of Knowledge Index is free software (AGPL-3.0-or-later). Three add-ons in `addons/` are paid for company
 use, under the Business Source License 1.1 (`addons/LICENSE`):
 
 - `co-change`: files that change together, from git history.
 - `api-breaking`: fields and routes a backend diff removes that a frontend still uses.
+- `review`: the `ki-review` command.
 
-`review` (the `ki-review` command) is in the same folder and under the same license. All other add-ons are part of
-the free core and need no key.
+All other add-ons (`code-mode`, `tool-multicall`, `code-grep`, `docs-text`, `fast-routes`, `metrics`, `audit`,
+`scip`, `datadict`) are part of the free AGPL core and need no key.
+
+Payment is not open yet.
 
 ## Who needs a key
 

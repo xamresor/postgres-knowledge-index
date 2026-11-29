@@ -1072,3 +1072,7 @@ html:not(.dark) .atlas-rag span { background-image: linear-gradient(105deg, #933
   background: var(--atlas-cta-gradient); -webkit-background-clip: text; background-clip: text; color: transparent;
 }
 html:not(.dark) .atlas-why-more span { background-image: linear-gradient(105deg, #9333ea 0%, #db2777 55%, #ea580c 100%); }
+
+/* the full install command fits on one line */
+.atlas-code.atlas-code--long { font-size: 0.78em; white-space: nowrap; overflow-x: auto; max-width: 100%; }
+@media (max-width: 640px) { .atlas-code.atlas-code--long { white-space: normal; overflow-wrap: anywhere; font-size: 0.85em; } }

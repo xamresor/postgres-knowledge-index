@@ -13,6 +13,6 @@ Thank you for helping. A short guide:
 
    > I have read and agree to the Knowledge Index on Postgres CLA version 1.0 dated 2026-11-29.
 
-   Why: the core is AGPL and the add-ons are sold under the Business Source License; the CLA lets the project keep
+   Why: the core is AGPL and three add-ons (`co-change`, `api-breaking`, `review`) are licensed for company use under the Business Source License; the CLA lets the project keep
    doing both with your code. You keep the copyright. If you contribute as part of your job, check that your
    employer agrees (section 5 of the CLA). What is recorded when you sign: [PRIVACY.md](PRIVACY.md).

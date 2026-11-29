@@ -1,7 +1,7 @@
 # Getting started
 
 Knowledge Index (KI) is one Docker stack: Postgres with pgvector, an embedding server and the KI itself. It runs on
-your machine or your server, with no API keys. You need Docker with Docker Compose.
+your machine or your server and needs no cloud AI keys. You need Docker with Docker Compose.
 
 Short on time? [Let your agent install it](agent-setup.md): one page, one task.
 
@@ -32,7 +32,7 @@ Short on time? [Let your agent install it](agent-setup.md): one page, one task.
    then restart the session.
 5. **Make ki the first search tool:** install the `ki` skill, the two hooks and the `CLAUDE.md` rule
    ([Install, step 3](install.md#_3-make-ki-the-first-search-tool-required)). Do not stop at step 4: an agent with the tools only
-   connected keeps to grep and never asks the knowledge base.
+   connected keeps using grep and never calls ki.
 
 That is the whole core. Everything else is optional and off until you turn it on.
 

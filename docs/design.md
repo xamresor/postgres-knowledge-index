@@ -4,7 +4,7 @@ Why the KI is built the way it is, what it is not, and how it compares.
 
 ## Where this sits (and where it does not)
 
-**This is a small tool, not an enterprise search product.** It indexes a handful of related
+**This is a small tool, not an enterprise search product.** It indexes a set of related
 repositories you own and exposes them to agents, scripts and a browser tab. It runs as one Docker stack (Postgres
 with pgvector, an embedding server, KI and a refresh service) for one person or a small team. With `ki-http` it
 gives each person per-project access through a permission webhook or the bundled users plugin, and a few admin
@@ -193,7 +193,7 @@ Four rules the registry enforces:
 - Several **related repositories you own**, where the interesting facts are the *joins* — which
   frontend call hits which controller, which model backs which table.
 - **Agents are the primary consumer**: MCP is a first-class surface, not an add-on.
-- **Nothing may leave your server**: embeddings run on the CPU of the stack, no API key is required, and the HTTP
+- **Nothing may leave your server**: embeddings run on the CPU of the stack, no cloud AI key is required, and the HTTP
   surface refuses to bind off loopback without a token.
 - The index is **disposable**: drop the database volume and rebuild. No lock-in — the corpus is your repositories,
   and the index holds no text of it.

@@ -48,9 +48,9 @@ The image leaves out the CUDA and Vulkan builds of llama.cpp (about 670 MB). For
 
 ## Postgres: database, embedding server and KI in one command
 
-[`docker/compose.postgres.yml`](../docker/compose.postgres.yml) starts three containers: `db` (Postgres 17 with
-pgvector 0.8.7), `embed` (vectors for the docs search on qmd's engine, `bin/embed_server.mjs`) and `ki` (the KI
-on the Postgres backend). The same image runs `embed` and `ki`; it carries the Postgres driver (`psycopg` 3.3.9).
+[`docker/compose.postgres.yml`](../docker/compose.postgres.yml) starts four containers: `db` (Postgres 17 with
+pgvector 0.8.7), `embed` (vectors for the docs search on qmd's engine, `bin/embed_server.mjs`), `ki` (the KI
+on the Postgres backend) and `refresh` (rebuilds after a new commit). The same image runs `embed` and `ki`; it carries the Postgres driver (`psycopg` 3.3.9).
 
 1. Put three things in one folder: `compose.postgres.yml`, a `.env` made from
    [`docker/postgres.env.example`](../docker/postgres.env.example) (a database password and an API token), and
@@ -66,7 +66,8 @@ on the Postgres backend). The same image runs `embed` and `ki`; it carries the P
 
 The first start of `embed` downloads the embedding model (about 330 MB) into the `ki-models` volume. The `ki` container
 brings the schema up to date (`pg.py migrate`) each time it starts. All data lives in the `ki-pgdata` volume; back it up with
-`docker compose exec db pg_dump -U ki ki > ki.sql` (user and database are `ki` in an install made before the rename).
+`docker compose exec db pg_dump -U ki ki > ki.sql` (user and database are `ki`; an install that started before the rename may still use `kb`: check `KI_DB_USER` and
+`KI_DB_NAME` in `.env`).
 
 The port is published on `127.0.0.1` of the host only. To serve a team, put a TLS proxy in front of it.
 For sign-in per person instead of one shared token, run `ki-http` as in [shared server](server.md).
@@ -196,7 +197,7 @@ A new version of the KI, graphify or qmd is a new image:
 ```bash
 docker compose -f compose.postgres.yml pull
 docker compose -f compose.postgres.yml up -d               # recreates the containers
-docker compose -f compose.yml exec -T ki ki update
+docker compose -f compose.postgres.yml exec -T ki ki update
 ```
 
 The data volume stays. A new graphify version rebuilds the graphs of every project on the next update.

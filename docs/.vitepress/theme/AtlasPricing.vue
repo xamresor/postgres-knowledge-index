@@ -72,7 +72,7 @@ import { withBase } from 'vitepress'
       <div class="atlas-stack-cols">
         <div>
           <h3>Run it yourself</h3>
-          <code class="atlas-code">docker compose up -d</code>
+          <code class="atlas-code atlas-code--long">docker compose -f compose.postgres.yml up -d</code>
         </div>
         <div>
           <h3>Or ask your agent</h3>

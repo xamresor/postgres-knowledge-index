@@ -15,7 +15,7 @@ developer lives in its own repository: [github.com/xamresor/knowledge-index](htt
 | Service | Does |
 |---|---|
 | `db` | Postgres 17 with pgvector. Holds the whole index in one database. |
-| `embed` | Makes the vectors for docs search, on the CPU, with no API key. |
+| `embed` | Makes the vectors for docs search, on the CPU, with no cloud AI key. |
 | `ki` | Answers the agents over MCP (`/mcp`) and shows the dashboard and the admin pages. |
 | `refresh` | Rebuilds the index once a minute when a git checkout under `/code` has a new commit. |
 
@@ -108,7 +108,7 @@ way, or once for every project into `~/.claude/skills/doc-organization`.
 
 ### 3. Make ki the first search tool (required)
 
-**The setup is not done after step 1.** A connected server gives the agent the tools, not the habit.
+**The setup is not done after step 1.** A connected server gives the agent the tools, but nothing makes it use them first.
 The skill fires only on the agent's own judgement, and the `ki` MCP tools can be **deferred** behind a
 tool-search index when a project has many MCP servers. The agent then greps and never asks the graph.
 An agent that follows this page for a person does this step too, not only the connection.
@@ -205,7 +205,7 @@ grep -q '^## Code search' CLAUDE.md && echo "rule in CLAUDE.md: YES"
 ```
 
 Then **restart the agent session** (or open `/hooks` once) so it loads the new `.mcp.json` server,
-the skill, and the freshly-created `settings.json` — the settings watcher only tracks `.claude/` if a
+the skill, and the freshly-created `settings.json`; the settings watcher only tracks `.claude/` if a
 settings file existed there at session start.
 
 ## The dashboard

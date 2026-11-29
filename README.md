@@ -1,13 +1,15 @@
-<img width="1469" height="842" alt="Screenshot from 2026-07-09 22-06-41" src="https://github.com/user-attachments/assets/88c10be3-36cc-4173-b298-07163019cf17" />
+<img width="1469" height="842" alt="KI dashboard: the graph of a demo project" src="https://github.com/user-attachments/assets/88c10be3-36cc-4173-b298-07163019cf17" />
 # Knowledge Index (KI) — GraphRAG for code
 
-**Documentation: [knowledge-index.sereda.lv](https://knowledge-index.sereda.lv)** — getting started, every setting, the shared server.
+**Documentation: [knowledge-index.sereda.lv](https://knowledge-index.sereda.lv)**: getting started, every setting, the shared server.
 
 **One search over several related code projects and their docs, for AI agents.** In a few minutes it builds a
 map of the projects (for example a Laravel API and its Vue or React frontends) and answers what depends on
 what, which screen calls which route, how to get from A to B across repositories, and what a pull request
-touches. It keeps the map current within seconds of each commit. Agents ask it over MCP. Everything runs on
-your machine, no API keys.
+touches. A refresh service checks your checkouts once a minute and rebuilds after a new commit: the change is
+searchable in about 1-2 minutes. Agents ask it over MCP. Everything runs on your machine; no cloud AI keys needed.
+Links from a frontend call to its endpoint exist for Laravel APIs with Vue or React; the code graph and the docs
+search work for other languages too.
 
 Built on [**graphify**](https://github.com/Graphify-Labs/graphify) (AST code graph) and
 [**qmd**](https://github.com/tobi/qmd) (on-device Markdown search).
@@ -97,6 +99,10 @@ what through two webhooks, [docs/access-protocol.md](docs/access-protocol.md).
 [AGPL-3.0-or-later](LICENSE): free software, use, study, share and modify it. Copyright (C) 2026 Romans Sereda.
 Changed versions must stay under the AGPL, and that includes running a changed KI as a service for other people:
 its users can then ask for the source of what they use. Versions up to 0.13.0 were released under GPL-3.0-or-later.
+
+Three add-ons in `addons/` (`co-change`, `api-breaking`, `review`) are under the Business Source License 1.1:
+free for personal and non-commercial use; a company that uses them in its work needs a key for one named holder
+(EUR 20 a year per add-on, EUR 50 for all, excl. VAT). See [docs/licenses.md](docs/licenses.md).
 
 Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). A first pull request asks you to sign the
 [CLA](CLA.md) once, by a comment.

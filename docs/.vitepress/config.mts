@@ -4,7 +4,7 @@ import { defineConfig } from 'vitepress'
 
 // The documentation site: knowledge-index.sereda.lv. Source: the Markdown in docs/ (the same files the
 // KI itself indexes). Build: `npm run docs:build` in the repository root -> docs/.vitepress/dist.
-const REPO = 'https://github.com/xamresor/knowledge-index'
+const REPO = 'https://github.com/xamresor/postgres-knowledge-index'
 
 // Links from docs/ to files outside it (../README.md, ../skills/...) point to GitHub on the site, and
 // links written from the repository root (docs/server.md, in the included CHANGELOG) to the page itself.
@@ -81,7 +81,7 @@ export default defineConfig({
     outline: { level: [2, 3], label: 'On this page' },
     search: { provider: 'local', options: { translations: { button: { buttonText: 'Search docs' } } } },
     socialLinks: [{ icon: 'github', link: 'https://github.com/xamresor/postgres-knowledge-index' }],
-    editLink: { pattern: 'https://github.com/xamresor/knowledge-index/edit/main/docs/:path' },
+    editLink: { pattern: 'https://github.com/xamresor/postgres-knowledge-index/edit/main/docs/:path' },
     footer: { message: 'AGPL-3.0-or-later', copyright: '© 2026 Romans Sereda' },
   },
 })

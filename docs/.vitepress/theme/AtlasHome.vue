@@ -154,7 +154,7 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
       <div class="atlas-stack-cols">
         <div>
           <h3>Run it yourself</h3>
-          <code class="atlas-code">docker compose up -d</code>
+          <code class="atlas-code atlas-code--long">docker compose -f compose.postgres.yml up -d</code>
           <p>Every file and step: <a :href="withBase('/docker')">Docker guide</a>.</p>
         </div>
         <div>
