@@ -116,6 +116,8 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
         Better context for AI. KI is one way to give an AI agent the context of a large system: it finds the right
         place faster and keeps its bearings across many services and projects.
       </p>
+      <p class="atlas-why-lead atlas-why-more"><span>Built to keep any kind of project indexed.</span><br>
+        <span>Ask your agent to add the projects you want.</span></p>
       <figure class="atlas-why-chart">
         <svg viewBox="0 -50 1300 430" role="img" aria-labelledby="atlas-why-t">
           <title id="atlas-why-t">How much of a system an AI keeps in view: a chat sees one problem; KI keeps the context
