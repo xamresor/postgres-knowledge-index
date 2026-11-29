@@ -160,6 +160,7 @@ t="$(mcp contracts_search '{"query": "api"}')"
 n="$(grep -c 'Controller' <<<"$t" || true)"
 if [ "${n:-0}" -gt 0 ]; then ok "route contracts: $n lines name a controller"; else bad "route contracts: 0"; fi
 t="$(mcp graph_explain '{"symbol": "OrderController"}')";  expect "graph_explain shows the controller and its neighbours" "$t" "OrderController" "Order"
+t="$(mcp graph_explain '{"symbol": "orders"}')";          expect "graph_explain shows the FK edges of a table (migrations)" "$t" "\\[fk\\]"
 t="$(mcp search '{"q": "checkout invoice", "scope": "docs"}')"; expect "search finds the demo docs" "$t" "checkout|invoices"
 t="$(mcp connections '{}' 2>&1 || true)"
 expect "connections lists the web -> api link" "$t" "shop-web -> shop-api .*http .*[1-9][0-9]* endpoints"
