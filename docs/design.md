@@ -22,7 +22,7 @@ Facts below were checked in **July 2026**; licences and pricing move, so verify 
 
 | | Indexes | Cross-repo edges | Local / on-device | Daemon needed | Licence & cost |
 |---|---|---|---|---|---|
-| **knowledge-index** | code **+ docs** | ✅ incl. frontend call site → controller | ✅ | a Docker stack | AGPL-3.0 core, free; BSL add-ons, free for personal use, [licensed for a company](licenses.md) |
+| **knowledge-index** | code **+ docs**, from local checkouts, git URLs or whole organisations on GitHub, GitLab, Bitbucket and Gitea | ✅ incl. frontend call site → controller; with the `scip` add-on, a package used by another project | ✅ | a Docker stack | AGPL-3.0 core, free; BSL add-ons, free for personal use, [licensed for a company](licenses.md) |
 | [Sourcegraph](https://sourcegraph.com) | code | ✅ (repo-wide search) | ◐ | yes | **proprietary since 2023**; free self-host deprecated, from ~$49/user/mo |
 | [Zoekt](https://github.com/sourcegraph/zoekt) / [OpenGrok](https://oracle.github.io/opengrok/) | code (**search only**, no graph) | ❌ | ✅ | yes | OSS, free |
 | [Glean (Meta)](https://glean.software/) | code, as schema-defined facts | ✅ within its schema | ✅ | yes (fact DB) | OSS, free — **compiler-grade, and heavy** |
@@ -33,7 +33,7 @@ Facts below were checked in **July 2026**; licences and pricing move, so verify 
 
 | | Indexes | Local / on-device | Daemon needed | Permissions | Licence & cost |
 |---|---|---|---|---|---|
-| **knowledge-index** | markdown docs + the code graph | ✅ embeddings on device | a Docker stack | per project (webhook or users plugin), no ACL mirroring | AGPL-3.0 core, free; BSL add-ons, see [licenses](licenses.md) |
+| **knowledge-index** | markdown, text, HTML, notebooks (PDF, DOCX and scans with extra tools) + the code graph | ✅ embeddings on device | a Docker stack | per project (webhook or users plugin), no ACL mirroring | AGPL-3.0 core, free; BSL add-ons, see [licenses](licenses.md) |
 | [Onyx](https://onyx.app) (ex-Danswer) | 45+ connectors | ◐ can self-host, LLM optional | yes (Docker stack) | ✅ mirrors source ACLs | MIT, free |
 | [R2R](https://github.com/SciPhi-AI/R2R) | ingested documents | ◐ | yes | users/auth built in | Apache-2.0, free |
 | [RAGFlow](https://github.com/infiniflow/ragflow) | **deep** PDF/scan parsing | ◐ | yes (Elasticsearch) | multi-tenant | Apache-2.0, free |
@@ -43,14 +43,18 @@ Facts below were checked in **July 2026**; licences and pricing move, so verify 
 
 ### What the others do better
 
-- **Compiler-grade code semantics.** Meta's Glean, CodeQL and SCIP-based indexers resolve symbols the
-  way a compiler does. This project uses AST extraction plus regex heuristics for the cross-repo hops,
-  and says so on every edge via `confidence` (`EXTRACTED | INFERRED | AMBIGUOUS | DERIVED`) — honest,
-  but weaker than a real indexer.
+- **Compiler-grade code semantics.** Meta's Glean and CodeQL resolve symbols the way a compiler does,
+  for every query. This project uses AST extraction plus regex heuristics for the cross-repo hops. The
+  optional `scip` add-on reads SCIP indexes (`scip-typescript`, `scip-python`, `scip-go`, `scip-php`) and adds
+  the edges an indexer resolved, also across projects through a shared package. Every edge in an answer
+  carries a trust tag (`scip`, `ext`, `inf`, `der`). Without SCIP it is weaker than a real indexer.
 - **Connectors and permission mirroring.** Onyx and Glean read Slack, Drive, Confluence, Jira and
-  reflect their ACLs. This project reads local files; its permissions are per project, set by you, not mirrored.
-- **Document understanding.** RAGFlow parses scanned PDFs and tables properly; here a document is
-  markdown, and anything else is out of scope.
+  reflect their ACLs. This project reads code and docs: local checkouts, git URLs, and the repositories of an
+  organisation on four code hosts (`[[source]]`). Its permissions are per project, set by you. It records each
+  repository's visibility on the host but does not mirror the host's permissions.
+- **Document understanding.** RAGFlow parses scanned PDFs and tables properly. Here a document is markdown;
+  text, HTML, reStructuredText and notebooks are turned into markdown, and PDF, DOCX and scans need external tools
+  (`pdftotext`, `pandoc`, `tesseract`). Table layout is not kept.
 - **Scale, operations, support.** A managed service is the right answer for a company; this is one
   process group and a database.
 

@@ -34,7 +34,10 @@ build. To build your own (for example with extra packages), run in the root of t
 docker build -t knowledge-index:local .
 ```
 
-and set `KI_IMAGE=knowledge-index:local` in `.env`. `.dockerignore` is an allow-list: your `ki.projects.toml`, `aliases.toml`,
+and set `KI_IMAGE=knowledge-index:local` in `.env`. To check an image end to end before you rely on it, run
+`make smoke` in the checkout (`IMAGE=knowledge-index:local make smoke` for your own build): it starts the stack
+with the demo under its own name and port, builds, calls the tools over MCP, makes a commit, updates, and
+removes everything. `.dockerignore` is an allow-list: your `ki.projects.toml`, `aliases.toml`,
 `users.json`, `smtp.env` and the built index never go into the image.
 
 The image has no text extractors for PDF, DOCX and scans. Add them with a build argument:
@@ -90,7 +93,7 @@ what is missing. It listens on `0.0.0.0:8790` inside the container.
 | `/var/lib/knowledge-index` | read-write, a named volume | the build cache (per-project graphs, git mirrors of `git` projects), build logs, the embedding model cache, and the files of the optional pieces (`admins.txt`, `users.json`). No copy of your code: a build reads `/code` in place, and its temporary folders are removed when it ends |
 | `/etc/knowledge-index` | read-only | `ki.projects.toml`, `ki.hubs.txt` (the `config/` folder next to the compose file) |
 | `/code/<project>` | read-only | the indexed code, one mount per project (`./code` in the compose file). Mount git checkouts with their `.git`, so `refresh` sees new commits. A `git` project needs no mount: the KI fetches it (keys from the environment, for example a mounted SSH agent socket) |
-| `/routes` | read-only | the route tables of the Laravel apps (not in the compose file; add the mount, see below) |
+| `/etc/knowledge-index/routes` | read-only | the route tables of the Laravel apps (`config/routes/<project>.json`, see below) |
 
 The index itself is in the `ki-pgdata` volume, in Postgres. The `ki-models` volume holds the embedding model.
 
@@ -101,7 +104,7 @@ Write the paths in `ki.projects.toml` as the container sees them:
 name   = "api"
 code   = ["/code/api/app"]
 docs   = "/code/api/docs"
-routes = "/code/api"          # marks a Laravel app; the table comes from /routes/api.json
+routes = "/etc/knowledge-index/routes/api.json"   # the route table the app wrote (below)
 
 [[project]]
 name   = "web"
@@ -190,18 +193,22 @@ Restart the container after a change: `docker compose -f compose.postgres.yml re
 There is no PHP in the image, so `bin/ki` cannot run `php artisan route:list`. The Laravel app writes its
 route table in its own container, and the KI reads the file.
 
-1. In the app's deploy step (or in a cron job on the host), write the table:
+1. In the app's deploy step (or in a cron job on the host), write the table into `config/routes/` next to the
+   compose file:
 
    ```bash
-   docker compose -f /srv/shop/compose.yml exec -T api php artisan route:list --json > /srv/ki/routes/api.json.new \
-     && mv /srv/ki/routes/api.json.new /srv/ki/routes/api.json
+   docker compose -f /srv/shop/compose.yml exec -T api php artisan route:list --json > config/routes/api.json.new \
+     && mv config/routes/api.json.new config/routes/api.json
    ```
 
-2. Mount that folder read-only at `/routes` and set `KI_ROUTES_DIR=/routes`.
+2. Name the file in the project: `routes = "/etc/knowledge-index/routes/api.json"`. The `refresh` service rebuilds
+   when the file changes.
 
-For each project with `routes` in `ki.projects.toml`, `bin/ki` reads `$KI_ROUTES_DIR/<name>.json`. A
-`routes` value that ends in `.json` is read as the table itself, also outside Docker. A broken or missing
-file keeps the previous table, as a failed `artisan` run does.
+The bundled demo does the same: `examples/demo/config/routes/shop-api.json`. Another folder works too: mount it,
+set `KI_ROUTES_DIR` to it, and the KI reads `$KI_ROUTES_DIR/<project>.json` for each project with `routes`.
+
+A `routes` value that ends in `.json`, `.yaml` or `.yml` is read as the table itself (or as an OpenAPI spec),
+also outside Docker. A broken or missing file keeps the previous table, as a failed `artisan` run does.
 
 ## Update and rebuild
 

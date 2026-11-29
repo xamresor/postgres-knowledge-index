@@ -11,14 +11,15 @@ Short on time? [Let your agent install it](agent-setup.md): one page, one task.
    docker compose -f compose.postgres.yml up -d
    ```
    Details and every file: [Docker, Postgres](docker.md#postgres-database-embedding-server-and-ki-in-one-command).
-2. **Name your projects** in `config/ki.projects.toml`: the code folders, the docs folder, and for a Laravel API
-   the app folder (its routes become graph edges). Paths are the ones inside the container.
+2. **Name your projects** in `config/ki.projects.toml`: the code folders, the docs folder, and for an API its
+   route table (its routes become graph edges). Paths are the ones inside the container: `./code` is `/code`,
+   `./config` is `/etc/knowledge-index`.
    ```toml
    [[project]]
    name   = "api"
    code   = ["/code/api/app"]
    docs   = "/code/api/docs"
-   routes = "/code/api"
+   routes = "/etc/knowledge-index/routes/api.json"   # or an OpenAPI file
 
    [[project]]
    name   = "web"
@@ -26,7 +27,9 @@ Short on time? [Let your agent install it](agent-setup.md): one page, one task.
    calls  = ["/code/web/src"]      # its API calls are linked to ...
    serves = "api"                  # ... the controllers of this project
    ```
-   A project can also come from git: `git = "git@example.com:team/api.git"` with folders relative to the
+   The image has no PHP. A Laravel app writes its table with `php artisan route:list --json` into
+   `config/routes/api.json` ([how](docker.md#route-tables-from-the-app-s-container)); any other backend can
+   give an OpenAPI file (JSON or YAML). A project can also come from git: `git = "git@example.com:team/api.git"` with folders relative to the
    repository; the key comes from the environment (SSH agent or credential helper). `ki add <path | url>` writes
    the block for you. The KI reads your code where it is and keeps no copy of it
    ([configuration](configuration.md#the-project-file-ki-projects-toml)).

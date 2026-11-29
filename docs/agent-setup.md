@@ -41,16 +41,22 @@ Write `ki.projects.toml` with one `[[project]]` per repository from step 2 (all 
 ```toml
 [[project]]
 name   = "api"
-code   = ["/path/to/api/app"]
-docs   = "/path/to/api/docs"
-routes = "/path/to/api"          # only for a Laravel app
+code   = ["/code/api/app"]
+docs   = "/code/api/docs"
+routes = "/etc/knowledge-index/routes/api.json"   # only for an API: its route table
 
 [[project]]
 name   = "web"
-code   = ["/path/to/web/src"]
-calls  = ["/path/to/web/src"]
+code   = ["/code/web/src"]
+calls  = ["/code/web/src"]
 serves = "api"                   # only when "api" has routes
 ```
+
+The image has no PHP. For a Laravel app, write its route table once with
+`php artisan route:list --json > config/routes/api.json` (in the app's own container or checkout; see
+[route tables](docker.md#route-tables-from-the-app-s-container)). Another backend can name an OpenAPI file in
+`routes`. To try the stack first, copy the demo: `examples/demo/src` to `./code` and `examples/demo/config` to
+`./config`.
 
 Build: `docker compose -f compose.postgres.yml exec ki ki build`. A build of a
 few repositories takes about a minute; the first one also downloads the embedding model.
