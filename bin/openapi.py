@@ -86,7 +86,8 @@ def route_table_bytes(data: bytes, src: str) -> bytes:
         return data
     doc = _parse(data, src)
     if isinstance(doc, list):
-        return data
+        # a route table: JSON stays byte for byte; one written in YAML becomes JSON (bin/ki reads JSON)
+        return json.dumps(doc, indent=1).encode() if src.lower().endswith((".yaml", ".yml")) else data
     if not is_spec(doc):
         raise SpecError(f"{src}: not an OpenAPI document (no `openapi`/`swagger` key with `paths`) "
                         "and not a route table (a JSON list)")

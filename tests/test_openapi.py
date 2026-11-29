@@ -94,6 +94,19 @@ class RouteTable(unittest.TestCase):
         out = json.loads(p.stdout)
         self.assertEqual([(r["method"], r["uri"], r["name"]) for r in out], [("GET", "orders/{id}", "read_order")])
 
+    def test_a_route_table_written_in_yaml_becomes_json(self):
+        # bin/ki checks that the result is a JSON list; the YAML bytes themselves were passed on and refused.
+        # A subprocess with python3, as bin/ki runs it (the test interpreter may have no PyYAML).
+        if not HAVE_YAML:
+            self.skipTest("PyYAML is not installed for python3")
+        rows = [{"method": "GET|HEAD", "uri": "api/orders", "action": "App\\OrderController@index"}]
+        text = "- method: GET|HEAD\n  uri: api/orders\n  action: App\\OrderController@index\n"
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import openapi; "
+                "sys.stdout.buffer.write(openapi.route_table_bytes(sys.stdin.buffer.read(), 'routes.yaml'))")
+        p = subprocess.run(["python3", "-c", code, BIN], input=text.encode(), capture_output=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout), rows)
+
     def test_yaml_without_pyyaml_says_what_to_do(self):
         import builtins
         real = builtins.__import__
