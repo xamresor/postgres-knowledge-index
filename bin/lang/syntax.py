@@ -3,20 +3,29 @@
 Data, no code. The list follows graphify 0.9.25 (`graphify/detect.py`, CODE_EXTENSIONS) minus the
 extensions a richer module claims (PHP, JS/TS, Vue). `.json` is left out: the code filter never stages
 it (bin/project_files.py). When a module adds routes or calls for one of these languages, its
-descriptor has more levels and wins the extension (lang.languages()).
+descriptor has more levels and wins the extension (lang.languages()). Python and Go also name their
+SCIP indexer (add-on `scip`).
 """
 from __future__ import annotations
 
-from . import Language
+from . import Language, ScipIndexer
 
 C_LIKE = ("//", "/*", "*")
 HASH = ("#",)
 
+#: scip-python (npm @sourcegraph/scip-python) asks `pip` for the installed packages; without pip on the
+#: PATH the `python-env` step hands it an empty package list.
+PYTHON_SCIP = ScipIndexer(("scip-python", "index", ".", "--quiet"), env="KI_SCIP_PYTHON", store="python",
+                          link=("pyproject.toml", "setup.py", "setup.cfg"), prepare="python-env")
+#: scip-go (github.com/sourcegraph/scip-go) needs go.mod at the project root and the Go toolchain.
+GO_SCIP = ScipIndexer(("scip-go",), env="KI_SCIP_GO", store="go", link=("go.mod", "go.sum", "vendor"),
+                      requires=("go.mod",))
+
 LANGUAGES = (
-    Language("Python", (".py",), HASH),
+    Language("Python", (".py",), HASH, scip=PYTHON_SCIP),
     Language("JavaScript (other)", (".jsx", ".mjs", ".cjs", ".mts", ".cts", ".ejs", ".ets"), C_LIKE),
     Language("Svelte/Astro", (".svelte", ".astro"), C_LIKE + ("<!--",)),
-    Language("Go", (".go",), C_LIKE),
+    Language("Go", (".go",), C_LIKE, scip=GO_SCIP),
     Language("Rust", (".rs",), C_LIKE),
     Language("Java", (".java",), C_LIKE),
     Language("Groovy", (".groovy", ".gradle"), C_LIKE),

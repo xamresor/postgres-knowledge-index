@@ -13,13 +13,19 @@ from __future__ import annotations
 
 import re
 
-from . import FRONTEND, Language
+from . import FRONTEND, Language, ScipIndexer
 
 NAME = "js_ts"
 EXTENSIONS = FRONTEND
 COMMENT_PREFIXES = ("//", "/*", "*")
+#: scip-typescript (npm @sourcegraph/scip-typescript) reads tsconfig.json and the types in node_modules/;
+#: the code filter leaves both out of the copy, so they are linked in. A tsconfig.json in a code folder
+#: makes that folder a project argument; with none anywhere the tool infers one.
+SCIP = ScipIndexer(("scip-typescript", "index", "--no-progress-bar"), env="KI_SCIP_TYPESCRIPT", store="typescript",
+                   link=("package.json", "tsconfig*.json", "jsconfig.json", "node_modules"),
+                   projects="tsconfig.json", fallback=("--infer-tsconfig",))
 LANGUAGES = (
-    Language("JavaScript/TypeScript", (".js", ".ts", ".tsx"), COMMENT_PREFIXES, "frontend", ("ast", "calls")),
+    Language("JavaScript/TypeScript", (".js", ".ts", ".tsx"), COMMENT_PREFIXES, "frontend", ("ast", "calls"), SCIP),
     Language("Vue", (".vue",), COMMENT_PREFIXES + ("<!--",), "frontend", ("ast", "calls")),
 )
 CONTRIBUTES = {

@@ -24,12 +24,16 @@ import re
 
 import graph as graph_io
 
-from . import PHP, Language
+from . import PHP, Language, ScipIndexer
 
 NAME = "php_laravel"
 EXTENSIONS = PHP
 COMMENT_PREFIXES = ("//", "#", "/*", "*")
-LANGUAGES = (Language("PHP", PHP, COMMENT_PREFIXES, "backend", ("ast", "routes", "calls", "data")),)
+#: scip-php reads composer.json and vendor/, which the code filter leaves out, and stops on a missing
+#: autoload path (the `composer-autoload` step creates those empty for the run).
+SCIP = ScipIndexer(("scip-php",), env="KI_SCIP_PHP", link=("composer.json", "composer.lock", "vendor"),
+                   requires=("composer.json",), prepare="composer-autoload")
+LANGUAGES = (Language("PHP", PHP, COMMENT_PREFIXES, "backend", ("ast", "routes", "calls", "data"), SCIP),)
 CONTRIBUTES = {
     "nodes": ["db_table"],
     "relations": ["eloquent", "fk", "sql", "defines_table"],

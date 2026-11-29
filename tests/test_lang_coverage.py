@@ -185,6 +185,19 @@ class CoverageReportTest(unittest.TestCase):
         self.assertEqual(rep["gone"]["files"], 0)
         self.assertEqual(rep["gone"]["missing"], [os.path.join(self.d, "nope")])
 
+    def test_a_project_with_a_scip_index_gets_the_scip_level(self):
+        from test_scip import document, index, occurrence
+        path = os.path.join(self.d, "web.scip")
+        with open(path, "wb") as f:     # the index covers the .ts file, not the .vue one
+            f.write(index([document("src/a.ts", [occurrence("s . . . a/f().", [0, 0, 1], 1)], [])]))
+        rep = coverage.report(self.projects, scip={"web": [path]})
+        web = self.rows(rep, "web")
+        self.assertEqual(web[".ts"]["levels"], ["ast", "calls", "scip"])
+        self.assertEqual(web[".vue"]["levels"], ["ast", "calls"])
+        self.assertEqual(self.rows(rep, "api")[".php"]["levels"], ["ast", "routes", "calls", "data"])
+        self.assertRegex(coverage.render(rep), r"\.ts\s+JavaScript/TypeScript\s+1\s+ast, calls, scip")
+        self.assertEqual(coverage.parse_specs([f"scip:web={path}"])["web"]["scip"], [path])
+
     def test_render_is_a_small_table(self):
         out = coverage.render(coverage.report(self.projects))
         self.assertIn("api: 12 files, 2 not parsed", out)
@@ -207,6 +220,21 @@ class KiCoverageCommand(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr[-800:])
         self.assertIn("api: 12 files, 2 not parsed", p.stdout)
         self.assertIn("web: 3 files", p.stdout)
+
+    def test_ki_coverage_finds_the_scip_index_of_a_project(self):
+        from test_scip import document, index, occurrence
+        with tempfile.TemporaryDirectory() as d:
+            write_fixture(d)
+            home = os.path.join(d, "ki")
+            os.makedirs(os.path.join(home, "scip"))
+            with open(os.path.join(home, "scip", "web.typescript.scip"), "wb") as f:
+                f.write(index([document("src/a.ts", [occurrence("s . . . a/f().", [0, 0, 1], 1)], [])]))
+            with open(os.path.join(home, "ki.projects.toml"), "w") as f:
+                f.write(f'[[project]]\nname = "web"\ncode = ["{d}/web/src"]\n')
+            p = subprocess.run(["bash", os.path.join(BIN, "ki"), "coverage"],
+                               env={**os.environ, "KI_HOME": home}, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr[-800:])
+        self.assertRegex(p.stdout, r"\.ts\s+JavaScript/TypeScript\s+1\s+ast, calls, scip")
 
 
 if __name__ == "__main__":

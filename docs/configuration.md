@@ -41,12 +41,14 @@ code   = ["app"]
 (`bin/project_files.py`); the data folder holds only the index and temporary build folders that the end
 of each build removes (`.build-src/`, `.build-docs/`) and a rebuildable cache (`cache/`). Attach a project
 by a path (also a symlink: `ki add <path>`) or by git (`ki add <url>`); `ki remove <name>` takes it out
-again, and `ki clean` deletes everything the KI generated.
+again, and `ki clean` deletes everything the KI generated. A whole organisation or group comes in through a
+`[[source]]` block and `ki sync` (below).
 
 `ki coverage` (also printed by `ki status`) shows, per project, the extensions of its files, how many,
 and the level the KI gives each one: `ast` (symbols and calls from graphify), `routes`, `calls`, `data`
-for code; `text` (docs search) and `links` (a graph node) for documents. A file no parser takes is
-listed with the reason.
+for code; `text` (docs search) and `links` (a graph node) for documents; `scip` where a SCIP index of the
+project covers the files ([SCIP](tools.md#scip-precise-calls-and-references-add-on-scip)). A file no parser
+takes is listed with the reason.
 
 | Key | Type | Description |
 |---|---|---|
@@ -61,12 +63,87 @@ listed with the reason.
 | `keep_repo` | `true` / `false` | For a `git` project. Off (the default): the data folder holds a one-commit mirror, and the checkout lives only while the build runs. On: the repository stays in `<data>/cache/repos/<name>/` between builds as a full clone with its history; the add-on `co-change` reads its `git log` and `code_grep` searches it in place. The build resets its work tree to the branch each time. Switching it off removes the kept repository at the next build. |
 | `graph_out` | `"data"` or `"project"` | Where graphify's own result for this project goes (default `"data"`, or `KI_GRAPH_OUT`). `"data"`: `<data>/cache/graphs/<name>/graphify-out`; nothing is written into the project. `"project"`: `<project>/graphify-out`, where `<project>` is the real folder behind the one code folder (also through a symlink) or the folder that holds all code folders. The build writes only that folder there, and a read-only project fails loudly (no fallback to the data folder). It is that project's own graph: no node, edge, route or doc of another project, no cross-project edge. The merged graph, the cross-project edges and every index stay in the data folder (and Postgres), behind the access filter. Not for a `git` project. |
 
+### Projects from a code host: `[[source]]`
+
+A `[[source]]` block names an organisation or a user on GitHub, or a group on GitLab, and every repository
+of it becomes a git project, with no `[[project]]` block to write. `ki sync` asks the host's REST API for the
+list and writes it to `<data>/synced-projects.json`. That file is generated: `ki sync` rewrites it, and
+nothing rewrites `ki.projects.toml`. The build reads both.
+
+```toml
+[[source]]
+host    = "github"                       # github | gitlab
+org     = "acme"                         # GitHub org or user; GitLab group path, e.g. "acme/backend"
+include = ["api-*", "web"]               # repository names (GitLab: the path under the group); default ["*"]
+exclude = ["*-old"]
+
+[[source]]
+host      = "gitlab"
+url       = "https://gitlab.example.com" # a self-hosted GitLab or GitHub Enterprise
+org       = "platform"
+prefix    = "pl-"                        # project names become pl-<repository>
+token_env = "KI_PLATFORM_TOKEN"          # default KI_GITHUB_TOKEN / KI_GITLAB_TOKEN
+```
+
+| Key | Type | Description |
+|---|---|---|
+| `host` | `"github"` or `"gitlab"` | Required. |
+| `org` | string | Required. The GitHub organisation (a user account works too) or the GitLab group with its full path. GitLab subgroups are included. |
+| `url` | string | The host's web address. Default `https://github.com` or `https://gitlab.com`. The API is `https://api.github.com`, `<url>/api/v3` (GitHub Enterprise) or `<url>/api/v4` (GitLab). No user or password in it. |
+| `api_url` | string | The API address, when it is not the default above. |
+| `include` / `exclude` | list of patterns | Shell patterns (`*`, `?`, `[...]`) on the repository name; on GitLab on its path under the group (`backend/*`). A repository must match an `include` and no `exclude`. |
+| `archived` | `true` / `false` | Include archived repositories. Default `false`. |
+| `forks` | `true` / `false` | Include forks. Default `false`. |
+| `prefix` | string | Put in front of every project name of this source. A repository's project name is its name (GitLab: its path under the group, `/` becoming `-`), with characters other than letters, digits, `-` and `_` turned into `-`. |
+| `docs` | string | The docs folder in each repository. Default `docs`. A repository without it is fine. The `README.md` at the top of the repository is indexed too, unless the docs folder has its own README. |
+| `clone` | `"https"` or `"ssh"` | Which clone URL to use. Default `https`. With `ssh` the key comes from the SSH agent, as for any git project. |
+| `token_env` | string | The name of the environment variable that holds the token. Default `KI_GITHUB_TOKEN` (GitHub) or `KI_GITLAB_TOKEN` (GitLab). |
+| `max_repos` | number | The most repositories this source may give after the filters. Default `500`. More is an error: the source keeps its previous list. |
+
+**What a synced repository becomes.** A git project with `name`, `git` (the clone URL), `branch` (the
+repository's default branch) and `docs`. The code is the whole repository, through the same file filter as
+every project (`bin/project_files.py`). Empty repositories are left out.
+
+**Hand-written blocks win.** A `[[project]]` with the same name as a synced repository is used instead of
+it. To change how one repository is indexed (`code`, `routes`, `calls`, `serves`, `keep_repo`), write a
+`[[project]]` block with its name and `git` URL.
+
+**What `ki sync` changes.** A new repository is added to the list. A repository that is gone from the host
+(deleted, renamed, archived, now excluded) leaves the list, and its build data goes as with `ki remove`:
+its graph, mirror and checkouts. A hand-written project is never touched. A source taken out of the config
+takes its projects out at the next build, and its build data at the next `ki sync`. Then run `ki update`,
+or let `ki-refresh` do both.
+
+**A failed sync never empties the list.** A source whose listing fails keeps its previous projects, and
+`ki sync` exits 1 with the reason: a rate limit (with the time to try again), a timeout, an HTTP error,
+more than `max_repos` repositories, more than 200 pages, or an empty answer where the last sync had
+repositories. The list notes the error of that source.
+
+**Tokens come only from the environment.** The token goes into the request header (`Authorization: Bearer`
+on GitHub, `PRIVATE-TOKEN` on GitLab) and nowhere else: not the config (a `token` key is refused), not
+the list, not a log or an error message. It is sent only over https, or over http to this machine. A
+redirect or a next page on another host is not followed. Without a token, GitHub lists public repositories
+only, with a limit of 60 requests an hour. For the clone and fetch of a private repository, the build gives
+git a credential helper through `GIT_CONFIG_*` variables of its own process. The helper reads the same
+variable when git asks for a password: the token is in no file, no URL and no command line. It applies to
+the host of the source (scheme, name and port), so a hand-written git project on that host gets it too. An
+empty helper is put in front of it, so a `store` helper of the user's git config does not save the token.
+
+**For access rules later.** Each entry of `synced-projects.json` also records `host`, `path` (the full
+repository path, `acme/api`) and `visibility` (`public`, `private`, `internal`).
+
+| Variable | Default | Description |
+|---|---|---|
+| `KI_GITHUB_TOKEN` / `KI_GITLAB_TOKEN` | — | The token of a source (or the variable its `token_env` names). Read-only scopes are enough: GitHub `repo` (or a fine-grained token with Contents and Metadata read), GitLab `read_api` and `read_repository`. |
+| `KI_SYNC_INTERVAL` | `3600` | Seconds between two syncs that `ki-refresh` runs (`logs/sync.stamp` holds the time of the last try). `0` = every tick, `off` = never; `ki sync` by hand works always. The output of the last one is in `logs/sync.log`. |
+| `KI_SYNC_TIMEOUT` | `30` | Seconds one API request may take. |
+
 ## Where files live
 
 | Variable | Default | Description |
 |---|---|---|
 | `KI_HOME` | — | One folder for data and config together, e.g. `/srv/ki`. Overrides the two below. |
-| `KI_DATA` | `~/.local/share/knowledge-index` (a checkout: the checkout) | Built graphs and indexes, the build cache (`cache/`: per-project graphs, git mirrors), logs, counters, add-on state. No copy of a project's code or docs: the temporary build folders `.build-src/` and `.build-docs/` are removed at the end of each build. |
+| `KI_DATA` | `~/.local/share/knowledge-index` (a checkout: the checkout) | Built graphs and indexes, the build cache (`cache/`: per-project graphs, git mirrors), logs, counters, add-on state, the project list of `ki sync` (`synced-projects.json`). No copy of a project's code or docs: the temporary build folders `.build-src/` and `.build-docs/` are removed at the end of each build. |
 | `KI_CONFIG` | `~/.config/knowledge-index` (a checkout: the checkout) | `ki.projects.toml`, `ki.hubs.txt`, `admins.txt`, `settings.json`. |
 | `KI_COLLECTION` | `ki` | Prefix of the docs search collections (`ki-<project>`). |
 | `KI_SELF_DOCS_NAME` | `ki` | Project name for a checkout's own `docs/` folder. |
@@ -135,6 +212,9 @@ listed with the reason.
 | `KI_DATADICT_DIR` | `<config>/datadict` | Folder of the data dictionary files, one `<project>.toml` each ([data dictionary](data-dictionary.md)). |
 | `KI_ADMINS` | `<data>/admins.txt` | Comma-separated user names allowed into `/admin` on the shared server, matched against the `uname`, `username`, `id` or `uid` of the permission webhook (never the display `name`). |
 | `KI_SCIP_PHP` | `scip-php` on the `PATH` | Command of the PHP SCIP indexer for the `scip` add-on. It runs in a filtered copy of the project's code under `<data>/.build-src/`, removed when it ends. |
+| `KI_SCIP_TYPESCRIPT` | `scip-typescript index --no-progress-bar` when `scip-typescript` is on the `PATH` | Command of the TypeScript and JavaScript SCIP indexer, the whole command line. The step adds the folders that hold a `tsconfig.json`, or `--infer-tsconfig`. |
+| `KI_SCIP_PYTHON` | `scip-python index . --quiet` when `scip-python` is on the `PATH` | Command of the Python SCIP indexer, the whole command line. Without `pip3` or `pip` on the `PATH` the step adds `--environment` with an empty package list. |
+| `KI_SCIP_GO` | `scip-go` on the `PATH` | Command of the Go SCIP indexer. It runs only when the project root has `go.mod`. |
 | `KI_GRAPH_OUT` | `data` | The default of `graph_out` for projects that do not set it: `data` or `project`. |
 | `KI_SCIP_TIMEOUT` | `600` | Seconds one SCIP indexer run may take. |
 

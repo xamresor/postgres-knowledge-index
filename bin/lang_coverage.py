@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Coverage report: for each project, which languages its files are in and what the KI makes of them.
 
-    lang_coverage.py [--json] code:<project>=<folder>[,<folder>...] docs:<project>=<folder> ...
+    lang_coverage.py [--json] code:<project>=<folder>[,<folder>...] docs:<project>=<folder> \
+                     scip:<project>=<index file>[,<index file>...] ...
 
 `ki coverage` and `ki status` call it with the folders of ki.projects.toml. One row per extension:
 how many files, and the levels the KI gives them (bin/lang/: ast, routes, calls, data for code; text,
@@ -12,7 +13,10 @@ go into the docs search), or code in a docs folder that no `code` folder holds.
 The levels are what the KI can give the language. `routes` still needs a `routes` setting in the
 project, `calls` a `calls` setting. Code folders are walked through the build's own filter
 (bin/project_files.py), so `vendor/`, `*.json` and secrets are not counted; docs folders skip
-`node_modules/`, `.git/` and `vendor/`, as the docs build does. Paths only: no file is read.
+`node_modules/`, `.git/` and `vendor/`, as the docs build does. Paths only: no project file is read.
+
+A `scip` spec names the SCIP indexes of a project (add-on `scip`, bin/link_scip.py). A code extension
+that the documents of an index cover gets the level `scip`. Only the document paths are decoded.
 """
 from __future__ import annotations
 
@@ -24,6 +28,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import lang  # noqa: E402
+import link_scip  # noqa: E402
 import parsers  # noqa: E402
 import project_files  # noqa: E402
 
@@ -84,11 +89,25 @@ def _rate(ext: str, in_code: bool, in_docs: bool, langs: dict) -> tuple[str, lis
     return name, levels, ("" if levels else why)
 
 
-def report(projects: dict[str, dict[str, list[str]]]) -> dict:
-    """projects: name -> {"code": [folder, ...], "docs": [folder, ...]} -> name -> summary."""
+def _scip_extensions(paths: list[str]) -> set[str]:
+    """The extensions of the files the documents of these SCIP indexes cover. An unreadable index adds none."""
+    exts: set[str] = set()
+    for path in paths:
+        try:
+            with open(path, "rb") as fh:
+                exts |= {_ext(p) for p in link_scip.doc_paths(fh.read())}
+        except (OSError, ValueError):
+            continue
+    return exts
+
+
+def report(projects: dict[str, dict[str, list[str]]], scip: dict[str, list[str]] | None = None) -> dict:
+    """projects: name -> {"code": [folder, ...], "docs": [folder, ...], "scip": [index, ...]};
+    scip: more index files per project. -> name -> summary."""
     langs = lang.languages()
     out: dict[str, dict] = {}
     for name, spec in projects.items():
+        indexed = _scip_extensions(list(spec.get("scip") or []) + list((scip or {}).get(name) or []))
         seen: dict[str, list] = {}          # real path -> [extension, in code, in docs]
         missing: list[str] = []
         for kind, walker in (("code", _code_files), ("docs", _docs_files)):
@@ -102,6 +121,8 @@ def report(projects: dict[str, dict[str, list[str]]]) -> dict:
         rows: dict[tuple, dict] = {}
         for ext, in_code, in_docs in seen.values():
             lname, levels, why = _rate(ext, in_code, in_docs, langs)
+            if in_code and levels and ext in indexed and "scip" not in levels:
+                levels = levels + ["scip"]
             row = rows.setdefault((ext, lname, tuple(levels), why),
                                   {"ext": ext, "language": lname, "files": 0, "levels": levels, "why": why})
             row["files"] += 1
@@ -130,9 +151,10 @@ def parse_specs(specs: list[str]) -> dict[str, dict[str, list[str]]]:
     for spec in specs:
         kind, _, rest = spec.partition(":")
         name, _, folders = rest.partition("=")
-        if kind not in ("code", "docs") or not name:
-            raise SystemExit(f"bad spec {spec!r}: want code:<project>=<folder>[,...] or docs:<project>=<folder>")
-        p = projects.setdefault(name, {"code": [], "docs": []})
+        if kind not in ("code", "docs", "scip") or not name:
+            raise SystemExit(f"bad spec {spec!r}: want code:<project>=<folder>[,...], docs:<project>=<folder>"
+                             " or scip:<project>=<index file>[,...]")
+        p = projects.setdefault(name, {"code": [], "docs": [], "scip": []})
         p[kind] += [f for f in folders.split(",") if f]
     return projects
 

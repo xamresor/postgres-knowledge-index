@@ -127,6 +127,29 @@ these:
 The `ki` and `refresh` services take `KI_DATABASE_URL`, `KI_EMBED_URL` and `KI_API_TOKEN` from the compose file. A build
 in a container cannot answer a question, so a setting that is otherwise asked once is set here.
 
+### Repositories from GitHub or GitLab
+
+A `[[source]]` block in `config/ki.projects.toml` brings in every repository of an organisation or group
+([configuration](configuration.md#projects-from-a-code-host-source)); no mount under `/code` is needed. The
+token goes into `.env`, next to the other secrets:
+
+```bash
+KI_GITHUB_TOKEN=github_pat_...      # or KI_GITLAB_TOKEN=glpat-...; read-only scopes are enough
+```
+
+Only the `refresh` service gets it (`compose.postgres.yml` passes `KI_GITHUB_TOKEN` and `KI_GITLAB_TOKEN`
+from `.env`); the serving `ki` service has none. A variable named by `token_env` must be added to the
+`refresh` service's `environment` the same way. `refresh` runs `ki sync` once an hour (`KI_SYNC_INTERVAL`)
+and builds when the list changed. To sync or build by hand, run the command in that service:
+
+```bash
+docker compose -f compose.postgres.yml exec refresh ki sync
+docker compose -f compose.postgres.yml exec refresh ki update
+```
+
+The token stays in the process environment: the list in the data volume, the git mirrors and the logs never
+hold it.
+
 ## Add-ons
 
 `KI_ADDONS` switches add-ons on, comma-separated. It overrides `addons.json`:

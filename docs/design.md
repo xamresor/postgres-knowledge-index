@@ -378,6 +378,16 @@ Not aspirations — these are the properties the code already has, kept explicit
   and three searches side by side (today's `search`, the cards, the code vectors). Open: descriptions written
   by a language model would be better and need one; whether the folder index lives in the data folder or in
   the project (as `graph_out` does for the graph).
+- [ ] **Close the gaps the comparison above shows.** From the two tables (2026-11-29), where KI is behind:
+  - *Cross-repo edges for more backends.* They exist for Laravel and JS/TS callers. An OpenAPI file as the route
+    source is the first step for any other backend; next come handler matching for FastAPI and NestJS default
+    operation ids, and the comparison table updated to say what is covered.
+  - *Compiler-grade calls for more languages.* SCIP gives them for PHP only. Take a ready `.scip` file for any
+    language, then TypeScript first; the indexers live in the image or in tool images pulled on demand.
+  - *Permissions.* Access is per project. Onyx and Glean mirror the permissions of the source systems. Open:
+    whether KI needs that, or per-project access is the product for a small team.
+  - *Sources.* KI reads folders and git. Open: whether to add connectors, and which one first.
+  - *Before the public launch:* check the competitors' prices and licences in the tables again; they change fast.
 
 ## Footprint
 

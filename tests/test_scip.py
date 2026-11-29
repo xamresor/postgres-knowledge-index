@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -46,9 +47,26 @@ def occurrence(symbol: str, rng: list[int], roles: int = 0, enclosing: list[int]
     return body + (packed(7, enclosing) if enclosing else b"")
 
 
-def document(path: str, occs: list[bytes], symbols: list[str]) -> bytes:
+def typed_occurrence(symbol: str, rng: list[int], roles: int = 0, enclosing: list[int] | None = None) -> bytes:
+    """The same occurrence with the typed ranges of the current schema (fields 8-11), not the packed ones."""
+    def msg(r: list[int]) -> bytes:
+        return b"".join(field(i + 1, v) for i, v in enumerate(r) if v)
+    body = field(8 if len(rng) == 3 else 9, msg(rng)) + field(2, symbol) + (field(3, roles) if roles else b"")
+    if enclosing:
+        body += field(10 if len(enclosing) == 3 else 11, msg(enclosing))
+    return body
+
+
+def info(symbol: str, implements: list[str] = ()) -> bytes:
+    """A SymbolInformation; each `implements` target is a Relationship with is_implementation set."""
+    rels = b"".join(field(4, field(1, t) + field(3, 1)) for t in implements)
+    return field(1, symbol) + rels + field(6, symbol.split("/")[-1])
+
+
+def document(path: str, occs: list[bytes], symbols: list[str], infos: list[bytes] = ()) -> bytes:
     body = field(4, "php") + field(1, path) + b"".join(field(2, o) for o in occs)
-    return body + b"".join(field(3, field(1, s) + field(6, s.split("#")[-1])) for s in symbols)
+    body += b"".join(field(3, field(1, s) + field(6, s.split("#")[-1])) for s in symbols)
+    return body + b"".join(field(3, i) for i in infos) + field(5, "the file text is never read")
 
 
 def index(docs: list[bytes]) -> bytes:
@@ -153,6 +171,269 @@ class Link(unittest.TestCase):
         self.assertEqual(link_scip.link(g, "api", docs), 2)
 
 
+class Symbols(unittest.TestCase):
+    """The symbol grammar of scip.proto (`Symbol`): scheme, package, then descriptors with their suffix."""
+
+    def test_package_and_descriptors(self):
+        s = link_scip.parse_symbol("scip-typescript npm @shop/lib 1.2.0 src/`index.ts`/Cart#add().")
+        self.assertEqual((s.scheme, s.manager, s.package, s.version), ("scip-typescript", "npm", "@shop/lib", "1.2.0"))
+        self.assertEqual(s.descriptors, (("src", "", "namespace"), ("index.ts", "", "namespace"),
+                                         ("Cart", "", "type"), ("add", "", "method")))
+
+    def test_escapes(self):
+        s = link_scip.parse_symbol("my  scheme . . . x.")          # a double space is a space
+        self.assertEqual((s.scheme, s.manager, s.package, s.version), ("my scheme", ".", ".", "."))
+        self.assertEqual(s.descriptors, (("x", "", "term"),))
+        self.assertEqual(link_scip.parse_symbol("s . . . `a``b`#").descriptors, (("a`b", "", "type"),))
+
+    def test_every_suffix(self):
+        last = lambda sym: link_scip.parse_symbol(sym).descriptors[-1]  # noqa: E731
+        self.assertEqual(last("semanticdb maven com.acme:shop 1.0 com/acme/Cart#add(+1)."), ("add", "+1", "method"))
+        self.assertEqual(last("s . . . a/f().[T]"), ("T", "", "type-parameter"))
+        self.assertEqual(last("s . . . a/f().(x)"), ("x", "", "parameter"))
+        self.assertEqual(last("scip-python python . 0 `app.jobs`/__init__:"), ("__init__", "", "meta"))
+        self.assertEqual(last("rust-analyzer cargo std 1.0 vec!"), ("vec", "", "macro"))
+        self.assertEqual(last("s . . . `app.jobs`/"), ("app.jobs", "", "namespace"))
+
+    def test_local_and_broken_symbols_are_none(self):
+        for bad in ("local 3", "", "s . .", "s . . . `open", "s . . . a/f(x", "s . . . "):
+            with self.subTest(bad=bad):
+                self.assertIsNone(link_scip.parse_symbol(bad))
+
+    def test_what_a_symbol_can_map_to(self):
+        self.assertEqual(link_scip.target(GO_TOTAL), ("Total", "callable"))
+        self.assertEqual(link_scip.target(TS_STORE), ("Store", "type"))
+        self.assertEqual(link_scip.target(TS_HANDLER), ("handler", "term"))
+        self.assertIsNone(link_scip.target(TS_DISPUTE + "(id)"))         # a parameter is no graph node
+        self.assertIsNone(link_scip.target("scip-python python . 0 `app.jobs`/__init__:"))
+
+
+# --- one project per language, with the symbol shapes each indexer writes -------------------------
+TS = "scip-typescript npm . . "
+TS_FETCH, TS_DISPUTE = TS + "lib/`api-client.ts`/apiFetch().", TS + "lib/`bookings-api.ts`/fileDispute()."
+TS_STORE, TS_SAVE, TS_HANDLER = TS + "lib/`store.ts`/Store#", TS + "lib/`store.ts`/Store#save().", TS + "lib/`store.ts`/handler."
+TS_DOG, TS_ANIMAL = TS + "lib/`store.ts`/Dog#", TS + "lib/`store.ts`/Animal#"
+PY = "scip-python python . 0 "
+PY_RUN, PY_WORKER, PY_START = PY + "`app.jobs`/run().", PY + "`app.worker`/Worker#", PY + "`app.worker`/Worker#start()."
+GO = "scip-go gomod github.com/acme/shop v1.2.0 "
+GO_PLACE, GO_ORDER, GO_TOTAL = (GO + "`github.com/acme/shop/orders`/Place().", GO + "`github.com/acme/shop/orders`/Order#",
+                                GO + "`github.com/acme/shop/orders`/Order#Total().")
+JV = "semanticdb maven com.acme:shop 1.0 com/acme/shop/"
+JV_RUN, JV_ADD, JV_ADD1, JV_INIT = JV + "Checkout#run().", JV + "Cart#add().", JV + "Cart#add(+1).", JV + "Cart#`<init>`()."
+
+
+def ts_index(top: str = "web/") -> bytes:
+    """scip-typescript, as it wrote renget-web on 2026-11-29: paths from the run folder (`web/...`),
+    descriptors from the tsconfig folder, enclosing ranges on definitions, imports with no role."""
+    bookings = document(top + "lib/bookings-api.ts", [
+        occurrence(TS_FETCH, [0, 9, 17]),                                   # import { apiFetch } at the top
+        typed_occurrence(TS_DISPUTE, [390, 22, 33], 1, enclosing=[390, 0, 403, 1]),
+        occurrence(TS_DISPUTE + "(id)", [390, 34, 36], 1),
+        occurrence(TS_FETCH, [391, 21, 29]),                               # a call
+        typed_occurrence(TS_STORE, [392, 10, 15]),                         # a type in a function
+        occurrence(TS_SAVE, [393, 4, 8]),
+        occurrence(TS_DISPUTE + "(id)", [393, 10, 12]),                    # a parameter: no node
+        occurrence(TS_HANDLER, [394, 4, 11]),                              # an arrow function in a const
+        occurrence("local 4", [395, 2, 3]),
+    ], [])
+    store = document(top + "lib/store.ts", [
+        occurrence(TS_STORE, [2, 13, 18], 1, enclosing=[2, 0, 8, 1]),
+        occurrence(TS_SAVE, [4, 2, 6], 1, enclosing=[4, 2, 6, 3]),
+        occurrence(TS_FETCH, [5, 4, 12]),
+        occurrence(TS_HANDLER, [11, 13, 20], 1),
+        occurrence(TS_ANIMAL, [13, 17, 23], 1),
+        occurrence(TS_DOG, [14, 13, 16], 1),
+    ], [], [info(TS_DOG, [TS_ANIMAL])])
+    client = document(top + "lib/api-client.ts", [occurrence(TS_FETCH, [95, 22, 30], 1, enclosing=[95, 0, 133, 1])], [])
+    return index([bookings, store, client])
+
+
+def ts_graph() -> dict:
+    return {"directed": False, "nodes": [
+        n("bk", "bookings-api.ts", "file", "web/lib/bookings-api.ts", 1, repo="web"),
+        n("dispute", "fileDispute()", "symbol", "web/lib/bookings-api.ts", 391, repo="web"),
+        n("fetch", "apiFetch()", "symbol", "web/lib/api-client.ts", 96, repo="web"),
+        n("store", "Store", "class", "web/lib/store.ts", 3, repo="web"),
+        n("save", ".save()", "method", "web/lib/store.ts", 5, repo="web"),
+        n("handler", "handler()", "symbol", "web/lib/store.ts", 12, repo="web"),
+        n("animal", "Animal", "class", "web/lib/store.ts", 14, repo="web"),
+        n("dog", "Dog", "class", "web/lib/store.ts", 15, repo="web"),
+    ], "links": []}
+
+
+def py_index() -> bytes:
+    jobs = document("app/jobs.py", [
+        occurrence(PY + "`app.jobs`/__init__:", [0, 0, 0], 1),
+        occurrence(PY_RUN, [2, 4, 7], 1, enclosing=[2, 0, 6, 0]),
+        occurrence(PY_WORKER, [3, 8, 14]),
+        occurrence(PY_START, [4, 8, 13]),
+    ], [])
+    worker = document("app/worker.py", [occurrence(PY_WORKER, [0, 6, 12], 1, enclosing=[0, 0, 9, 0]),
+                                        occurrence(PY_START, [4, 8, 13], 1, enclosing=[4, 4, 8, 0])], [])
+    return index([jobs, worker])
+
+
+def py_graph() -> dict:
+    return {"directed": False, "nodes": [
+        n("run", "run()", "symbol", "app/jobs.py", 3, repo="py"),
+        n("worker", "Worker", "class", "app/worker.py", 1, repo="py"),
+        n("start", ".start()", "method", "app/worker.py", 5, repo="py"),
+    ], "links": []}
+
+
+def go_index() -> bytes:
+    place = document("orders/place.go", [occurrence(GO_PLACE, [9, 5, 10], 1),      # no enclosing range
+                                         occurrence(GO_ORDER, [10, 12, 17]),
+                                         occurrence(GO_TOTAL, [11, 8, 13])], [])
+    order = document("orders/order.go", [occurrence(GO_ORDER, [2, 5, 10], 1), occurrence(GO_TOTAL, [6, 15, 20], 1)], [])
+    return index([place, order])
+
+
+def go_graph() -> dict:
+    return {"directed": False, "nodes": [
+        n("place", "Place()", "symbol", "orders/place.go", 10, repo="go"),
+        n("order", "Order", "class", "orders/order.go", 3, repo="go"),
+        n("total", ".Total()", "method", "orders/order.go", 7, repo="go"),
+    ], "links": []}
+
+
+def java_index() -> bytes:
+    base = "src/main/java/com/acme/shop/"
+    checkout = document(base + "Checkout.java", [occurrence(JV_RUN, [4, 14, 17], 1, enclosing=[4, 2, 9, 3]),
+                                                 occurrence(JV_INIT, [5, 16, 20]),
+                                                 occurrence(JV_ADD1, [6, 9, 12])], [])
+    cart = document(base + "Cart.java", [occurrence(JV_ADD, [9, 14, 17], 1), occurrence(JV_ADD1, [12, 14, 17], 1),
+                                         occurrence(JV_INIT, [3, 9, 13], 1)], [])
+    return index([checkout, cart])
+
+
+def java_graph() -> dict:
+    base = "src/main/java/com/acme/shop/"
+    return {"directed": False, "nodes": [
+        n("run", ".run()", "method", base + "Checkout.java", 5, repo="java"),
+        n("add0", ".add()", "method", base + "Cart.java", 10, repo="java"),
+        n("add1", ".add()", "method", base + "Cart.java", 13, repo="java"),
+    ], "links": []}
+
+
+def scip_edges(g: dict) -> set:
+    return {(e["source"], e["relation"], e["target"]) for e in g["links"] if e.get("_origin") == "ki-scip"}
+
+
+class Languages(unittest.TestCase):
+    """A ready index of each language maps functions, methods, types and constants to graph nodes."""
+
+    def test_typescript(self):
+        g = ts_graph()
+        added = link_scip.link(g, "web", link_scip.decode(ts_index()))
+        self.assertEqual(scip_edges(g), {
+            ("bk", "references", "fetch"),          # the import at the top of the file: the file references it
+            ("dispute", "calls", "fetch"),
+            ("dispute", "references", "store"),     # a class is referenced, not called
+            ("dispute", "calls", "save"),
+            ("dispute", "calls", "handler"),        # a const that holds a function is a term in SCIP
+            ("save", "calls", "fetch"),
+            ("dog", "implements", "animal"),        # SymbolInformation.relationships
+        })
+        self.assertEqual(added, 7)
+        for e in g["links"]:
+            self.assertEqual((e["confidence"], e["confidence_score"]), ("EXTRACTED", 1.0))
+
+    def test_a_name_maps_with_its_case(self):
+        """Seen on renget-web: the const `authCopy` has no node, the type `AuthCopy` in the same file has one.
+        Only a method may match without case (PHP method names are case-insensitive)."""
+        copy_term, copy_type = TS + "content/`auth.ts`/authCopy.", TS + "content/`auth.ts`/AuthCopy#"
+        g = {"directed": False, "nodes": [n("type", "AuthCopy", "class", "web/content/auth.ts", 3, repo="web"),
+                                          n("login", "LoginPage()", "symbol", "web/login.tsx", 12, repo="web"),
+                                          n("save", ".Save()", "method", "web/content/auth.ts", 20, repo="web")],
+             "links": []}
+        docs = link_scip.decode(index([
+            document("web/content/auth.ts", [occurrence(copy_type, [2, 12, 20], 1), occurrence(copy_term, [9, 13, 21], 1),
+                                             occurrence(P + "Auth#save().", [19, 2, 6], 1)], []),
+            document("web/login.tsx", [occurrence(TS + "`login.tsx`/LoginPage().", [11, 16, 25], 1, enclosing=[11, 0, 30, 1]),
+                                       occurrence(copy_term, [13, 15, 23]), occurrence(P + "Auth#save().", [14, 2, 6])], [])]))
+        link_scip.link(g, "web", docs)
+        self.assertEqual(scip_edges(g), {("login", "calls", "save")})
+
+    def test_typed_ranges_decode_like_the_packed_ones(self):
+        doc = link_scip.decode(ts_index())[0]
+        occ = doc["occurrences"][1]
+        self.assertEqual((occ["range"], occ["enclosing"]), ([390, 22, 33], [390, 0, 403, 1]))
+        self.assertEqual(doc["occurrences"][4]["range"], [392, 10, 15])
+        self.assertNotIn("text", doc)
+        self.assertEqual(doc["relations"], [])
+        self.assertEqual(link_scip.decode(ts_index())[1]["relations"], [(TS_DOG, TS_ANIMAL)])
+
+    def test_python(self):
+        g = py_graph()
+        self.assertEqual(link_scip.link(g, "py", link_scip.decode(py_index())), 2)
+        self.assertEqual(scip_edges(g), {("run", "references", "worker"), ("run", "calls", "start")})
+
+    def test_go(self):
+        g = go_graph()
+        self.assertEqual(link_scip.link(g, "go", link_scip.decode(go_index())), 2)
+        self.assertEqual(scip_edges(g), {("place", "references", "order"), ("place", "calls", "total")})
+
+    def test_java_overloads_map_by_line_and_constructors_without_a_node_are_skipped(self):
+        g = java_graph()
+        self.assertEqual(link_scip.link(g, "java", link_scip.decode(java_index())), 1)
+        self.assertEqual(scip_edges(g), {("run", "calls", "add1")})
+
+
+# --- across projects: one index references a symbol another project defines ---------------------
+def lib_index() -> bytes:
+    return index([document("src/index.ts", [occurrence(LIB_TOTAL, [4, 16, 21], 1, enclosing=[4, 0, 8, 1])], [])])
+
+
+def app_index(symbol: str) -> bytes:
+    return index([document("src/main.ts", [occurrence(APP_MAIN, [2, 16, 20], 1, enclosing=[2, 0, 6, 1]),
+                                           occurrence(symbol, [3, 4, 9])], [])])
+
+
+LIB_TOTAL = "scip-typescript npm @shop/lib 1.2.0 src/`index.ts`/total()."
+APP_MAIN = "scip-typescript npm @shop/app 0.1.0 src/`main.ts`/main()."
+
+
+def two_projects() -> dict:
+    return {"directed": False, "nodes": [n("lib.total", "total()", "symbol", "src/index.ts", 5, repo="lib"),
+                                         n("app.main", "main()", "symbol", "src/main.ts", 3, repo="app"),
+                                         n("app.total", "total()", "symbol", "src/other.ts", 3, repo="app")],
+            "links": []}
+
+
+class AcrossProjects(unittest.TestCase):
+    def run_both(self, ref: str) -> tuple[dict, dict]:
+        g = two_projects()
+        linker = link_scip.Linker(g)
+        linker.add("lib", link_scip.decode(lib_index()))
+        linker.add("app", link_scip.decode(app_index(ref)))
+        return g, linker.link()
+
+    def test_same_package_and_version_is_extracted(self):
+        g, counts = self.run_both(LIB_TOTAL)
+        e = next(e for e in g["links"] if e.get("_origin") == "ki-scip")
+        self.assertEqual((e["source"], e["relation"], e["target"], e["confidence"]),
+                         ("app.main", "calls", "lib.total", "EXTRACTED"))
+        self.assertEqual(counts["app"]["cross"], 1)
+
+    def test_another_version_is_inferred(self):
+        g, _ = self.run_both(LIB_TOTAL.replace("1.2.0", "1.1.0"))
+        e = next(e for e in g["links"] if e.get("_origin") == "ki-scip")
+        self.assertEqual((e["target"], e["confidence"]), ("lib.total", "INFERRED"))
+        self.assertLess(e["confidence_score"], 1.0)
+
+    def test_a_package_without_a_name_never_crosses(self):
+        # `scip-typescript npm . .` is any project without a package name: the same symbol in two
+        # projects says nothing about one calling the other
+        g = two_projects()
+        linker = link_scip.Linker(g)
+        unnamed = LIB_TOTAL.replace("@shop/lib 1.2.0", ". .")
+        linker.add("lib", link_scip.decode(index([document("src/index.ts", [occurrence(unnamed, [4, 16, 21], 1)], [])])))
+        linker.add("app", link_scip.decode(app_index(unnamed)))
+        linker.link()
+        self.assertEqual(scip_edges(g), set())
+
+
 class Runner(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -203,7 +484,7 @@ class Runner(unittest.TestCase):
         with open(os.path.join(self.root, "index.scip"), "wb") as f:
             f.write(fixture())
         p = self.run_main("scip")
-        self.assertIn("SCIP calls: 2 edges", p.stdout)
+        self.assertIn("SCIP edges: 2 ", p.stdout)
         self.assertEqual(len(self.edges()), 2)
 
     def test_configured_indexer_runs_in_the_staged_copy(self):
@@ -269,10 +550,164 @@ class Runner(unittest.TestCase):
         with open(runs) as f:
             self.assertEqual(len(f.read().split()), 2)
 
+    def test_every_index_of_a_project_is_read_and_projects_link_across(self):
+        """A ready index per language (`<data>/scip/<project>.<name>.scip`) and a second project."""
+        g = sample_graph()
+        g["nodes"] += two_projects()["nodes"]
+        with open(self.graph, "w") as f:
+            json.dump(g, f)
+        os.makedirs(os.path.join(self.data, "scip"))
+        for name, data in (("api.scip", fixture()), ("lib.typescript.scip", lib_index()),
+                           ("app.typescript.scip", app_index(LIB_TOTAL))):
+            with open(os.path.join(self.data, "scip", name), "wb") as f:
+                f.write(data)
+        e = {k: v for k, v in os.environ.items() if k != "KI_SCIP_PHP"}
+        e.update(KI_ADDONS="scip", PATH="/usr/bin:/bin")
+        p = subprocess.run([sys.executable, os.path.join(BIN, "link_scip.py"), self.graph, self.repos,
+                            f"api={self.root}", "lib=", "app="], env=e, capture_output=True, text=True, check=True)
+        self.assertIn("SCIP edges: 3 (calls 3,", p.stdout)
+        self.assertIn("across projects 1", p.stdout)
+        self.assertEqual(len(self.edges()), 3)
+
     def test_addon_is_known(self):
         with mock.patch.dict(os.environ, {"KI_ADDONS": "scip"}):
             import addons
             self.assertTrue(addons.on("scip"))
+
+
+class Indexers(unittest.TestCase):
+    """A language declares its indexer (bin/lang/); the step runs it when the tool is on the PATH, in a
+    filtered copy under <data>/.build-src/ that is removed after."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.data = os.path.join(self.tmp.name, "data")
+        self.bin = os.path.join(self.tmp.name, "bin")
+        self.root = os.path.join(self.tmp.name, "web")              # the project root
+        self.code = os.path.join(self.root, "lib")                 # its code folder
+        for d in (self.data, self.bin, self.code, os.path.join(self.root, "node_modules")):
+            os.makedirs(d)
+        with open(os.path.join(self.code, "a.ts"), "w") as f:
+            f.write("export const a = 1\n")
+        for name in ("package.json", "tsconfig.json", "tsconfig.base.json"):
+            with open(os.path.join(self.root, name), "w") as f:
+                f.write("{}")
+        self.sources = os.path.join(self.data, "sources.json")
+        with open(self.sources, "w") as f:
+            json.dump({"data": self.data, "projects": {"web": [["lib", self.code]]}}, f)
+        self.graph = os.path.join(self.data, "graph.json")
+        g = ts_graph()
+        for node in g["nodes"]:                                   # the code folder is `lib`, not `web/lib`
+            node["source_file"] = node["source_file"].removeprefix("web/")
+        with open(self.graph, "w") as f:
+            json.dump(g, f)
+        self.fx = os.path.join(self.tmp.name, "fixture.scip")
+        with open(self.fx, "wb") as f:
+            f.write(ts_index(""))
+        self.log = os.path.join(self.tmp.name, "args.log")
+
+    def tool(self, name: str, script: str) -> None:
+        path = os.path.join(self.bin, name)
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n" + script)
+        os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
+
+    def run_main(self, **env) -> subprocess.CompletedProcess:
+        e = {k: v for k, v in os.environ.items() if not k.startswith("KI_SCIP_")}
+        e.update(KI_ADDONS="scip", PATH=f"{self.bin}:/usr/bin:/bin", **env)
+        return subprocess.run([sys.executable, os.path.join(BIN, "link_scip.py"), self.graph, self.sources,
+                               f"web={self.root}"], env=e, capture_output=True, text=True, check=True)
+
+    def edges(self) -> list:
+        with open(self.graph) as f:
+            return [e for e in json.load(f)["links"] if e.get("_origin") == "ki-scip"]
+
+    def test_the_languages_declare_their_indexers(self):
+        import lang
+        langs = lang.languages()
+        self.assertEqual(langs[".ts"].scip.command[0], "scip-typescript")
+        self.assertEqual(langs[".py"].scip.command[0], "scip-python")
+        self.assertEqual(langs[".php"].scip.command[0], "scip-php")
+        self.assertEqual(langs[".go"].scip.command[0], "scip-go")
+        self.assertIsNone(langs[".rb"].scip)
+        self.assertIn(langs[".ts"].scip, [ix for _, ix in lang.scip_indexers()])
+
+    def test_typescript_runs_in_a_filtered_copy_with_the_config_linked_in(self):
+        self.tool("scip-typescript", f'echo "$*" > {self.log}\n'
+                  "test -f tsconfig.json && test -f tsconfig.base.json && test -d node_modules && test -f lib/a.ts"
+                  f" || exit 3\ncp {self.fx} index.scip\n")
+        p = self.run_main()
+        self.assertIn("web 7 (indexed)", p.stdout)
+        self.assertEqual(len(self.edges()), 7)
+        with open(self.log) as f:
+            self.assertEqual(f.read().split(), ["index", "--no-progress-bar"])
+        store = os.path.join(self.data, "scip", "web.typescript.scip")
+        self.assertTrue(os.path.isfile(store))
+        self.assertEqual(os.listdir(os.path.join(self.data, ".build-src")), [])     # the copy is gone
+        self.assertEqual(sorted(os.listdir(self.root)), ["lib", "node_modules", "package.json",
+                                                         "tsconfig.base.json", "tsconfig.json"])
+
+    def test_a_tsconfig_in_a_code_folder_becomes_the_project_argument(self):
+        os.rename(os.path.join(self.root, "tsconfig.json"), os.path.join(self.code, "tsconfig.json"))
+        self.tool("scip-typescript", f'echo "$*" > {self.log}\ntest -f lib/tsconfig.json || exit 3\n'
+                                     f"cp {self.fx} index.scip\n")
+        self.assertIn("(indexed)", self.run_main().stdout)
+        with open(self.log) as f:
+            self.assertEqual(f.read().split(), ["index", "--no-progress-bar", "lib"])
+
+    def test_no_tsconfig_anywhere_infers_one(self):
+        os.unlink(os.path.join(self.root, "tsconfig.json"))
+        self.tool("scip-typescript", f'echo "$*" > {self.log}\ncp {self.fx} index.scip\n')
+        self.assertIn("(indexed)", self.run_main().stdout)
+        with open(self.log) as f:
+            self.assertEqual(f.read().split(), ["index", "--no-progress-bar", "--infer-tsconfig"])
+
+    def test_the_variable_replaces_the_command(self):
+        self.tool("my-ts-indexer", f'echo "$*" > {self.log}\ncp {self.fx} index.scip\n')
+        self.assertIn("(indexed)", self.run_main(KI_SCIP_TYPESCRIPT=os.path.join(self.bin, "my-ts-indexer") + " --x").stdout)
+        with open(self.log) as f:
+            self.assertEqual(f.read().split(), ["--x"])
+
+    def test_an_unchanged_project_reuses_its_index(self):
+        out = os.path.join(self.data, "cache", "graphs", "web", "graphify-out")
+        os.makedirs(out)
+        with open(os.path.join(out, ".ki-manifest"), "w") as f:
+            f.write("sig-1")
+        self.tool("scip-typescript", f"echo run >> {self.log}\ncp {self.fx} index.scip\n")
+        self.assertIn("(indexed)", self.run_main().stdout)
+        self.assertIn("(cached)", self.run_main().stdout)
+        with open(self.log) as f:
+            self.assertEqual(len(f.read().split()), 1)
+
+    def test_a_failing_indexer_does_not_fail_the_build(self):
+        self.tool("scip-typescript", "echo boom >&2\nexit 1\n")
+        p = self.run_main()
+        self.assertIn("indexer failed", p.stderr)
+        self.assertIn("skipped", p.stdout)
+        self.assertEqual(self.edges(), [])
+
+    def test_python_without_pip_gets_an_empty_environment(self):
+        with open(os.path.join(self.code, "job.py"), "w") as f:
+            f.write("x = 1\n")
+        self.tool("scip-python", f'echo "$*" > {self.log}\n'
+                  'for a in "$@"; do [ -n "$env" ] && { grep -qx "\\[\\]" "$a" || exit 4; env=; }; '
+                  '[ "$a" = --environment ] && env=1; done\n'
+                  f"cp {self.fx} index.scip\n")
+        p = self.run_main()
+        self.assertIn("(indexed)", p.stdout)
+        self.assertTrue(os.path.isfile(os.path.join(self.data, "scip", "web.python.scip")))
+        with open(self.log) as f:
+            args = f.read().split()
+        self.assertEqual(args[:3], ["index", ".", "--quiet"])
+        has_pip = shutil.which("pip", path=f"{self.bin}:/usr/bin:/bin") or shutil.which("pip3", path=f"{self.bin}:/usr/bin:/bin")
+        self.assertEqual("--environment" in args, not has_pip)
+
+    def test_a_language_the_project_does_not_have_is_not_indexed(self):
+        self.tool("scip-python", f"echo run >> {self.log}\nexit 1\n")
+        self.tool("scip-typescript", f"cp {self.fx} index.scip\n")
+        self.run_main()
+        self.assertFalse(os.path.exists(self.log))
 
 
 if __name__ == "__main__":

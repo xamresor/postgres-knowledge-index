@@ -6,7 +6,7 @@
 # clusters + renders the full graph.html, and (re)indexes docs into qmd.
 #
 # Usage: bin/ki build | update | graph | docs | label | status | coverage | qmd-backend | add <path|url> [name] |
-#        remove <name> | clean | --version
+#        remove <name> | sync | clean | --version
 set -euo pipefail
 # The old KB_* names still work: a KB_X that is set, with KI_X not set, becomes KI_X (bin/ki_env.py does the same in Python).
 for _v in $(compgen -e KB_ || true); do _n="KI_${_v#KB_}"; [ -n "${!_n+x}" ] || export "$_n=${!_v}"; done
@@ -29,6 +29,9 @@ eval "$("$PY" "$KI/bin/paths.py" --sh)"
 mkdir -p "$KI_DATA" "$KI_CONFIG"
 cd "$KI_DATA"
 CFG="$KI_CONFIG/ki.projects.toml"
+# The projects `ki sync` listed from the code hosts of the `[[source]]` blocks (bin/sync_sources.py). A
+# generated file: the build reads it next to ki.projects.toml, which it never rewrites.
+SYNCED="$KI_DATA/synced-projects.json"
 # Repo version: single source of truth is the VERSION file (see CHANGELOG.md).
 KI_VERSION="$(cat "$KI_PACKAGE/VERSION" 2>/dev/null || echo '0+unknown')"
 OUT="$KI_OUT"
@@ -165,12 +168,15 @@ require_cfg() {
 parse_projects() {
   local self_docs=""
   [ -d "$KI_DATA/docs" ] && self_docs="$SELF_DOCS"   # build_docs stages these docs under that name
-  "$PY" - "$CFG" "$self_docs" "$GIT_CHECKOUTS" "${KI_GRAPH_OUT:-data}" "$CACHE/repos" <<'PY'
+  "$PY" - "$CFG" "$self_docs" "$GIT_CHECKOUTS" "${KI_GRAPH_OUT:-data}" "$CACHE/repos" "$KI/bin" "$SYNCED" <<'PY'
 import os, re, sys, tomllib
 cfg, self_docs, checkouts, default_out, kept = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+sys.path.insert(0, sys.argv[6])
+import sync_sources
 try:
     with open(cfg, "rb") as fh:
-        projects = tomllib.load(fh).get("project", [])
+        data = tomllib.load(fh)
+    projects = data.get("project", [])
 except (OSError, tomllib.TOMLDecodeError) as e:
     sys.exit(f"error: {cfg}: {e}")
 LISTS = ("code", "calls", "serves")
@@ -202,6 +208,13 @@ def repo_dir(url):
     return base if NAME_RE.fullmatch(base or "") else "repo"
 if not isinstance(projects, list) or not all(isinstance(p, dict) for p in projects):
     sys.exit(f"error: {cfg}: use [[project]] blocks")
+# The synced projects of the [[source]] blocks (`ki sync`) come after the hand-written ones, which win on
+# a name. A synced project that cannot be built is left out with a warning; it never stops the build.
+try:
+    projects = projects + sync_sources.synced_projects(data, sys.argv[7], self_docs,
+                                                       lambda m: print(m, file=sys.stderr))
+except sync_sources.ConfigError as e:
+    sys.exit(f"error: {cfg}: {e}")
 seen = set()
 for i, p in enumerate(projects, 1):
     name = p.get("name")
@@ -423,6 +436,11 @@ prepare_git() {
   local name code docs routes calls serves git branch gout mirror top rel cg
   local cg_on=0
   code_grep_on && cg_on=1
+  # The tokens of the [[source]] hosts reach git only through a credential helper in GIT_CONFIG_*
+  # variables of this process, which reads the token variable when git asks: no file, no URL.
+  local creds
+  creds="$("$PY" "$KI/bin/sync_sources.py" git-env "$CFG")" || exit 1
+  eval "$creds"
   while IFS='|' read -r name code docs routes calls serves git branch gout; do
     [ -n "$git" ] || { rm -rf -- "$CACHE/code-grep/$name"; continue; }
     mirror="$CACHE/git/$name.git"
@@ -546,11 +564,22 @@ PY
 # the level the KI gives each one; files no parser takes are named with the reason.
 ki_coverage() {
   require_cfg
-  local specs=() name code docs routes calls serves git branch gout
+  local specs=() name code docs routes calls serves git branch gout sroot idx f
   while IFS='|' read -r name code docs routes calls serves git branch gout; do
     [ -n "$name" ] || continue
     [ -n "$code" ] && specs+=("code:$name=$code")
     [ -n "$docs" ] && specs+=("docs:$name=$docs")
+    # The SCIP indexes of the project (add-on `scip`): the same places bin/link_scip.py reads.
+    if [ -n "$code" ]; then
+      sroot="$routes"
+      if [ -z "$sroot" ] || is_route_file "$sroot"; then sroot="$(dirname "${code%%,*}")"; fi
+      idx=""
+      for f in "$KI_DATA/scip/$name.scip" "$KI_DATA/scip/$name".*.scip; do
+        [ -f "$f" ] && idx="$idx${idx:+,}$f"
+      done
+      [ -z "$idx" ] && [ -f "$sroot/index.scip" ] && idx="$sroot/index.scip"
+      [ -n "$idx" ] && specs+=("scip:$name=$idx")
+    fi
   done < <(read_projects)
   [ "${#specs[@]}" -gt 0 ] || { echo "no projects"; return 0; }
   "$PY" "$KI/bin/lang_coverage.py" "${specs[@]}"
@@ -938,16 +967,30 @@ build_docs() {
   # do not move.
   mkdir -p "$DOCS_STAGE"
   local staged=0 keep=()
-  local roots=()
+  local roots=() synced readme
+  # A synced project (`ki sync`) also gives the README at the top of its repository (its code folder).
+  synced=" $("$PY" "$KI/bin/sync_sources.py" names "$CFG" "$SYNCED" 2>/dev/null | tr '\n' ' ') "
   while IFS='|' read -r name code docs routes calls serves git branch gout; do
-    [ -n "$docs" ] && [ -d "$docs" ] && roots+=("$name|$docs")
+    readme=""
+    if [[ "$synced" == *" $name "* ]]; then
+      readme="$(find "$code" -maxdepth 1 -type f -iname 'readme.md' 2>/dev/null | LC_ALL=C sort | head -1)"
+    fi
+    if [ -n "$docs" ] && [ -d "$docs" ]; then roots+=("$name|$docs|$readme")
+    elif [ -n "$readme" ]; then roots+=("$name||$readme")
+    fi
   done < <(read_projects)
-  [ -d "$KI_DATA/docs" ] && roots+=("$SELF_DOCS|$KI_DATA/docs")
+  [ -d "$KI_DATA/docs" ] && roots+=("$SELF_DOCS|$KI_DATA/docs|")
   local root name docs
   for root in "${roots[@]}"; do
-    name="${root%%|*}"; docs="${root#*|}"
+    name="${root%%|*}"; docs="${root#*|}"; readme="${docs#*|}"; docs="${docs%%|*}"
     keep+=("$name")
     mkdir -p "$DOCS_STAGE/$name"
+    if [ -z "$docs" ]; then   # a README alone
+      cp -- "$readme" "$DOCS_STAGE/$name/README.md"
+      echo "  [$name] staged 1 docs"
+      staged=1
+      continue
+    fi
     # --safe-links: a symlink that points out of the docs tree is not staged (report.md -> a secret).
     # The protect rules (P) keep the extracted files (<file>.<ext>.md, below) from --delete, so an
     # unchanged PDF is not extracted again on every run; bin/extract removes the stale ones itself.
@@ -984,6 +1027,10 @@ build_docs() {
     else
       "$PY" "$KI/bin/extract" --into "$DOCS_STAGE/$name" --root "$docs" --prune </dev/null 2>&1 | sed 's/^/    /'
     fi
+    # the README of a synced repository, unless its docs folder has a README of its own
+    if [ -n "$readme" ] && [ -z "$(find "$DOCS_STAGE/$name" -maxdepth 1 -iname 'readme.md' 2>/dev/null)" ]; then
+      cp -- "$readme" "$DOCS_STAGE/$name/README.md"
+    fi
     echo "  [$name] staged $(find "$DOCS_STAGE/$name" -name '*.md' | wc -l) docs"
     staged=1
   done
@@ -998,7 +1045,10 @@ build_docs() {
   # limited to some projects reads the contracts of the others there (bin/access.py), never in their
   # doc collections. The copy is built aside and swapped in whole: no old file stays.
   local cspecs=()
-  for root in "${roots[@]}"; do cspecs+=("${root%%|*}=${root#*|}"); done
+  for root in "${roots[@]}"; do
+    docs="${root#*|}"; docs="${docs%%|*}"
+    [ -z "$docs" ] || cspecs+=("${root%%|*}=$docs")
+  done
   "$PY" "$KI/bin/contracts.py" stage-contracts "$CONTRACT_STAGE" "${cspecs[@]}" >/dev/null \
     || echo "  warning: staging the contract docs failed; the contract collections keep their last copy" >&2
   # Postgres mode: no qmd. The staged folders go into the docs tables (bin/pg_docs.py), one transaction
@@ -1101,10 +1151,8 @@ addon() {
           elif command -v pipx >/dev/null; then pipx inject graphifyy rustworkx
           else echo "install rustworkx into graphify's environment: $gpy -m pip install rustworkx" >&2; exit 1; fi ;;
         tool-multicall|metrics|audit|datadict) : ;;   # nothing to fetch
-        scip)   # the indexer is the user's to install (docs/tools.md, "SCIP"); say when none is found
-          if [ -z "${KI_SCIP_PHP:-}" ] && ! command -v scip-php >/dev/null; then
-            echo "  no scip-php on the PATH and no KI_SCIP_PHP: only ready index.scip files will be read"
-          fi ;;
+        scip)   # the indexers are the user's to install (docs/tools.md, "SCIP"); say when none is found
+          "$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import addons; m = addons.missing("scip"); m and print("  " + m)' "$KI/bin" ;;
         *) echo "ki addon install <name>: $(sed -n 's/^    "\([a-z-]*\)": .*/\1/p' "$KI/bin/addons.py" | tr '\n' ' ')" >&2; exit 1 ;;
       esac
       "$PG_PY" "$KI/bin/addons.py" on "$name" && echo "$name: on (restart the KI server to load it)" ;;
@@ -1234,13 +1282,42 @@ with open(cfg + ".new", "w", encoding="utf-8") as fh:
 import os
 os.replace(cfg + ".new", cfg)
 PY
+  drop_build_data "$name"
+  echo "removed $name from $CFG and its build data; the merged graph drops it at the next \`ki update\`"
+}
+
+# What the KI built for one project: its graph, git mirror and checkouts, route table, SCIP index, old copies.
+drop_build_data() {
+  local name="$1"
+  [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || return 0
   rm -rf -- "$GRAPHS/$name" "$CACHE/git/$name.git" "$CACHE/code-grep/$name" "$CACHE/repos/$name" \
-            "$KI_DATA/.docs/$name" "$KI_DATA/routes.$name.json" "$KI_DATA/scip/$name.scip" "$KI_DATA/scip/$name.scip.key"
+            "$KI_DATA/.docs/$name" "$KI_DATA/routes.$name.json" "$KI_DATA/scip/$name.scip" "$KI_DATA/scip/$name.scip.key" \
+            "$KI_DATA/scip/$name".*.scip "$KI_DATA/scip/$name".*.scip.key
   # an old stage of this project (older versions): never a folder with a .git, that is somebody's checkout
   if [ -d "$KI_DATA/repos/$name" ] && [ ! -L "$KI_DATA/repos/$name" ] && [ ! -e "$KI_DATA/repos/$name/.git" ]; then
     rm -rf -- "$KI_DATA/repos/$name"
   fi
-  echo "removed $name from $CFG and its build data; the merged graph drops it at the next \`ki update\`"
+}
+
+# `ki sync`: list the repositories of every [[source]] (a GitHub org or user, a GitLab group) through the
+# host's API and write them to $SYNCED (bin/sync_sources.py). A repository gone from the host leaves the
+# list, and its build data goes as with `ki remove`; a hand-written [[project]] is never touched. A source
+# whose listing fails keeps its previous projects, and the command exits 1.
+project_sync() {
+  [ -f "$CFG" ] || { echo "error: $CFG not found" >&2; exit 1; }
+  local gone="$KI_DATA/logs/.sync-gone.$$" rc=0 n
+  mkdir -p "$KI_DATA/logs"
+  "$PY" "$KI/bin/sync_sources.py" run "$CFG" "$SYNCED" "$KI_DATA/logs/sync.stamp" "$gone" || rc=$?
+  if [ -f "$gone" ]; then
+    while IFS= read -r n; do
+      [ -n "$n" ] || continue
+      drop_build_data "$n"
+      echo "  [$n] no longer listed by its source: removed from the synced list with its build data"
+    done <"$gone"
+    rm -f -- "$gone"
+  fi
+  [ "$rc" -ne 0 ] || echo "synced $SYNCED; run \`ki update\` to index the changes"
+  exit "$rc"
 }
 
 # `ki clean`: everything the KI generated in its data folder: the graph and its indexes, the build cache,
@@ -1300,7 +1377,8 @@ case "${1:-build}" in
   addon) addon "${2:-list}" "${3:-}" ;;
   add)    take_build_lock; project_add "${2:-}" "${3:-}" ;;
   remove) take_build_lock; project_remove "${2:-}" ;;
+  sync)   take_build_lock; project_sync ;;
   clean)  take_build_lock; ki_clean ;;
   license) shift; "$PG_PY" "$KI/bin/license.py" "$@" ;;   # set <key> | show | clear | personal "<name>"
-  *) echo "usage: ki {build|graph|docs|update|label|status|coverage|open|vendor|qmd-backend|addon|license|add|remove|clean|--version}"; exit 1 ;;
+  *) echo "usage: ki {build|graph|docs|update|label|status|coverage|open|vendor|qmd-backend|addon|license|add|remove|sync|clean|--version}"; exit 1 ;;
 esac

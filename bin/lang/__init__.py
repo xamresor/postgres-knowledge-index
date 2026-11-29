@@ -42,8 +42,13 @@ A `Language` record says what the KI gives a language, as levels:
     data     models, tables and foreign keys
     text     a document goes into the docs search
     links    a document is a graph node with its links and mentions
+    scip     a SCIP index of the project covers the files (add-on `scip`); the coverage report adds it
+             where an index exists, a descriptor never declares it
 
 bin/lang_coverage.py reads these levels for the coverage report.
+
+A language may also name its SCIP indexer (`Language.scip`, a `ScipIndexer`). With the add-on `scip`
+on, bin/link_scip.py runs it when the tool is on the PATH.
 """
 from __future__ import annotations
 
@@ -66,7 +71,24 @@ ALL_CODE = PHP + FRONTEND + PYTHON
 FILE_LABEL_SUFFIXES = ALL_CODE
 
 #: What the KI can give a language, in order (see the module docstring).
-LEVELS = ("ast", "routes", "calls", "data", "text", "links")
+LEVELS = ("ast", "routes", "calls", "data", "text", "links", "scip")
+
+
+@dataclass(frozen=True)
+class ScipIndexer:
+    """The SCIP indexer of a language, as data. bin/link_scip.py runs `command` in a filtered copy of
+    the project's code (cwd = the copy, which stands for the project root) and takes the `index.scip`
+    it writes there."""
+    command: tuple[str, ...]              # command[0] is looked up on the PATH
+    env: str = ""                         # a variable that replaces the whole command (shell words)
+    store: str = ""                       # the index is <data>/scip/<project>.<store>.scip ("" = <project>.scip)
+    link: tuple[str, ...] = ()            # names (globs) linked into the copy from the project root and
+                                          # from each code folder: config files the code filter leaves out
+    requires: tuple[str, ...] = ()        # run only when the project root has one of these; empty = when
+                                          # the project has files of the language
+    projects: str = ""                    # a file that marks a project of the tool: its folders become arguments
+    fallback: tuple[str, ...] = ()        # the arguments when no folder has that file
+    prepare: str = ""                     # a named step of bin/link_scip.py that runs before the tool
 
 
 @dataclass(frozen=True)
@@ -78,6 +100,7 @@ class Language:
     comment_prefixes: tuple[str, ...] = ("//", "#")
     role: str = "code"                    # backend | frontend | code | docs
     levels: tuple[str, ...] = ("ast",)
+    scip: ScipIndexer | None = None
 
 
 def languages() -> dict[str, Language]:
@@ -90,6 +113,15 @@ def languages() -> dict[str, Language]:
                 if old is None or len(language.levels) > len(old.levels):
                     table[ext] = language
     return table
+
+
+def scip_indexers() -> list[tuple[Language, ScipIndexer]]:
+    """Each declared SCIP indexer once, with the language that declares it, in extension order."""
+    out: list[tuple[Language, ScipIndexer]] = []
+    for language in languages().values():
+        if language.scip is not None and all(ix != language.scip for _, ix in out):
+            out.append((language, language.scip))
+    return out
 
 
 def comment_prefixes_for(path: str | Path) -> tuple[str, ...]:

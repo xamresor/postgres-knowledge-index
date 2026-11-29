@@ -115,7 +115,7 @@ Off until you install them; an add-on that is off adds no tool, page or route.
 | `fast-routes` | `graph_routes` on a Rust core, 2-3x faster | graphify via uv or pipx |
 | `metrics` | `GET /metrics` for Prometheus, Grafana or PMM | — |
 | `audit` | an Audit tab: sign-ins, admin actions, every tool call with user and argument | the admin pages |
-| `scip` | precise `calls` edges from a SCIP index at each `ki update` | `scip-php` or a ready `index.scip` |
+| `scip` | precise `calls`, `references` and `implements` edges from SCIP indexes at each `ki update`, in any language | a SCIP indexer (`scip-typescript`, `scip-python`, `scip-go`, `scip-php`) or a ready `index.scip` |
 | `datadict` | the meaning of each table (term, grain, columns to sum) in `search`, `graph_explain` and `problems`: [data dictionary](data-dictionary.md) | a `datadict/<project>.toml` file |
 
 The three paid add-ons `co-change`, `api-breaking` and `review` (BSL 1.1, in `addons/`) need a license or a personal-use declaration: [licenses](licenses.md).
@@ -129,34 +129,101 @@ sign-in and access per project: [the shared server](server.md); it asks your own
 what through two webhooks, [access protocol](access-protocol.md).
 
 
-## SCIP: precise calls (add-on `scip`)
+## SCIP: precise calls and references (add-on `scip`)
 
 The AST graph links a call only when it sees the class. A call through a typed property or an
 interface needs the types. A SCIP index has them. On one Laravel API, `scip-php` found 125 cross-file
 method calls; the AST graph found 40.
 
-With the add-on on, `ki update` reads a SCIP index of each project and adds `calls` edges between
-methods the graph already has. The edges are `EXTRACTED`, with `_origin: ki-scip`. A symbol that
-does not map to a graph node is skipped. A pair of nodes that already has an edge gets no second one.
-The step runs before the typed-call linker, so that linker does not add an `INFERRED` copy.
+SCIP is one format for every language. With the add-on on, `ki update` reads the SCIP indexes of each
+project and adds edges between nodes the graph already has:
 
-Where the index comes from, in this order:
+- `calls`: a function or method refers to another function or method;
+- `references`: a function, a class or the file refers to a class, a type, a constant or a function
+  (an import at the top of a file is a reference from the file node);
+- `implements`: the index says a class or method implements another (`SymbolInformation.relationships`).
 
-1. The indexer. When `KI_SCIP_PHP` is set or `scip-php` is on the `PATH`, and the project root has
-   `composer.json`, the indexer runs in a filtered copy of the code under `<data>/.build-src/`, removed
-   when it ends. The step links
-   `composer.json`, `composer.lock` and `vendor/` from the project root into the copy for the run,
-   then removes them. The index goes to `<data>/scip/<project>.scip`.
-2. A ready index at `<data>/scip/<project>.scip` (from an earlier run, or put there by CI).
-3. A ready `index.scip` in the project root.
+The edges are `EXTRACTED`, with `_origin: ki-scip`. A symbol that does not map to a graph node is
+skipped. A pair of nodes that already has an edge gets no second one. The step runs before the
+typed-call linker, so that linker does not add an `INFERRED` copy. Only symbol names, files and line
+numbers are read; the text of a file is never read from the index, even when the indexer put it there.
 
-Without any of them the step writes one line and skips the project. The project root is the
-`routes` folder of the project, or else the parent of its first `code` folder.
+**How a symbol finds its node.** The step reads the symbol grammar of `scip.proto`: scheme, package
+(manager, name, version), then descriptors. The last descriptor says what the symbol is: a method or
+function (`name().`, also `name(+1).` for an overload), a type (`name#`) or a term (`name.`, a constant
+or a const that holds a function). A definition maps to the graph node in the same file with the same
+name: a method to a label `name()` or `.name()`, a type to `name`, a term to either. The nearest line
+wins. The case must agree, except for a method (PHP method names ignore case). Parameters, type
+parameters, namespaces, locals and `meta` descriptors map to nothing.
 
-Switch it on with `ki addon install scip`, then run `ki update`.
+**Where a reference comes from.** The innermost definition whose enclosing range holds the reference.
+For an indexer that writes no enclosing range (`scip-php`): the last function or method defined at or
+before its line. Outside every definition: the file node.
 
-**Install `scip-php`.** The KI does not install it. `scip-php` (github.com/davidrjenni/scip-php) is
-a Composer package. Install it as a standalone project, not as a dependency of the indexed project:
+**Across projects.** A reference to a symbol that another project's index defines links to that
+project's node. The two must agree on scheme, package manager, package name and descriptors. The
+same version gives `EXTRACTED`, another version `INFERRED` (score 0.9). What works and what does not:
+
+- It works when both indexes name the symbol the same way: a TypeScript workspace package whose
+  `main` points at its sources, a Go module and its user, a Maven artifact and its user. Only the
+  TypeScript case was seen in a test fixture; no real pair of projects was checked.
+- It does not work for a TypeScript package used through its built `.d.ts` files: the user's index
+  names `dist/index.d.ts`, the package's own index names `src/index.ts`.
+- A package with no name (`scip-typescript npm . .`, a `package.json` without `name`) never links
+  across: two such projects share the empty name by chance.
+- `scip-python` without `pip` on the `PATH` gets an empty package list (see below): its references to
+  installed packages are not resolved, so they do not link across.
+
+**Where the indexes come from**, for each project:
+
+1. The indexers. A language may name its indexer (`bin/lang/`, `Language.scip`). When the tool is on
+   the `PATH` (or its variable is set) and the project has files of that language, it runs in a
+   filtered copy of the code under `<data>/.build-src/`, removed when it ends. The index goes to
+   `<data>/scip/<project>.<name>.scip` (`<project>.scip` for PHP). The next build reuses it while the
+   code does not change. No indexer installed: the language is skipped without a word.
+2. Every ready index at `<data>/scip/<project>.scip` or `<data>/scip/<project>.<name>.scip` (from an
+   earlier run, or put there by CI). Any SCIP indexer will do: `scip-java`, `scip-ruby`, `scip-dotnet`,
+   `rust-analyzer scip`, `scip-clang`.
+3. Without any of them, a ready `index.scip` in the project root.
+
+A project with no index at all gets one line, and the build goes on. The project root is the `routes`
+folder of the project, or else the parent of its first `code` folder. An index may be rooted at the
+project root, at a code folder or above it: the paths are matched to the graph's files.
+
+| Language | Indexer | Variable | Runs when | Linked into the copy |
+|---|---|---|---|---|
+| TypeScript, JavaScript | `scip-typescript index` | `KI_SCIP_TYPESCRIPT` | the project has `.ts`, `.tsx` or `.js` files | `package.json`, `tsconfig*.json`, `jsconfig.json`, `node_modules/` |
+| Python | `scip-python index .` | `KI_SCIP_PYTHON` | the project has `.py` files | `pyproject.toml`, `setup.py`, `setup.cfg` |
+| Go | `scip-go` | `KI_SCIP_GO` | the project root has `go.mod` | `go.mod`, `go.sum`, `vendor/` |
+| PHP | `scip-php` | `KI_SCIP_PHP` | the project root has `composer.json` | `composer.json`, `composer.lock`, `vendor/` |
+
+The code filter leaves configuration (`*.json`) and dependencies out of the copy, so the step links
+them in from the project root and from each code folder, and removes the links after the run.
+`scip-typescript` gets the code folders that hold a `tsconfig.json` as arguments; nothing when the
+root has one; `--infer-tsconfig` when none has. A path in `tsconfig.json` that leaves the project
+(`../../packages/x`) is not in the copy, and its types stay unresolved. `scip-python` asks `pip3` or
+`pip` for the installed packages and stops without them; then the step passes `--environment` with an
+empty list. `scip-go` needs the Go toolchain and `go.mod` at the project root; its runner is declared
+but was not tried on a real project. Java has no runner: `scip-java` builds the project with its own
+build tool, which a filtered copy cannot do. Put its index in `<data>/scip/<project>.java.scip`.
+
+Switch it on with `ki addon install scip`, then run `ki update`. `ki coverage` shows the level `scip`
+for each extension that an index of the project covers.
+
+**Install the indexers.** The KI installs none of them.
+
+```bash
+npm install -g @sourcegraph/scip-typescript @sourcegraph/scip-python
+go install github.com/sourcegraph/scip-go/cmd/scip-go@latest
+```
+
+Measured on 2026-11-29 (`scip-typescript` 0.6.2, `scip-python` 0.6.8; both index runs and the linking
+took 13 s): a Next.js web app (231 files) got 1,123 edges (361 `calls`, 762 `references`); a Python MCP
+server (96 files) got 113 (57 `calls`, 52 `references`, 4 `implements`). 24 of 24 checked edges were
+real.
+
+**`scip-php`** (github.com/davidrjenni/scip-php) is a Composer package. Install it as a standalone
+project, not as a dependency of the indexed project:
 
 ```bash
 composer create-project --no-dev --stability=dev davidrjenni/scip-php /opt/scip-php dev-main
@@ -169,10 +236,9 @@ then looks for its PHP stubs in the indexed project's `vendor/` and stops.
 
 Check the command by hand first: run it in the project root and look for `index.scip`.
 
-The step links `composer.json` and `vendor/` into that copy. `scip-php` stops when a path
-in `autoload` or `autoload-dev` of `composer.json` is missing (`database/factories`, `tests/`), and
-the code filter leaves those out. The step creates each missing path empty for the run and
-removes it after.
+`scip-php` stops when a path in `autoload` or `autoload-dev` of `composer.json` is missing
+(`database/factories`, `tests/`), and the code filter leaves those out. The step creates each missing
+path empty for the run and removes it after.
 
 Measured on one Laravel 12 API (2026-11-23, `dev-main`): the index of the filtered copy took 17 s
 and 13 MB. The step added 1,719 `EXTRACTED` calls in 3 s; 10 of 10 checked edges were real calls.
@@ -187,8 +253,6 @@ Known limits:
 - It misses calls to Eloquent model methods (magic `__call` and static forwarding).
 - It writes no enclosing range. The caller of a reference is the last method definition at or
   before its line.
+- A symbol whose graph node has another name gets no edge: a Java constructor (`<init>`), a
+  property the AST graph does not list.
 - `KI_SCIP_TIMEOUT` (default 600 seconds) stops a hung indexer.
-
-TypeScript: `scip-typescript` (npm `@sourcegraph/scip-typescript`, maintained) writes the same
-format. The step does not run it. Run `scip-typescript index` in the project root yourself, and the
-step reads the `index.scip` there.

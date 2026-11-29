@@ -14,6 +14,40 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+### Added: projects from a code host
+- `[[source]]` in `ki.projects.toml` names a GitHub organisation or user, or a GitLab group (also GitHub Enterprise
+  and a self-hosted GitLab, `url`), with `include` / `exclude` patterns, and `archived`, `forks`, `prefix`, `docs`,
+  `clone`, `token_env`, `max_repos`. `ki sync` lists the repositories through the REST API (standard library only)
+  and writes `<data>/synced-projects.json`; each repository becomes a git project (name, clone URL, default branch,
+  `docs` and the README). Hand-written `[[project]]` blocks win on a name. A repository gone from the host leaves the
+  list with its build data; a hand-written project is never touched. `bin/sync_sources.py`.
+- `ki-refresh` runs `ki sync` every `KI_SYNC_INTERVAL` seconds (default 3600) when the config has a source.
+- Limits: pages followed on the same host only, a rate limit stops with the time to try again, `max_repos`
+  (default 500), 200 pages, `KI_SYNC_TIMEOUT` (default 30 s). A failed source keeps its previous list.
+- Tokens only from the environment (`KI_GITHUB_TOKEN`, `KI_GITLAB_TOKEN` or `token_env`): in the request header and
+  nowhere else, never over plain http to another machine, not through a redirect to another host. git gets them
+  through a credential helper in `GIT_CONFIG_*` variables of the build process: no file, no URL. The list records
+  host, path and visibility of each repository for a later mapping of host permissions.
+
+### Added: SCIP for any language
+- The add-on `scip` reads a SCIP index of any language, not only PHP. Symbols are parsed by the grammar of
+  `scip.proto` (scheme, package, descriptors with their suffix), so functions, methods, types and constants map to
+  graph nodes for `scip-typescript`, `scip-python`, `scip-go`, `scip-java` and `scip-php` indexes. The typed ranges of
+  the current schema (`single_line_range`, `multi_line_range` and their enclosing forms) are read.
+- New edges besides `calls`: `references` (to a type, a constant or a function; from the file node for an import at
+  the top of a file) and `implements` (from `SymbolInformation.relationships`). All `EXTRACTED`, `_origin: ki-scip`.
+- Across projects: a reference to a symbol that another project's index defines (same scheme, package manager,
+  package name and descriptors) links to that project's node; the same version is `EXTRACTED`, another `INFERRED`.
+  A package without a name never links across.
+- A language names its SCIP indexer in `bin/lang/` (`Language.scip`, a `lang.ScipIndexer`): TypeScript and JavaScript
+  (`scip-typescript`, `KI_SCIP_TYPESCRIPT`), Python (`scip-python`, `KI_SCIP_PYTHON`), Go (`scip-go`, `KI_SCIP_GO`),
+  PHP (`scip-php`, `KI_SCIP_PHP`). The build runs each one that is on the PATH for a project with files of that
+  language, in a filtered copy under `<data>/.build-src/` with the config files linked in, removed after. Its index
+  goes to `<data>/scip/<project>.<name>.scip` (`<project>.scip` for PHP, as before). No indexer: the language is
+  skipped quietly. Every ready `<data>/scip/<project>[.<name>].scip` is read too.
+- `ki coverage` shows the level `scip` for the extensions a project's SCIP index covers.
+- The build line is now `SCIP edges: N (calls, references, implements, across projects) — <project> N (how)`.
+
 ### Added: coverage report, text documents, OpenAPI routes
 - `ki coverage` (also at the end of `ki status`): per project, the extensions of its files, how many, and the level the
   KI gives each one (`ast`, `routes`, `calls`, `data` for code; `text`, `links` for documents). Files no parser takes

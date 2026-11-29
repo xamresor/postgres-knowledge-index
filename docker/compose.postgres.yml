@@ -80,7 +80,12 @@ services:
     restart: unless-stopped
     depends_on:
       ki: {condition: service_started}
-    environment: *ki-env
+    environment:
+      <<: *ki-env
+      # Tokens for the [[source]] blocks (`ki sync`), from .env. Only this service gets them: the
+      # serving `ki` service needs none. Run a sync or a build by hand here: exec refresh ki sync
+      KI_GITHUB_TOKEN: ${KI_GITHUB_TOKEN:-}
+      KI_GITLAB_TOKEN: ${KI_GITLAB_TOKEN:-}
     volumes: *ki-volumes
     healthcheck: {disable: true}   # it serves nothing; the image's check (port 8899) is for the ki service
     mem_limit: 2g

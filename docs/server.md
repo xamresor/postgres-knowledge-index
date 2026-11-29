@@ -185,7 +185,7 @@ An `addons.json` of an older version that still names `admin` keeps working: the
   (atomically). Most switches take effect at once. `fast-routes` and the plugins take effect after a restart;
   the access plugin (for example `users`) is chosen when the server starts, and only the command line switches it. A switched-on add-on that lacks a
   piece says so where a cheap check can tell: `code-mode` without Node or its sandbox packages, `scip` without
-  `scip-php`. With `KI_ADDONS` set, the switches are read-only.
+  any SCIP indexer on the `PATH`. With `KI_ADDONS` set, the switches are read-only.
 - **Settings.** Each setting of `bin/settings.py` with its value, default and description, and a control. The
   value goes to `<config>/settings.json` and takes effect without a restart. A value set by its env variable
   (for example `KI_CONTRACTS`) is shown as locked.

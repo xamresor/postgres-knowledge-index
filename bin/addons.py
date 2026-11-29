@@ -9,7 +9,7 @@
   fast-routes     `graph_routes` on rustworkx (Rust core) instead of networkx, 2-3x faster
   metrics         `GET /metrics` in the Prometheus format, for Prometheus, Grafana or PMM
   audit           the Audit tab of the admin pages and its sign-in / admin-action log
-  scip            `ki update` adds EXTRACTED `calls` edges from a SCIP index (scip-php), bin/link_scip.py
+  scip            `ki update` adds EXTRACTED `calls`, `references` and `implements` edges from SCIP indexes, bin/link_scip.py
   datadict        the meaning of each table from a hand-written file per project (bin/datadict.py)
 
 Which are on: `<data>/addons.json` (written by `ki addon install|remove` and the Settings page of /admin),
@@ -48,7 +48,7 @@ ADDONS = {
     "fast-routes": "graph_routes on rustworkx, 2-3x faster (needs graphify via uv or pipx)",
     "metrics": "GET /metrics for Prometheus, Grafana or PMM",
     "audit": "/admin/audit: sign-ins, admin actions and every tool call with user and argument",
-    "scip": "ki update adds precise calls edges from a SCIP index (needs scip-php or a ready index.scip)",
+    "scip": "ki update adds precise calls and references edges from SCIP indexes (needs a SCIP indexer or a ready index.scip)",
     "datadict": "data dictionary: the meaning of each table (term, grain, summable columns) from "
                 "datadict/<project>.toml, in search, graph_explain and problems",
 }
@@ -195,8 +195,12 @@ def missing(name: str) -> str | None:
             return "no Node on the PATH"
         if not any(os.path.isdir(os.path.join(d, "node_modules", "quickjs-emscripten")) for d in _sandbox_dirs()):
             return "the sandbox packages are not installed (ki addon install code-mode)"
-    if name == "scip" and not os.environ.get("KI_SCIP_PHP", "").strip() and not shutil.which("scip-php"):
-        return "no scip-php: only ready index.scip files are read"
+    if name == "scip":
+        import lang  # noqa: PLC0415
+        tools = [ix for _, ix in lang.scip_indexers()]
+        if not any((ix.env and os.environ.get(ix.env, "").strip()) or shutil.which(ix.command[0]) for ix in tools):
+            return (f"no SCIP indexer on the PATH ({', '.join(ix.command[0] for ix in tools)}): "
+                    "only ready index files are read")
     return None
 
 

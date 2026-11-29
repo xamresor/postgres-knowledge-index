@@ -21,3 +21,10 @@ code   = ["/path/to/webclient/src"]
 docs   = "/path/to/webclient/docs"
 calls  = ["/path/to/webclient/src"]
 serves = "api"
+
+# Every repository of a GitHub organisation or a GitLab group, listed by `ki sync` (docs/configuration.md).
+# The token comes from the environment (KI_GITHUB_TOKEN / KI_GITLAB_TOKEN), never from this file.
+# [[source]]
+# host    = "github"
+# org     = "acme"
+# include = ["*"]

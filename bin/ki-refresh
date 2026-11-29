@@ -19,6 +19,10 @@
 #   (KI_ROUTES_DIR/*.json and a `routes` that names a .json, .yaml or .yml file) go to logs/heads.txt, also after a failed build: a broken build does not repeat every minute; the next
 #   commit, config change or --force retries it. No heads.txt yet = build.
 # - --force runs `KI_FORCE=1 ki update`: every project and the merged graph are built again.
+# - With `[[source]]` blocks in the config, a tick runs `ki sync` first once KI_SYNC_INTERVAL seconds
+#   (default 3600; 0 = every tick, off = never) passed since the last try (logs/sync.stamp). Its output
+#   goes to logs/sync.log; a failed sync keeps the previous list and the build goes on. A synced
+#   repository is a git project like the others: a new one changes the heads, so the tick builds.
 # - logs/update.log holds the output of the last build; logs/refresh.log one line per build.
 # - With KI_DATABASE_URL set, the refresh lines and the heads are rows in Postgres (bin/pg_state.py: the
 #   tables build_log and state_kv) instead of refresh.log and heads.txt. A refresh line that cannot be
@@ -41,6 +45,7 @@ mkdir -p logs
 export PATH="$HOME/.local/bin:$PATH"
 CFG="$KI_CONFIG/ki.projects.toml"
 STAMP="$KI_DATA/logs/heads.txt"
+SYNCED="$KI_DATA/synced-projects.json"
 WAIT_LOCK="${KI_REFRESH_WAIT_LOCK:-}"
 PG_STATE=""
 [ -z "${KI_DATABASE_URL:-}" ] || PG_STATE="$BIN/pg_state.py"
@@ -81,15 +86,24 @@ busy() {
   exit 75
 }
 
-# Every path of ki.projects.toml (code, docs, routes, calls), read with tomllib like bin/ki does.
+# Every path of ki.projects.toml (code, docs, routes, calls), read with tomllib like bin/ki does, and the
+# synced projects of its [[source]] blocks (`ki sync`).
 # A missing or broken file prints one line "error: ..." on stderr and exits 1, no traceback.
-config_paths() { python3 - "$CFG" <<'PY'
+config_paths() { python3 - "$CFG" "$BIN" "$SYNCED" <<'PY'
 import sys, tomllib
+sys.path.insert(0, sys.argv[2])
+try:
+    import sync_sources    # absent in a trimmed copy of ki-refresh: no synced projects then
+except ImportError:
+    sync_sources = None
 try:
     with open(sys.argv[1], "rb") as fh:
-        projects = tomllib.load(fh).get("project", [])
+        data = tomllib.load(fh)
+    projects = data.get("project", [])
     if not isinstance(projects, list) or not all(isinstance(p, dict) for p in projects):
         raise ValueError("use [[project]] blocks")
+    if sync_sources:
+        projects = projects + sync_sources.synced_projects(data, sys.argv[3])
 except Exception as e:  # noqa: BLE001 - any reason: one line for the logs, not a traceback
     sys.exit(f"error: {sys.argv[1]}: {e}".replace("\n", " "))
 for p in projects:
@@ -153,6 +167,14 @@ inputs() {
   done
 }
 
+# The tokens of the [[source]] hosts reach `git ls-remote` only through a credential helper in GIT_CONFIG_*
+# variables (bin/sync_sources.py git-env); KI_SYNC_DUE=1 when `ki sync` should run on this tick.
+KI_SYNC_DUE=0
+if [ -f "$CFG" ] && [ -f "$BIN/sync_sources.py" ] && tick=$(python3 "$BIN/sync_sources.py" tick "$CFG" "$KI_DATA/logs/sync.stamp" \
+                               "${KI_SYNC_INTERVAL:-3600}" 2>/dev/null); then
+  eval "$tick"
+fi
+
 # A plain tick without a change exits here, before it takes the lock. A tick that held the lock for its
 # check made a --force of the same minute exit busy. A broken config goes on to the locked part, which
 # logs it.
@@ -160,7 +182,7 @@ old_stamp=""
 stamp_rc=0
 if [ "$FORCE" = 0 ]; then old_stamp=$(stamp_read) || stamp_rc=$?; fi
 [ "$stamp_rc" -ne 3 ] || exit 0   # the database is down: no build every minute until it is back
-if [ "$FORCE" = 0 ] && [ "$stamp_rc" -eq 0 ] && paths=$(config_paths 2>/dev/null) \
+if [ "$FORCE" = 0 ] && [ "$KI_SYNC_DUE" = 0 ] && [ "$stamp_rc" -eq 0 ] && paths=$(config_paths 2>/dev/null) \
     && [ "$(printf '%s\n%s' "$(heads)" "$(inputs)")" = "$old_stamp" ]; then
   exit 0
 fi
@@ -183,6 +205,14 @@ if [ -n "$WAIT_LOCK" ] && [ -r "$WAIT_LOCK" ]; then
     exit 0
   fi
   exec 7<&-  # release at once: holding it would make the other process skip its own ticks
+fi
+
+# The project list from the code hosts. A failed sync keeps the previous list: one line in refresh.log,
+# and the build below goes on with what the list holds.
+if [ "$KI_SYNC_DUE" = 1 ]; then
+  sync_rc=0
+  "$BIN/ki" sync >logs/sync.log 2>&1 || sync_rc=$?
+  [ "$sync_rc" -eq 0 ] || refresh_log "$(date '+%F %T') sync exit=$sync_rc: $(grep '^error' logs/sync.log | tail -1)"
 fi
 
 # A broken config: one line in update.log (the admin's Rebuild view) and in refresh.log, and a
