@@ -110,7 +110,10 @@ class ContractStage(unittest.TestCase):
     def test_the_build_makes_an_excluded_collection_per_project(self):
         home, fake = os.path.join(self.tmp.name, "ki"), os.path.join(self.tmp.name, "fakebin")
         log = os.path.join(self.tmp.name, "qmd.log")
-        write(os.path.join(fake, "qmd"), f'#!/bin/sh\necho "$*" >> "{log}"\nexit 0\n')
+        listed = os.path.join(self.tmp.name, "contract-files.log")
+        # the contract stage is temporary (removed when the build ends): the fake qmd lists it when it is added
+        write(os.path.join(fake, "qmd"), f'#!/bin/sh\necho "$*" >> "{log}"\n'
+              f'case "$3" in */contracts/*) ls "$3/contracts" >> "{listed}" ;; esac\nexit 0\n')
         os.chmod(os.path.join(fake, "qmd"), 0o755)
         write(os.path.join(self.docs, "contracts", "sw-web.md"), "the contract")
         write(os.path.join(self.docs, "contracts___private.md"), "PRIVATE")
@@ -120,8 +123,9 @@ class ContractStage(unittest.TestCase):
         p = subprocess.run(["bash", os.path.join(BIN, "ki"), "docs"], env=env, capture_output=True, text=True,
                            timeout=120)
         self.assertEqual(p.returncode, 0, p.stdout[-800:] + p.stderr[-800:])
-        cstage = os.path.join(home, ".docs-contracts", "sw")
-        self.assertEqual(os.listdir(os.path.join(cstage, "contracts")), ["sw-web.md"])
+        cstage = os.path.join(home, ".build-docs", "contracts", "sw")
+        self.assertEqual(Path(listed).read_text().split(), ["sw-web.md"])
+        self.assertFalse(os.path.exists(cstage))
         calls = Path(log).read_text()
         self.assertIn(f"collection add {cstage} --name ki_contracts-sw", calls)
         self.assertIn("collection exclude ki_contracts-sw", calls)

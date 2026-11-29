@@ -86,9 +86,9 @@ what is missing. It listens on `0.0.0.0:8790` inside the container.
 
 | Path in the container | Mode | Holds |
 |---|---|---|
-| `/var/lib/knowledge-index` | read-write, a named volume | the staged code, build logs, the embedding model cache, and the files of the optional pieces (`admins.txt`, `users.json`) |
+| `/var/lib/knowledge-index` | read-write, a named volume | the build cache (per-project graphs, git mirrors of `git` projects), build logs, the embedding model cache, and the files of the optional pieces (`admins.txt`, `users.json`). No copy of your code: a build reads `/code` in place, and its temporary folders are removed when it ends |
 | `/etc/knowledge-index` | read-only | `ki.projects.toml`, `ki.hubs.txt` (the `config/` folder next to the compose file) |
-| `/code/<project>` | read-only | the indexed code, one mount per project (`./code` in the compose file). Mount git checkouts with their `.git`, so `refresh` sees new commits |
+| `/code/<project>` | read-only | the indexed code, one mount per project (`./code` in the compose file). Mount git checkouts with their `.git`, so `refresh` sees new commits. A `git` project needs no mount: the KI fetches it (keys from the environment, for example a mounted SSH agent socket) |
 | `/routes` | read-only | the route tables of the Laravel apps (not in the compose file; add the mount, see below) |
 
 The index itself is in the `ki-pgdata` volume, in Postgres. The `ki-models` volume holds the embedding model.

@@ -210,8 +210,8 @@ class RunCodeOverSocket(unittest.TestCase):
 
 FAKE_GRAPHIFY = r"""#!/bin/sh
 case "$1" in
-  update) mkdir -p "$2/graphify-out"
-          echo '{"directed": true, "multigraph": false, "graph": {}, "nodes": [{"id": "n", "label": "n"}], "links": []}' > "$2/graphify-out/graph.json" ;;
+  update) mkdir -p "${GRAPHIFY_OUT:-$2/graphify-out}"; (cd "$2" && find . -mindepth 1 \( -type f -o -type l \) | sed "s|^\\./||" | LC_ALL=C sort) > "${GRAPHIFY_OUT:-$2/graphify-out}/seen.txt"
+          echo '{"directed": true, "multigraph": false, "graph": {}, "nodes": [{"id": "n", "label": "n"}], "links": []}' > "${GRAPHIFY_OUT:-$2/graphify-out}/graph.json" ;;
 esac
 exit 0
 """

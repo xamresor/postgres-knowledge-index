@@ -11,7 +11,7 @@ Adds nodes/edges (rethought link logic, fixes orphans + builds domain clusters):
   - domain anchors  : one hub per domain, with every member --in_domain--> anchor
 
 Run AFTER graphify clustering/labeling so graphify never strips these custom fields.
-Usage: enrich.py <graph.json> <repos_dir>
+Usage: enrich.py <graph.json> <sources.json | stage dir>   (bin/project_files.py)
 """
 from __future__ import annotations
 

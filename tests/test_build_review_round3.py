@@ -278,8 +278,8 @@ SAFE_GRAPHIFY = r"""#!/bin/sh
 echo "$*" >> "$FAKE_LOG"
 case "$1" in
   --version) echo "graphify 0.0.0-fake" ;;
-  update) mkdir -p "$2/graphify-out"
-          echo '{"directed": true, "multigraph": false, "graph": {}, "nodes": [{"id": "new::n", "label": "n"}], "links": []}' > "$2/graphify-out/graph.json" ;;
+  update) mkdir -p "${GRAPHIFY_OUT:-$2/graphify-out}"; (cd "$2" && find . -mindepth 1 \( -type f -o -type l \) | sed "s|^\\./||" | LC_ALL=C sort) > "${GRAPHIFY_OUT:-$2/graphify-out}/seen.txt"
+          echo '{"directed": true, "multigraph": false, "graph": {}, "nodes": [{"id": "new::n", "label": "n"}], "links": []}' > "${GRAPHIFY_OUT:-$2/graphify-out}/graph.json" ;;
   merge-graphs) first="$2"; while [ "$#" -gt 0 ] && [ "$1" != --out ]; do shift; done; cp "$first" "$2" ;;
 esac
 exit 0
@@ -325,14 +325,21 @@ class KiBuild(unittest.TestCase):
         return log
 
     # 3
-    def test_a_project_that_left_the_config_leaves_repos(self):
-        stale = os.path.join(self.home, "repos", "gone", "src", "old.php")
-        write(stale, "<?php class Old {}\n")
+    def test_a_project_that_left_the_config_leaves_the_cache(self):
+        graphs = os.path.join(self.home, "cache", "graphs")
+        write(os.path.join(graphs, "gone", "graphify-out", "graph.json"), "{}\n")
         outside = os.path.join(self.d, "outside")
         write(os.path.join(outside, "keep.txt"), "x\n")
+        os.symlink(outside, os.path.join(graphs, "link"))
+        # an old stage (before the code was read in place): removed after the first good build
+        # (a stage always held its graphify-out/: that is how the build knows the folder is its own)
+        write(os.path.join(self.home, "repos", "gone", "src", "old.php"), "<?php class Old {}\n")
+        write(os.path.join(self.home, "repos", "gone", "graphify-out", "graph.json"), "{}\n")
         os.symlink(outside, os.path.join(self.home, "repos", "link"))
         self.ok(self.ki())
-        self.assertEqual(sorted(os.listdir(os.path.join(self.home, "repos"))), ["one"])
+        self.assertEqual(sorted(os.listdir(graphs)), ["one"])
+        # the stage goes; a link the KI did not make stays (test_no_source_copy: what is left alone)
+        self.assertEqual(os.listdir(os.path.join(self.home, "repos")), ["link"])
         self.assertTrue(os.path.isfile(os.path.join(outside, "keep.txt")))
 
     # 5 and 14
@@ -343,9 +350,8 @@ class KiBuild(unittest.TestCase):
                     "src/b.js.map", "src/font.woff2"):
             write(os.path.join(app, rel), "secret\n")
         self.ok(self.ki())
-        staged = os.path.join(self.home, "repos", "one", "src")
-        found = {os.path.relpath(os.path.join(dp, f), staged)
-                 for dp, _, fs in os.walk(staged) for f in fs}
+        with open(os.path.join(self.home, "cache", "graphs", "one", "graphify-out", "seen.txt")) as f:
+            found = {x.split("/", 1)[1] for x in f.read().split()}   # what graphify read
         self.assertEqual(found, {"a.py", ".env.example"})
 
     # 7
@@ -360,9 +366,13 @@ class KiBuild(unittest.TestCase):
         os.chmod(locked, 0)
         self.addCleanup(os.chmod, locked, 0o755)
         self.config(f'[[project]]\nname = "p1"\ndocs = "{d1}"\n\n[[project]]\nname = "p2"\ndocs = "{d2}"\n')
-        p = self.ok(self.ki("docs", KI_QMD_BACKEND="none"))
+        seen = os.path.join(self.d, "docs-seen.txt")
+        exe(os.path.join(self.fake, "qmd"), '#!/bin/sh\n[ "$1" = update ] && '
+            '(cd "$KI_HOME/.build-docs/docs" && find . -type f | sort) > "$FAKE_DOCS_SEEN"\nexit 0\n')
+        p = self.ok(self.ki("docs", KI_QMD_BACKEND="none", FAKE_DOCS_SEEN=seen))
         self.assertIn("p1", p.stderr)
-        self.assertTrue(os.path.isfile(os.path.join(self.home, ".docs", "p2", "b.md")))
+        with open(seen) as f:
+            self.assertIn("./p2/b.md", f.read().split())
 
     # 8
     def test_config_checks(self):

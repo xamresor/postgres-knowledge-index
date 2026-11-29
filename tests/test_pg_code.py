@@ -251,13 +251,15 @@ class AddonOff(_Grep):
         self.assertGreater(self.count(), 0)
 
 
-@unittest.skipUnless(os.path.isdir(os.path.join(REAL_KI, "repos")), "no built KI in this checkout")
+@unittest.skipUnless(os.path.isfile(os.path.join(REAL_KI, "cache", "sources.json")), "no built KI in this checkout")
 class RealGrep(_Grep):
     def test_real_repos(self):
+        """The projects of this checkout, read where they live (cache/sources.json of its last build)."""
         import pg_publish
-        repos = os.path.join(REAL_KI, "repos")
-        names = sorted(os.listdir(repos))
-        pg_publish.publish(self.db, repos={n: os.path.join(repos, n) for n in names})
+        import project_files
+        tree = project_files.Tree.open(os.path.join(REAL_KI, "cache", "sources.json"))
+        names = sorted(tree.projects)
+        pg_publish.publish(self.db, repos={n: list(tree.roots(n)) for n in names})
         with mock.patch.object(ki_core, "KI", REAL_KI), \
                 mock.patch.object(ki_core, "PROJECTS", {n: [] for n in names}):
             for args in ({"pattern": "Route::", "limit": 500}, {"pattern": r"\bfunction\s+\w+\(", "limit": 500},

@@ -14,6 +14,34 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+### Changed: no copy of a project in the data folder
+- The code is read where it lives, through one filter: `bin/project_files.py` (the excludes and secret rules of the old
+  rsync line, safe links only, no devices). The build, the enrichers (`enrich`, `link_data`, `link_php_calls`,
+  `link_rationale`, `link_scip`), repo_map's unused scan, code_grep and the code-grep publish into Postgres take files
+  through it. Node paths and ids keep their form (`<folder name>/...`).
+- graphify cannot read a project in place without changing node paths (it drops files whose real path leaves its root,
+  and it takes one root), so it reads a filtered copy in `<data>/.build-src/<name>/` that is removed when graphify ends
+  (also on failure). Its output and cache: `<data>/cache/graphs/<name>/graphify-out` (was `repos/<name>/graphify-out`).
+- Docs go to the doc index from a temporary `<data>/.build-docs/` (Markdown and the text extracted from PDF and office
+  files) that the end of the build removes. PDFs are therefore extracted again on each build that indexes docs.
+- Migration: the old `repos/`, `.docs/` and `.docs-contracts/` are removed after the first build without an error; the
+  graphify output in `repos/<name>/graphify-out` moves to the cache first. `code = [...]` works as before.
+- Fixed: with a listed folder `bootstrap`, `bootstrap/cache/` was copied (the trailing-slash rsync change of the same
+  day); the filter matches the folder's own name again.
+
+### Added: git projects, graph_out, ki add / remove / clean
+- `keep_repo = true` on a `git` project keeps the repository in `<data>/cache/repos/<name>/` between builds (a full
+  clone with its history, for `co-change` and `code_grep`). Off, the mirror holds one commit and no history: a file the
+  repository deleted is not kept. A `https://<token>@host` URL is refused like one with a password.
+- A link inside a project that points at a file the filter leaves out (`notes.php -> .env`) is not read.
+- `<data>/repos` is no longer removed whole: only the old stage folders of the KI go, never a folder with a `.git`.
+- `git = "<url>"` and `branch` in `ki.projects.toml`: a bare mirror in `<data>/cache/git/<name>.git`, a `git archive`
+  checkout for the build only, keys only from the environment (a URL with a password is refused). `ki-refresh` asks the
+  remote with `git ls-remote`. With the add-on code-grep on, a checkout stays in `<data>/cache/code-grep/<name>/`.
+- `graph_out = "data" | "project"` (default `data`, or `KI_GRAPH_OUT`): `project` writes that project's own graphify
+  result into `<project>/graphify-out` (and nothing else there); a read-only project fails loudly.
+- `ki add <path | url> [name]`, `ki remove <name>`, `ki clean`. Test: `tests/test_no_source_copy.py`.
+
 ### Added: the server ships its skills (Skills over MCP)
 - `bin/mcp_skills.py`: both transports (`ki-mcp`, `ki-http`/`ki-api`) answer `skills/list`, `skills/get`, `resources/list`
   and `resources/read` on `skill://<name>/...` (extension `io.modelcontextprotocol/skills`, MCP 2026-07-28), and declare

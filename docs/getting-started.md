@@ -26,6 +26,10 @@ Short on time? [Let your agent install it](agent-setup.md): one page, one task.
    calls  = ["/code/web/src"]      # its API calls are linked to ...
    serves = "api"                  # ... the controllers of this project
    ```
+   A project can also come from git: `git = "git@example.com:team/api.git"` with folders relative to the
+   repository; the key comes from the environment (SSH agent or credential helper). `ki add <path | url>` writes
+   the block for you. The KI reads your code where it is and keeps no copy of it
+   ([configuration](configuration.md#the-project-file-ki-projects-toml)).
 3. **Build:** `docker compose -f compose.postgres.yml exec ki ki build` (a few minutes the first time).
 4. **Connect your agent** to `http://127.0.0.1:8899/mcp` with the header `Authorization: Bearer <KI_API_TOKEN>`,
    for example `claude mcp add --transport http ki http://127.0.0.1:8899/mcp --header "Authorization: Bearer $KI_TOKEN"`,

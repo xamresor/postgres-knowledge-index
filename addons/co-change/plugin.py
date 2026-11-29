@@ -65,6 +65,16 @@ def _code_dirs(core) -> dict[str, list[str]]:
         code = re.search(r"(?m)^\s*code\s*=\s*(.+)$", block)
         if name and code:
             out[name.group(1)] = [os.path.normpath(p) for p in re.findall(r'"([^"]+)"', code.group(1).split("#", 1)[0])]
+    # A git project names its folders relative to the repository. With `keep_repo` the build writes where
+    # the repository lives into <data>/cache/sources.json: take the folders from there.
+    try:
+        with open(os.path.join(core.KI, "cache", "sources.json"), encoding="utf-8") as f:
+            kept = json.load(f).get("projects") or {}
+    except (OSError, ValueError):
+        kept = {}
+    for project, dirs in kept.items():
+        if not any(os.path.isabs(p) for p in out.get(project, [])):
+            out[project] = [os.path.normpath(p) for _base, p in dirs]
     return out
 
 

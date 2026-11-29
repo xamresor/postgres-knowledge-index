@@ -172,25 +172,23 @@ def read(path: str, root: str | None = None) -> str | None:
     return graph_io.read_source(path, root)
 
 
-def declared_tables(repos_dir: str) -> dict[tuple[str, str], str]:
-    """(repo, class name) -> table, scanned from staged model files (`protected $table = '…'`).
-    `repos_dir/<repo>/...` is the staged code of one project: two projects with a `User` model
-    keep their own tables."""
+def declared_tables(tree) -> dict[tuple[str, str], str]:
+    """(repo, class name) -> table, scanned from model files (`protected $table = '…'`). `tree` is a
+    bin/project_files.py Tree (or a path it opens): two projects with a `User` model keep their own
+    tables."""
+    import project_files  # noqa: PLC0415
+    if isinstance(tree, str):
+        tree = project_files.Tree.open(tree)
     tables: dict[tuple[str, str], str] = {}
-    for dirpath, _, files in os.walk(repos_dir):
-        if not is_model_dir(dirpath):
+    for repo, sf, path, root in tree.files(EXTENSIONS):
+        if not is_model_dir("/" + repo + "/" + os.path.dirname(sf)):
             continue
-        for filename in files:
-            if not filename.endswith(EXTENSIONS):
-                continue
-            path = os.path.join(dirpath, filename)
-            text = read(path, graph_io.staged_root(path, repos_dir))
-            if text is None:
-                continue
-            table, cls = TABLE_PROP.search(text), CLASS_ANYWHERE.search(text)
-            if table and cls:
-                repo = os.path.relpath(path, repos_dir).replace(os.sep, "/").split("/", 1)[0]
-                tables[(repo, cls.group(1))] = table.group(1)
+        text = read(path, root)
+        if text is None:
+            continue
+        table, cls = TABLE_PROP.search(text), CLASS_ANYWHERE.search(text)
+        if table and cls:
+            tables[(repo, cls.group(1))] = table.group(1)
     return tables
 
 

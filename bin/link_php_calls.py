@@ -16,15 +16,15 @@ The rule is local and cheap, no type inference:
     enclosing method to the method of that class (or interface) when the graph has it.
 Edges are INFERRED (the type is the declared one; a subclass or a reassigned variable is not seen).
 
-Usage: link_php_calls.py <graph.json> <repos_dir>
+Usage: link_php_calls.py <graph.json> <sources.json | stage dir>   (bin/project_files.py)
 """
 from __future__ import annotations
 
-import os
 import re
 import sys
 
 import graph
+import project_files
 
 TYPE = r"\??\\?([A-Z][\w\\]*)"
 PARAM_RE = re.compile(TYPE + r"\s+&?(?:\.\.\.)?\$(\w+)")
@@ -58,7 +58,9 @@ def _signature(text: str, start: int) -> str:
     return ""
 
 
-def link(g: dict, repos_dir: str) -> int:
+def link(g: dict, repos_dir) -> int:
+    """`repos_dir`: a bin/project_files.py Tree, or a path it opens (sources.json or a stage folder)."""
+    tree = repos_dir if isinstance(repos_dir, project_files.Tree) else project_files.Tree.open(repos_dir)
     nodes = graph.nodes(g)
     links = g["links"]
     by_id = {n["id"]: n for n in nodes}
@@ -93,8 +95,7 @@ def link(g: dict, repos_dir: str) -> int:
 
     added = 0
     for (repo, f), starts in per_file.items():
-        path = os.path.join(repos_dir, repo, f)
-        text = graph.read_source(path, os.path.join(repos_dir, repo))
+        text = tree.read(repo, f)
         if text is None:
             continue
         starts.sort()

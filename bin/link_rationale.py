@@ -7,15 +7,15 @@ Comments that explain WHY code is the way it is — `NOTE:`, `WHY:`, `HACK:`, `S
 deliberately skipped — they are work items, not rationale, and would flood the graph.
 
 Run AFTER enrich.py (wants node types/domains in place). Usage:
-  link_rationale.py <graph.json> <repos_dir>
+  link_rationale.py <graph.json> <sources.json | stage dir>   (bin/project_files.py)
 """
 from __future__ import annotations
 
-import os
 import re
 import sys
 
 import graph
+import project_files
 import lang
 
 MARKERS = ("NOTE", "WHY", "HACK", "SECURITY", "RATIONALE")
@@ -52,55 +52,49 @@ def main() -> int:
             filenode_by_file.setdefault(key, n["id"])
         meta[n["id"]] = n
 
-    def attach_for(fp: str) -> str | None:
-        key = graph.repo_file(fp, repos_dir)
+    def attach_for(key: tuple[str, str]) -> str | None:
         for table in (classnode_by_file, anyclass_by_file, filenode_by_file):
             if key in table:
                 return table[key]
         return None
 
     nodes, edges, skipped = [], [], 0
-    for dp, _, files in os.walk(repos_dir):
-        for fn in files:
-            if not fn.endswith(EXTS):
-                continue
-            fp = os.path.join(dp, fn)
-            # Not a device, a pipe or a link out of the project; at most graph.MAX_SOURCE_BYTES.
-            text = graph.read_source(fp, graph.staged_root(fp, repos_dir))
-            if text is None:
-                continue
-            lines = text.splitlines()
-            hits = []
-            for i, line in enumerate(lines, 1):
-                m = COMMENT_RE.search(line)
-                if m:
-                    hits.append((i, m.group(1).upper(), m.group(2).strip().rstrip("*/ ")))
-            if not hits:
-                continue
-            if len(hits) > MAX_PER_FILE:
-                skipped += len(hits) - MAX_PER_FILE
-                hits = hits[:MAX_PER_FILE]
-            tgt = attach_for(fp)
-            if not tgt:
-                skipped += len(hits)
-                continue
-            host = meta[tgt]
-            rel = os.path.relpath(fp, repos_dir)
-            sf = graph.repo_file(fp, repos_dir)[1]   # the path inside the repo, as code nodes have it
-            for i, marker, text in hits:
-                label = f"{marker}: {text}"
-                if len(label) > MAX_LABEL:
-                    label = label[: MAX_LABEL - 1] + "…"
-                rid = f"rationale::{rel}:L{i}"
-                nodes.append({"id": rid, "label": label, "type": "rationale",
-                              "marker": marker, "domain": host.get("domain", "misc"),
-                              "repo": host.get("repo", "misc"),
-                              "source_file": sf, "source_location": f"L{i}",
-                              "community": host.get("community")})
-                # EXTRACTED: the comment text and its file are literal; only the class-vs-file
-                # attach point involves a (same-file) heuristic
-                edges.append({"source": rid, "target": tgt, "relation": "explains",
-                              "confidence": "EXTRACTED", "weight": 0.5})
+    for repo, sf, fp, root in project_files.Tree.open(repos_dir).files(EXTS):
+        # Not a device, a pipe or a link out of the project; at most graph.MAX_SOURCE_BYTES.
+        text = graph.read_source(fp, root)
+        if text is None:
+            continue
+        lines = text.splitlines()
+        hits = []
+        for i, line in enumerate(lines, 1):
+            m = COMMENT_RE.search(line)
+            if m:
+                hits.append((i, m.group(1).upper(), m.group(2).strip().rstrip("*/ ")))
+        if not hits:
+            continue
+        if len(hits) > MAX_PER_FILE:
+            skipped += len(hits) - MAX_PER_FILE
+            hits = hits[:MAX_PER_FILE]
+        tgt = attach_for((repo, sf))
+        if not tgt:
+            skipped += len(hits)
+            continue
+        host = meta[tgt]
+        rel = f"{repo}/{sf}"   # the old stage path <repo>/<source_file>: rationale ids keep their form
+        for i, marker, text in hits:
+            label = f"{marker}: {text}"
+            if len(label) > MAX_LABEL:
+                label = label[: MAX_LABEL - 1] + "…"
+            rid = f"rationale::{rel}:L{i}"
+            nodes.append({"id": rid, "label": label, "type": "rationale",
+                          "marker": marker, "domain": host.get("domain", "misc"),
+                          "repo": host.get("repo", "misc"),
+                          "source_file": sf, "source_location": f"L{i}",
+                          "community": host.get("community")})
+            # EXTRACTED: the comment text and its file are literal; only the class-vs-file
+            # attach point involves a (same-file) heuristic
+            edges.append({"source": rid, "target": tgt, "relation": "explains",
+                          "confidence": "EXTRACTED", "weight": 0.5})
 
     g["nodes"] = N + nodes
     g["links"] = L + edges

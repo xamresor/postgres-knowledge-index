@@ -4,7 +4,8 @@
 #
 # Usage: bin/ki-refresh [--force]
 #
-# - The git checkouts come from the absolute paths in ki.projects.toml.
+# - The git checkouts come from the absolute paths in ki.projects.toml. A git project (`git = "<url>"`)
+#   is asked with `git ls-remote <url> <branch>`: its new commit triggers the build, no checkout needed.
 # - One build at a time: a flock on <data>/logs/update.lock (bin/ki takes the same lock). A tick during a
 #   build exits 0 at once. A tick that finds no change exits before it takes the lock, so it never
 #   blocks a --force that starts at the same minute.
@@ -92,6 +93,11 @@ try:
 except Exception as e:  # noqa: BLE001 - any reason: one line for the logs, not a traceback
     sys.exit(f"error: {sys.argv[1]}: {e}".replace("\n", " "))
 for p in projects:
+    if isinstance(p.get("git"), str) and p["git"]:
+        # a git project: its remote and branch; heads() asks the remote with `git ls-remote`
+        b = p.get("branch") if isinstance(p.get("branch"), str) else ""
+        print(f"git\t{p['git']}\t{b or 'HEAD'}")
+        continue
     for k in ("code", "docs", "routes", "calls"):
         v = p.get(k) or []
         for x in [v] if isinstance(v, str) else v:
@@ -104,8 +110,14 @@ PY
 paths=""
 
 heads() {
-  local p top
-  printf '%s\n' "$paths" | while read -r p; do
+  local p top kind url ref sha
+  # Git projects: the commit the remote names for the branch, asked without a checkout. Keys only from
+  # the environment; git never prompts here. An unreachable remote reads "unknown".
+  printf '%s\n' "$paths" | { grep $'^git\t' || true; } | while IFS=$'\t' read -r kind url ref; do
+    sha=$(GIT_TERMINAL_PROMPT=0 timeout 60 git ls-remote -- "$url" "$ref" 2>/dev/null | awk 'NR==1{print $1}')
+    echo "git $url $ref ${sha:-unknown}"
+  done
+  printf '%s\n' "$paths" | { grep -v $'^git\t' || true; } | while read -r p; do
     [ -d "$p" ] || continue
     top=$(git -C "$p" rev-parse --show-toplevel 2>/dev/null) || continue
     echo "$top"
@@ -130,7 +142,7 @@ inputs() {
   # a `routes` that names a ready .json table, anywhere (the git checkouts above skip a file). Its
   # content hash: size and mtime miss two versions of one size written in one second. A table over
   # 64 MB is not hashed every minute: size, inode and the mtime in nanoseconds.
-  printf '%s\n' "$paths" | while read -r f; do
+  printf '%s\n' "$paths" | { grep -v $'^git\t' || true; } | while read -r f; do
     if [ "${f%.json}" != "$f" ] && [ -f "$f" ]; then
       if [ "$(stat -c '%s' "$f")" -le 67108864 ]; then
         echo "routes $f $(sha256sum <"$f" | cut -d' ' -f1)"

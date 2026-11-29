@@ -7,9 +7,9 @@ sees a call through a typed property or an interface that the AST graph misses. 
 Laravel API (2026-11-20) found 125 cross-file method calls with `scip-php` and 40 in the AST graph.
 
 What this step does, for each project, when the add-on is on:
-  1. Get an `index.scip`: reuse the last run's index when the staged code did not change
-     (`<data>/scip/<project>.scip.key`), else run the indexer on the staged copy under
-     `repos/<project>` (PHP only, `KI_SCIP_PHP` or `scip-php` on the PATH), else take a ready index
+  1. Get an `index.scip`: reuse the last run's index when the code did not change
+     (`<data>/scip/<project>.scip.key`), else run the indexer on a filtered copy of the code that is
+     removed after the run (PHP only, `KI_SCIP_PHP` or `scip-php` on the PATH), else take a ready index
      (`<data>/scip/<project>.scip` or `index.scip` in the project root), else skip the project.
   2. Decode the protobuf with the standard library (only the fields used here).
   3. Map each method symbol to the graph's method node in the same file (by name, then line).
@@ -19,7 +19,7 @@ What this step does, for each project, when the add-on is on:
 
 It runs before bin/link_php_calls.py, so the INFERRED typed-call linker does not repeat these edges.
 
-Usage: link_scip.py <graph.json> <repos_dir> [<project>=<project root> ...]
+Usage: link_scip.py <graph.json> <sources.json | stage dir> [<project>=<project root> ...]
 """
 from __future__ import annotations
 import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
@@ -319,12 +319,12 @@ def _stat_line(path: str) -> str:
     return f"{st.st_size} {int(st.st_mtime)}"
 
 
-def _index_key(staged: str) -> str | None:
-    """What a fresh index depends on: the project's staged-code manifest (bin/ki writes it after a
-    good graphify run) and the indexer command. None when there is no manifest or no indexer."""
+def _index_key(manifest_file: str) -> str | None:
+    """What a fresh index depends on: the project's code manifest (bin/ki writes it after a good
+    graphify run) and the indexer command. None when there is no manifest or no indexer."""
     cmd = _php_indexer()
     try:
-        with open(os.path.join(staged, "graphify-out", ".ki-manifest"), encoding="utf-8") as fh:
+        with open(manifest_file, encoding="utf-8") as fh:
             manifest = fh.read().strip()
     except OSError:
         return None
@@ -345,17 +345,43 @@ def store_is_derived(store: str) -> bool:
         return False
 
 
-def find_index(name: str, root: str, repos_dir: str) -> tuple[str | None, str]:
+def _indexed(name: str, root: str, tree, store: str) -> bool:
+    """Run the indexer on the project's code. The indexer writes into the folder it reads, so it gets a
+    filtered copy (bin/project_files.py) under <data>/.build-src/, removed when it ends. A legacy stage
+    folder is indexed in place."""
+    folders = tree.roots(name)
+    if not folders or not root:
+        return False
+    if folders[0][0] is None:   # an old stage folder <dir>/<project>
+        return run_php_indexer(folders[0][1], root, store)
+    import project_files  # noqa: PLC0415
+    tmp = os.path.join(tree.data_dir, ".build-src", f".scip-{name}")
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        files, errors = project_files.stage(tmp, [f for _, f in folders])
+        return bool(files) and not errors and run_php_indexer(tmp, root, store)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def find_index(name: str, root: str, repos_dir) -> tuple[str | None, str]:
     """The index file for a project and where it came from: the last run, a fresh run, the store or
-    the root. A project whose staged code did not change since the last run is not indexed again."""
-    store = os.path.join(os.path.dirname(os.path.abspath(repos_dir)), "scip", f"{name}.scip")
-    staged = os.path.join(repos_dir, name)
-    key = _index_key(staged) if os.path.isdir(staged) and root else None
+    the root. A project whose code did not change since the last run is not indexed again.
+    `repos_dir`: sources.json or a stage folder (bin/project_files.py), or a Tree."""
+    import project_files  # noqa: PLC0415
+    tree = repos_dir if isinstance(repos_dir, project_files.Tree) else project_files.Tree.open(repos_dir)
+    store = os.path.join(tree.data_dir, "scip", f"{name}.scip")
+    folders = tree.roots(name)
+    if folders and folders[0][0] is None:
+        manifest = os.path.join(folders[0][1], "graphify-out", ".ki-manifest")
+    else:
+        manifest = os.path.join(tree.data_dir, "cache", "graphs", name, "graphify-out", ".ki-manifest")
+    key = _index_key(manifest) if folders and root else None
     if key and store_is_derived(store):
         with open(store + ".key", encoding="utf-8") as fh:
             if fh.read().splitlines()[0] == key:
                 return store, "cached"
-    if os.path.isdir(staged) and root and run_php_indexer(staged, root, store):
+    if _indexed(name, root, tree, store):
         if key:
             with open(store + ".key", "w", encoding="utf-8") as fh:
                 fh.write(f"{key}\n{_stat_line(store)}\n")

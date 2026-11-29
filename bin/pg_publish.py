@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Publish a finished build into Postgres: the graph, the contract indexes, the route tables and the
-staged code, in one transaction.
+"""Publish a finished build into Postgres: the graph, the contract indexes, the route tables and (with
+the add-on code-grep) the code text, in one transaction.
 
 Why this module exists
 ----------------------
-bin/ki builds in files (graph.json and the JSON indexes in graphify-out/, routes.<project>.json and
-repos/<project> in the data folder). The file backend serves those files. With KI_DATABASE_URL the
+bin/ki builds in files (graph.json and the JSON indexes in graphify-out/, routes.<project>.json in the
+data folder); the code is read where it lives (`--sources`, bin/project_files.py). The file backend serves those files. With KI_DATABASE_URL the
 last step of the build copies them into the database here. Everything goes in one transaction: a
 reader sees the previous build or the new one, and a failed publish (a broken file, a lost
 connection) leaves the previous build in place.
@@ -13,7 +13,7 @@ connection) leaves the previous build in place.
 A publish whose input signature (`--sig`, bin/ki's post-manifest) equals the last published one is
 skipped, so a build that found nothing changed costs one query.
 
-CLI: pg_publish.py [--graph G] [--out DIR] [--routes P=FILE ...] [--repos P=DIR ...] [--sig S]
+CLI: pg_publish.py [--graph G] [--out DIR] [--routes P=FILE ...] [--repos P=DIR ...] [--sources FILE] [--sig S]
 """
 from __future__ import annotations
 import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
@@ -96,13 +96,19 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--out", help="the folder with contracts.json, connections.json, problems.json")
     ap.add_argument("--routes", nargs="*", default=None, metavar="P=FILE")
     ap.add_argument("--repos", nargs="*", default=None, metavar="P=DIR")
+    ap.add_argument("--sources", help="bin/project_files.py sources.json: the code read where it lives")
     ap.add_argument("--sig", help="the build's input signature; an equal one is not published again")
     a = ap.parse_args(argv)
+    repos = _pairs(a.repos, "repos") if a.repos is not None else None
+    if a.sources:
+        import project_files  # noqa: PLC0415
+        tree = project_files.Tree.open(a.sources)
+        repos = {**(repos or {}), **{n: list(tree.roots(n)) for n in tree.projects}}
     db = pg.connect()
     pg.migrate(db)
     done = publish(db, graph=a.graph, out=a.out,
                    routes=_pairs(a.routes, "routes") if a.routes is not None else None,
-                   repos=_pairs(a.repos, "repos") if a.repos is not None else None, sig=a.sig)
+                   repos=repos, sig=a.sig)
     print("    postgres: " + json.dumps(done, sort_keys=True))
     return 0
 

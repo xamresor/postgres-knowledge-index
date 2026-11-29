@@ -40,6 +40,9 @@ rebuilds the index when a repository gets a new commit. You need Docker with Doc
 docker compose -f compose.postgres.yml up -d
 ```
 
+Projects are attached by a path or by git (`ki add <path | url>`). The KI reads the code where it lives and
+keeps no copy: its data folder holds only the index and a rebuildable cache.
+
 The first build runs by itself. The MCP server answers on `http://127.0.0.1:8899/mcp` with the token from `.env`.
 Every step and file: [Getting started](docs/getting-started.md). Or let your agent do it in one task:
 [docs/agent-setup.md](docs/agent-setup.md).

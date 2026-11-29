@@ -51,12 +51,12 @@ GRAPHIFY = r"""#!/bin/sh
 echo "$*" >> "$FAKE_LOG"
 case "$1" in
   --version) echo "graphify 0.0.0-fake" ;;
-  update) mkdir -p "$2/graphify-out"
-          echo '{"directed": true, "multigraph": false, "graph": {}, "nodes": [{"id": "new::n", "label": "n"}], "links": []}' > "$2/graphify-out/graph.json" ;;
+  update) mkdir -p "${GRAPHIFY_OUT:-$2/graphify-out}"; (cd "$2" && find . -mindepth 1 \( -type f -o -type l \) | sed "s|^\\./||" | LC_ALL=C sort) > "${GRAPHIFY_OUT:-$2/graphify-out}/seen.txt"
+          echo '{"directed": true, "multigraph": false, "graph": {}, "nodes": [{"id": "new::n", "label": "n"}], "links": []}' > "${GRAPHIFY_OUT:-$2/graphify-out}/graph.json" ;;
   merge-graphs) first="$2"; while [ "$#" -gt 0 ] && [ "$1" != --out ]; do shift; done; cp "$first" "$2" ;;
   cluster-only) [ -f "$KI_HOME/graphify-out/graph.json" ] && cp "$KI_HOME/graphify-out/graph.json" "$FAKE_SEEN"
                 [ -n "$FAKE_FAIL" ] && exit 1
-                out="$2/graphify-out"
+                out="${GRAPHIFY_OUT:-$2/graphify-out}"
                 while [ "$#" -gt 0 ]; do [ "$1" = --graph ] && out=$(dirname "$2"); shift; done
                 echo report > "$out/GRAPH_REPORT.md" ;;
 esac

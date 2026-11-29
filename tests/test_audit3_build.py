@@ -62,8 +62,8 @@ GRAPHIFY = r"""#!/bin/sh
 echo "$*" >> "$FAKE_LOG"
 case "$1" in
   --version) echo "graphify 0.0.0-fake" ;;
-  update) mkdir -p "$2/graphify-out"
-          echo '{"directed": true, "multigraph": false, "graph": {}, "nodes": [{"id": "new::n", "label": "n"}], "links": []}' > "$2/graphify-out/graph.json" ;;
+  update) mkdir -p "${GRAPHIFY_OUT:-$2/graphify-out}"; (cd "$2" && find . -mindepth 1 \( -type f -o -type l \) | sed "s|^\\./||" | LC_ALL=C sort) > "${GRAPHIFY_OUT:-$2/graphify-out}/seen.txt"
+          echo '{"directed": true, "multigraph": false, "graph": {}, "nodes": [{"id": "new::n", "label": "n"}], "links": []}' > "${GRAPHIFY_OUT:-$2/graphify-out}/graph.json" ;;
   merge-graphs) first="$2"; while [ "$#" -gt 0 ] && [ "$1" != --out ]; do shift; done; cp "$first" "$2" ;;
 esac
 exit 0
@@ -139,7 +139,8 @@ class FailedCopyKeepsTheStage(KiCase):
         if os.geteuid() == 0:
             self.skipTest("root reads every file")
         self.ok(self.ki())
-        staged = os.path.join(self.home, "repos", "one", "src", "a.py")
+        graph = os.path.join(self.home, "cache", "graphs", "one", "graphify-out", "graph.json")
+        before = read(graph)
         write(os.path.join(self.src, "a.py"), "x = 2  # changed\n")
         locked = os.path.join(self.src, "b.py")
         write(locked, "y = 1\n")
@@ -147,18 +148,18 @@ class FailedCopyKeepsTheStage(KiCase):
         self.addCleanup(os.chmod, locked, 0o644)
         p = self.ki()
         self.assertNotEqual(p.returncode, 0)
-        self.assertIn("copying", p.stderr)
-        self.assertEqual(read(staged), "x = 1\n")             # the old copy, not a partial new one
-        self.assertEqual([n for n in os.listdir(os.path.join(self.home, "repos")) if n != "one"], [])
+        self.assertIn("reading", p.stderr)
+        self.assertIn("kept the previous graph", p.stderr)
+        self.assertEqual(read(graph), before)                  # the previous graph, not one of a partial read
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".build-src")))   # no copy left behind
         os.chmod(locked, 0o644)
         p = self.ok(self.ki())
         self.assertNotIn("unchanged — graph kept", p.stdout)
-        self.assertEqual(read(staged), "x = 2  # changed\n")
         self.assertTrue(any(c.startswith("update") for c in self.calls()))
 
-    def test_the_graphify_cache_survives_the_swap(self):
+    def test_the_graphify_cache_survives_a_rebuild(self):
         self.ok(self.ki())
-        cache = os.path.join(self.home, "repos", "one", "graphify-out", "cache.marker")
+        cache = os.path.join(self.home, "cache", "graphs", "one", "graphify-out", "cache.marker")
         write(cache, "x\n")
         write(os.path.join(self.src, "a.py"), "x = 3\n")
         self.ok(self.ki())
@@ -175,8 +176,8 @@ class StagingLinks(KiCase):
         os.symlink("a.py", os.path.join(self.src, "inside.py"))
         os.mkfifo(os.path.join(self.src, "pipe.php"))
         self.ok(self.ki())
-        staged = os.path.join(self.home, "repos", "one", "src")
-        names = set(os.listdir(staged))
+        with open(os.path.join(self.home, "cache", "graphs", "one", "graphify-out", "seen.txt")) as f:
+            names = {x.split("/", 1)[1] for x in f.read().split()}   # what graphify read
         self.assertNotIn("block.php", names)
         self.assertNotIn("leak.php", names)
         self.assertNotIn("pipe.php", names)

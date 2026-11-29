@@ -139,8 +139,8 @@ class StagingAWholeAppFolder(unittest.TestCase):
         p = subprocess.run(["bash", os.path.join(BIN, "ki"), "graph"], env=self.env, capture_output=True,
                            text=True, timeout=120)
         self.assertEqual(p.returncode, 0, p.stdout[-800:] + p.stderr[-800:])
-        root = os.path.join(self.home, "repos", "one", "app")
-        return {os.path.relpath(os.path.join(dp, f), root) for dp, _, fs in os.walk(root) for f in fs}
+        with open(os.path.join(self.home, "cache", "graphs", "one", "graphify-out", "seen.txt")) as f:
+            return {x.split("/", 1)[1] for x in f.read().split()}   # what graphify read, below app/
 
     def test_without_a_trailing_slash(self):
         self.assertEqual(self.staged(self.app), {"a.php", ".env.example"})

@@ -101,15 +101,33 @@ def clear(db) -> int:
     return n
 
 
-def publish(db, roots: dict[str, str]) -> dict[str, int]:
-    """Make `code_files` hold the files under each root (project -> folder). Only changed files are
-    read; a project not in `roots` is removed. Runs inside the caller's transaction. -> counts."""
+def scan_folders(folders: list[tuple[str, str]]) -> dict[str, tuple[int, float, str]]:
+    """`scan` over a project's code folders read where they live: the files bin/project_files.py keeps,
+    as `<folder name>/...` (the paths of the old stage). Links are skipped, as `scan` skips them."""
+    import project_files  # noqa: PLC0415
+    out = {}
+    for base, folder in folders:
+        for rel, p, kind in project_files.walk(folder, base):
+            if kind == "link" or _never_shown(rel):
+                continue
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            out[rel] = (st.st_size, st.st_mtime, p)
+    return out
+
+
+def publish(db, roots: dict) -> dict[str, int]:
+    """Make `code_files` hold the files of each project: project -> a folder laid out like the old stage
+    (`scan`), or a list of (folder name, code folder) read in place (`scan_folders`). Only changed files
+    are read; a project not in `roots` is removed. Runs inside the caller's transaction. -> counts."""
     stats = {"written": 0, "removed": 0, "kept": 0}
     db.execute("DELETE FROM code_files WHERE project <> ALL (%s)", (sorted(roots),))
     for project, root in sorted(roots.items()):
         have = {p: (s, m) for p, s, m in db.execute(
             "SELECT path, size, mtime FROM code_files WHERE project = %s", (project,))}
-        found = scan(root) if os.path.isdir(root) else {}
+        found = scan_folders(root) if isinstance(root, list) else scan(root) if os.path.isdir(root) else {}
         gone = [p for p in have if p not in found]
         if gone:
             db.execute("DELETE FROM code_files WHERE project = %s AND path = ANY (%s)", (project, gone))

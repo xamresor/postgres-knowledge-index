@@ -489,10 +489,28 @@ def graph_routes(args: dict, allowed: set[str] | None) -> str:
 GREP_MAX, GREP_TIMEOUT = 500, 20
 
 
+def code_roots(names) -> dict[str, list[tuple[str | None, str]]]:
+    """Where the code of each project lives for code_grep and the unused scan: <data>/cache/sources.json
+    (written by each build; a git project only while the add-on code-grep keeps its checkout), else the
+    stage folders of an older build (<data>/repos/<project>). -> project -> [(folder name, folder)];
+    folder name None = an old stage folder searched as it is."""
+    import project_files  # noqa: PLC0415
+    src = os.path.join(KI, "cache", "sources.json")
+    if os.path.isfile(src):
+        try:
+            tree = project_files.Tree.open(src)
+        except (OSError, ValueError):
+            tree = None
+        if tree is not None:
+            return {n: [(b, f) for b, f in tree.roots(n) if os.path.isdir(f)] for n in names
+                    if any(os.path.isdir(f) for _, f in tree.roots(n))}
+    return {n: [(None, os.path.join(KI, "repos", n))] for n in names if os.path.isdir(os.path.join(KI, "repos", n))}
+
+
 def code_grep(args: dict, allowed: set[str] | None) -> str:
-    """Exact text search over the indexed code (the staged copies under <data>/repos), for what the
-    graph does not hold: config keys, SQL, error messages, strings, comments. ripgrep when installed,
-    else grep -E. Only the projects the caller may see are searched."""
+    """Exact text search over the indexed code, read where it lives (bin/project_files.py keeps the same
+    files as the build), for what the graph does not hold: config keys, SQL, error messages, strings,
+    comments. ripgrep when installed, else grep -E. Only the projects the caller may see are searched."""
     pattern = str(args["pattern"])
     if not pattern or len(pattern) > 500:
         raise ToolError("code_grep: 'pattern' must be 1-500 characters")
@@ -500,7 +518,7 @@ def code_grep(args: dict, allowed: set[str] | None) -> str:
     names = sorted(PROJECTS) if projects is None else sorted(projects)
     if pg_backend.on():
         return _code_grep_pg(args, pattern, names, label)
-    roots = [(n, os.path.join(KI, "repos", n)) for n in names if os.path.isdir(os.path.join(KI, "repos", n))]
+    roots = code_roots(names)
     if not roots:
         return f"[projects: {label}]\n\n(no indexed code for these projects)"
     limit = max(1, min(int(args.get("limit") or 50), GREP_MAX))
@@ -525,9 +543,29 @@ def code_grep(args: dict, allowed: set[str] | None) -> str:
         if args.get("ignore_case"):
             cmd.append("-i")
     path_glob = glob if glob and "/" in glob and not rg else ""
+    import project_files  # noqa: PLC0415
     lines: list[str] = []
-    for name, root in roots:
-        timed_out = _grep_root([*cmd, "--", "."], root, name, path_glob, lines, limit)
+    for name, folders in sorted(roots.items()):
+        timed_out = False
+        # Folders in the order of their names, as one sorted tree would give them (and as the Postgres
+        # backend sorts): with a limit, the config's order would cut other lines.
+        for base, folder in sorted(folders, key=lambda bf: (bf[0] or "").encode("utf-8", "surrogateescape")):
+            if base is None:   # an old stage folder
+                timed_out = _grep_root([*cmd, "--", "."], folder, name, path_glob, lines, limit) or timed_out
+            else:
+                # Run in the folder above the code folder with the folder's name as the path: the answer
+                # names files `<folder name>/...`, as the graph does. The filter's names are left out by
+                # the tool (fast) and every line is checked against the filter (exact).
+                if rg:
+                    extra = ["--no-ignore-vcs", "--no-ignore-parent"] + [
+                        x for n in sorted(project_files.EXCLUDE_NAMES) for x in ("-g", f"!{n}")]
+                else:
+                    extra = [f"--exclude-dir={n}" for n in sorted(project_files.EXCLUDE_NAMES)]
+                timed_out = _grep_root([*cmd, *extra, "--", base], os.path.dirname(folder.rstrip("/")) or "/",
+                                       name, path_glob, lines, limit,
+                                       keep=lambda path: not project_files.excluded(path.split("/"))) or timed_out
+            if len(lines) >= limit:
+                break
         if timed_out:
             lines.append(f"{name}: (search timed out: narrow the pattern or add 'glob')")
         if len(lines) >= limit:
@@ -573,7 +611,8 @@ def _grep_hidden(path: str) -> bool:
     return ("/" + path).find("/bootstrap/cache/") >= 0 or os.path.basename(path).startswith(".env")
 
 
-def _grep_root(cmd: list[str], root: str, name: str, path_glob: str, lines: list[str], limit: int) -> bool:
+def _grep_root(cmd: list[str], root: str, name: str, path_glob: str, lines: list[str], limit: int,
+               keep=None) -> bool:
     """Add the matches under `root` to `lines` until `limit`; reading stops there and the process is
     stopped. -> True when the search timed out. A bad pattern is a ToolError."""
     stopped = threading.Event()
@@ -592,7 +631,7 @@ def _grep_root(cmd: list[str], root: str, name: str, path_glob: str, lines: list
             for ln in proc.stdout:
                 path, _, rest = ln.rstrip("\n").partition(":")
                 path = path.removeprefix("./")
-                if _grep_hidden(path):
+                if _grep_hidden(path) or (keep is not None and not keep(path)):
                     continue
                 if path_glob and not fnmatch.fnmatch(path, path_glob.removeprefix("./")):
                     continue
@@ -669,7 +708,7 @@ def repo_map(args: dict, allowed: set[str] | None) -> str:
             found = {str(k): [str(x) for x in v] for k, v in json.loads(raw).items()}
         except (ValueError, AttributeError):
             return f"[projects: {label}]\n\n{raw}"
-        roots = {n: os.path.join(KI, "repos", n) for n in visible if os.path.isdir(os.path.join(KI, "repos", n))}
+        roots = code_roots(visible)
         note = ""
         if roots:
             found, complete = _unused_scan(found, roots)

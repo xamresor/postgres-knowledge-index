@@ -137,6 +137,16 @@ class _Tools(PgCase):
     projects: dict = PROJECTS
     ki_dir: str | None = None     # a real data home to read code and indexes from (read only)
 
+
+    def _code_roots(self, ki: str, repos: str) -> dict:
+        """Where the code lives, as the tools read it: cache/sources.json of the last build (the code read
+        in place), else the stage folders of an old build or of a fixture."""
+        src = os.path.join(ki, "cache", "sources.json")
+        if os.path.isfile(src):
+            import project_files
+            tree = project_files.Tree.open(src)
+            return {n: list(tree.roots(n)) for n in self.projects if tree.roots(n)}
+        return {n: os.path.join(repos, n) for n in self.projects if os.path.isdir(os.path.join(repos, n))}
     def setUp(self):
         if not _graphify_ok():
             self.skipTest("graphify's interpreter was not found")
@@ -181,8 +191,7 @@ class _Tools(PgCase):
         import pg_publish
         repos = os.path.join(ki, "repos")
         pg_publish.publish(self.db, graph=self.graph_file, out=out,
-                           repos={n: os.path.join(repos, n) for n in self.projects
-                                  if os.path.isdir(os.path.join(repos, n))})
+                           repos=self._code_roots(ki, repos))
 
     def both(self, tool: str, args: dict, allowed=None) -> tuple[str, str]:
         """(file answer, Postgres answer). The paging cursor is random per call: it is blanked. The

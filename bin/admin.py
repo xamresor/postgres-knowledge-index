@@ -1663,10 +1663,10 @@ def index_page(base: str, csrf: str, usage) -> bytes:
     out_dir = os.path.dirname(ki_core.GRAPH)
     if _pg():
         import pg_state
-        # The indexes are tables: their size on disk per group. The staged code and docs stay folders.
+        # The indexes are tables: their size on disk per group. The build cache (per-project graphs,
+        # git mirrors) stays a folder.
         stores = [(label, _size(p) / 1e6) for label, p in (
-            ("staged code", os.path.join(ki_core.KI, "repos")),
-            ("staged docs", os.path.join(ki_core.KI, ".docs"))) if os.path.exists(p)]
+            ("build cache", os.path.join(ki_core.KI, "cache")),) if os.path.exists(p)]
         stores += [(label, size / 1e6) for label, size in pg_state.sizes()]
     else:
         stores = _file_stores(docs, out_dir)
@@ -1676,12 +1676,11 @@ def index_page(base: str, csrf: str, usage) -> bytes:
 
 def _file_stores(docs: dict, out_dir: str) -> list[tuple[str, float]]:
     return [(label, _size(p) / 1e6) for label, p in (
-        ("staged code", os.path.join(ki_core.KI, "repos")),
+        ("build cache", os.path.join(ki_core.KI, "cache")),
         ("caller views", os.path.join(out_dir, "filtered")),
         ("graph.json", ki_core.GRAPH),
         ("docs search", docs["path"] or ""),
         ("dashboard data", os.path.join(out_dir, "ki-graph-data")),
-        ("staged docs", os.path.join(ki_core.KI, ".docs")),
         ("graphify cache", os.path.join(out_dir, "cache")),
         ("contracts", os.path.join(out_dir, "contracts.json"))) if p and os.path.exists(p)]
 

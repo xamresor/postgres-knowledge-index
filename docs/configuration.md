@@ -29,23 +29,39 @@ name   = "web"
 code   = ["/srv/shop/web/src"]
 calls  = ["/srv/shop/web/src"]
 serves = "api"
+
+[[project]]
+name   = "billing"
+git    = "git@example.com:team/billing.git"   # a git project: folders are relative to the repository
+branch = "main"
+code   = ["app"]
 ```
+
+**The KI never keeps a copy of a project.** Code and docs are read where they live, through one filter
+(`bin/project_files.py`); the data folder holds only the index and temporary build folders that the end
+of each build removes (`.build-src/`, `.build-docs/`) and a rebuildable cache (`cache/`). Attach a project
+by a path (also a symlink: `ki add <path>`) or by git (`ki add <url>`); `ki remove <name>` takes it out
+again, and `ki clean` deletes everything the KI generated.
 
 | Key | Type | Description |
 |---|---|---|
-| `name` | string | The project's name in answers and in access rules. Letters, digits, `-` and `_`, starting with a letter or a digit (it is a folder name under `repos/` and `.docs/`). Required, unique, and not `db` or `domain` (the build uses those for its own nodes). When the KI has its own `docs/` folder, not the name of that folder either (`KI_SELF_DOCS_NAME`, default `ki`). A key the build does not know (for example `serve`) gives a warning. |
-| `code` | list of paths | Folders whose code goes into the graph. `vendor`, `node_modules`, `storage`, `public`, `tests`, build output, images, fonts, source maps, minified files, `*.json` and `*.lock` are left out. Secrets are never copied: `.env` and `.env.*` (except `.env.example`) and `bootstrap/cache/` (it holds the DB password and `APP_KEY` after `config:cache`). This copy is the only filter, so the graph is the same in a checkout, a pip install and Docker. Each folder is copied to `repos/<name>/<folder name>/`, so two folders of one project must have different folder names. A link that points out of its folder, device files and pipes are not copied. A missing or empty folder, or a copy that fails (an unreadable file), is an error: the project keeps its previous copy and graph, and the build exits non-zero. |
+| `name` | string | The project's name in answers and in access rules. Letters, digits, `-` and `_`, starting with a letter or a digit (it is a folder name under `cache/graphs/` and in the build folders). Required, unique, and not `db` or `domain` (the build uses those for its own nodes). When the KI has its own `docs/` folder, not the name of that folder either (`KI_SELF_DOCS_NAME`, default `ki`). A key the build does not know (for example `serve`) gives a warning. |
+| `code` | list of paths | Folders whose code goes into the graph, read where they live. `vendor`, `node_modules`, `storage`, `public`, `tests`, `graphify-out`, build output, images, fonts, source maps, minified files, `*.json` and `*.lock` are left out. Secrets are never read: `.env` and `.env.*` (except `.env.example`) and `bootstrap/cache/` (it holds the DB password and `APP_KEY` after `config:cache`; also when the listed folder is `bootstrap` itself). This filter (`bin/project_files.py`) is the only one, so the graph is the same in a checkout, a pip install and Docker, and code_grep, repo_map and the enrichers see the same files. A file is seen as `<folder name>/...`, so two folders of one project must have different folder names. A link that points out of its folder, device files and pipes are left out. A missing or empty folder, or a file that cannot be read, is an error: the project keeps its previous graph, and the build exits non-zero. A listed folder may be a symlink to the real one, and it is taken whatever its name (`public`, `build`); the excludes apply inside it. graphify needs one folder that holds all code folders, so it reads a filtered copy in `<data>/.build-src/<name>/` that is removed as soon as graphify ends. |
 | `docs` | path | The docs folder: Markdown is searched; PDF, DOCX, ODT, RTF, EPUB and scans are extracted to text first (`docs/guide.pdf` is searched as `docs/guide.pdf.md`). A symlink that points out of the folder is not indexed. |
 | `routes` | path | A Laravel app folder: `php artisan route:list --json` there gives the route table, and its routes become graph edges. Its `database/migrations` give the foreign-key edges between tables. Eloquent relations and `$table` are resolved inside each project; two projects that declare the same table name share one `db::<table>` node. A path that ends in `.json` is a ready route table instead ([Docker](docker.md#route-tables-from-the-app-s-container)). An output that is not a JSON list keeps the previous table. |
 | `calls` | list of paths | Folders with frontend or backend code whose HTTP calls are linked to the routes of `serves`. |
 | `serves` | string or list | The project(s) whose routes these calls go to, e.g. `"api"` or `["api", "billing-api"]`. Each one must be a project of this file with `routes`. |
+| `git` | string | A git project: the repository URL (`https://...`, `ssh://...`, `git@host:path`, or a local path). Each build fetches the branch into a one-commit mirror with no history (`<data>/cache/git/<name>.git`) and checks the branch out into `<data>/.build-src/git/<name>/<repo>/` for that build only. `code`, `docs`, `routes` and `calls` are then relative to the repository; no `code` means the whole repository. Keys come only from the environment (SSH agent, a git credential helper, `GIT_ASKPASS`); git never prompts, and a URL with a password is refused. A failed fetch keeps the previous graph. `ki-refresh` asks the remote with `git ls-remote`. With the add-on `code-grep` on, a checkout stays in `<data>/cache/code-grep/<name>/` for code_grep; switched off, it is removed. `routes` must then name a ready `.json` route table (a checkout has no `vendor/` for artisan). |
+| `branch` | string | The branch of a `git` project (default: the remote's default branch). |
+| `keep_repo` | `true` / `false` | For a `git` project. Off (the default): the data folder holds a one-commit mirror, and the checkout lives only while the build runs. On: the repository stays in `<data>/cache/repos/<name>/` between builds as a full clone with its history; the add-on `co-change` reads its `git log` and `code_grep` searches it in place. The build resets its work tree to the branch each time. Switching it off removes the kept repository at the next build. |
+| `graph_out` | `"data"` or `"project"` | Where graphify's own result for this project goes (default `"data"`, or `KI_GRAPH_OUT`). `"data"`: `<data>/cache/graphs/<name>/graphify-out`; nothing is written into the project. `"project"`: `<project>/graphify-out`, where `<project>` is the real folder behind the one code folder (also through a symlink) or the folder that holds all code folders. The build writes only that folder there, and a read-only project fails loudly (no fallback to the data folder). It is that project's own graph: no node, edge, route or doc of another project, no cross-project edge. The merged graph, the cross-project edges and every index stay in the data folder (and Postgres), behind the access filter. Not for a `git` project. |
 
 ## Where files live
 
 | Variable | Default | Description |
 |---|---|---|
 | `KI_HOME` | — | One folder for data and config together, e.g. `/srv/ki`. Overrides the two below. |
-| `KI_DATA` | `~/.local/share/knowledge-index` (a checkout: the checkout) | Built graphs, staged code and docs, logs, counters, add-on state. |
+| `KI_DATA` | `~/.local/share/knowledge-index` (a checkout: the checkout) | Built graphs and indexes, the build cache (`cache/`: per-project graphs, git mirrors), logs, counters, add-on state. No copy of a project's code or docs: the temporary build folders `.build-src/` and `.build-docs/` are removed at the end of each build. |
 | `KI_CONFIG` | `~/.config/knowledge-index` (a checkout: the checkout) | `ki.projects.toml`, `ki.hubs.txt`, `admins.txt`, `settings.json`. |
 | `KI_COLLECTION` | `ki` | Prefix of the docs search collections (`ki-<project>`). |
 | `KI_SELF_DOCS_NAME` | `ki` | Project name for a checkout's own `docs/` folder. |
@@ -113,7 +129,8 @@ serves = "api"
 | `KI_METRICS_TOKEN` | — | Bearer token or basic-auth password for `/metrics` from outside loopback. |
 | `KI_DATADICT_DIR` | `<config>/datadict` | Folder of the data dictionary files, one `<project>.toml` each ([data dictionary](data-dictionary.md)). |
 | `KI_ADMINS` | `<data>/admins.txt` | Comma-separated user names allowed into `/admin` on the shared server, matched against the `uname`, `username`, `id` or `uid` of the permission webhook (never the display `name`). |
-| `KI_SCIP_PHP` | `scip-php` on the `PATH` | Command of the PHP SCIP indexer for the `scip` add-on. It runs in `repos/<project>` and writes `index.scip` there. |
+| `KI_SCIP_PHP` | `scip-php` on the `PATH` | Command of the PHP SCIP indexer for the `scip` add-on. It runs in a filtered copy of the project's code under `<data>/.build-src/`, removed when it ends. |
+| `KI_GRAPH_OUT` | `data` | The default of `graph_out` for projects that do not set it: `data` or `project`. |
 | `KI_SCIP_TIMEOUT` | `600` | Seconds one SCIP indexer run may take. |
 
 ## Settings an admin changes at run time: `settings.json`

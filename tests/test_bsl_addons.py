@@ -6,6 +6,7 @@ The add-ons live in addons/ of this repository (BSL 1.1, addons/LICENSE).
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -68,6 +69,18 @@ class Addons(unittest.TestCase):
             GRAPH=os.path.join(d, "out", "graph.json"), KI=d, paths=paths, ToolError=ToolError,
             _visible_routes=lambda allowed: [{"project": "api", "method": "GET", "uri": "api/orders",
                                               "callers": [{"repo": "web", "at": "src/orders.ts:L1"}]}])
+
+    def test_co_change_finds_a_kept_git_repository_through_the_sources_map(self):
+        """A git project names its code relative to the repository (`code = ["app"]`); with `keep_repo`
+        the build writes where the repository lives into cache/sources.json, and the history is read there."""
+        d = self.tmp.name
+        with open(self.core.paths.config_file("ki.projects.toml"), "w") as f:
+            f.write('[[project]]\nname = "api"\ngit = "https://example.com/shop.git"\ncode = ["api/app"]\n'
+                    'keep_repo = true\n')
+        os.makedirs(os.path.join(d, "cache"))
+        with open(os.path.join(d, "cache", "sources.json"), "w") as f:
+            json.dump({"data": d, "projects": {"api": [["app", f"{self.repo}/api/app"]]}}, f)
+        self.assertEqual(load("co-change")._code_dirs(self.core), {"api": [f"{self.repo}/api/app"]})
 
     def test_co_change_and_gaps(self):
         cc = load("co-change")

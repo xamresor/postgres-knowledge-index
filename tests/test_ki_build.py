@@ -18,8 +18,8 @@ from _kitest import BIN
 FAKE_GRAPHIFY = r"""#!/bin/sh
 # update <dir> --force : write a tiny valid graph; cluster-only : fail when told to
 case "$1" in
-  update) mkdir -p "$2/graphify-out"
-          echo '{"directed": true, "multigraph": false, "graph": {}, "nodes": [{"id": "new::n", "label": "n"}], "links": []}' > "$2/graphify-out/graph.json" ;;
+  update) mkdir -p "${GRAPHIFY_OUT:-$2/graphify-out}"; (cd "$2" && find . -mindepth 1 \( -type f -o -type l \) | sed "s|^\\./||" | LC_ALL=C sort) > "${GRAPHIFY_OUT:-$2/graphify-out}/seen.txt"
+          echo '{"directed": true, "multigraph": false, "graph": {}, "nodes": [{"id": "new::n", "label": "n"}], "links": []}' > "${GRAPHIFY_OUT:-$2/graphify-out}/graph.json" ;;
   cluster-only) [ -n "$FAKE_FAIL" ] && exit 1 ;;
 esac
 exit 0
@@ -96,8 +96,8 @@ case "$1" in
             echo "[graphify] WARNING: new graph has 1 nodes but existing graph.json has 2. Refusing to overwrite." >&2
             exit 0
           fi
-          mkdir -p "$2/graphify-out"
-          echo '{"directed": true, "multigraph": false, "graph": {}, "nodes": [{"id": "new::n", "label": "n"}], "links": []}' > "$2/graphify-out/graph.json" ;;
+          mkdir -p "${GRAPHIFY_OUT:-$2/graphify-out}"; (cd "$2" && find . -mindepth 1 \( -type f -o -type l \) | sed "s|^\\./||" | LC_ALL=C sort) > "${GRAPHIFY_OUT:-$2/graphify-out}/seen.txt"
+          echo '{"directed": true, "multigraph": false, "graph": {}, "nodes": [{"id": "new::n", "label": "n"}], "links": []}' > "${GRAPHIFY_OUT:-$2/graphify-out}/graph.json" ;;
 esac
 exit 0
 """
@@ -181,8 +181,8 @@ echo "$*" >> "$FAKE_LOG"
 case "$1" in
   --version) echo "graphify 0.0.0-fake" ;;
   update) [ -n "$FAKE_UPDATE_FAIL" ] && exit 1
-          mkdir -p "$2/graphify-out"
-          echo '{"directed": true, "multigraph": false, "graph": {}, "nodes": [{"id": "new::n", "label": "n"}], "links": []}' > "$2/graphify-out/graph.json" ;;
+          mkdir -p "${GRAPHIFY_OUT:-$2/graphify-out}"; (cd "$2" && find . -mindepth 1 \( -type f -o -type l \) | sed "s|^\\./||" | LC_ALL=C sort) > "${GRAPHIFY_OUT:-$2/graphify-out}/seen.txt"
+          echo '{"directed": true, "multigraph": false, "graph": {}, "nodes": [{"id": "new::n", "label": "n"}], "links": []}' > "${GRAPHIFY_OUT:-$2/graphify-out}/graph.json" ;;
   merge-graphs) first="$2"; while [ "$#" -gt 0 ] && [ "$1" != --out ]; do shift; done; cp "$first" "$2" ;;
 esac
 exit 0
@@ -231,7 +231,12 @@ class BuildInputs(unittest.TestCase):
             return [c.strip() for c in f if not c.startswith("--version")]
 
     def project_graph(self, name: str = "one") -> str:
-        return os.path.join(self.home, "repos", name, "graphify-out", "graph.json")
+        return os.path.join(self.home, "cache", "graphs", name, "graphify-out", "graph.json")
+
+    def seen(self, name: str = "one") -> list[str]:
+        """The files graphify read in its last run for this project (the fake writes them down)."""
+        with open(os.path.join(os.path.dirname(self.project_graph(name)), "seen.txt")) as f:
+            return f.read().split()
 
     def ok(self, p: subprocess.CompletedProcess) -> subprocess.CompletedProcess:
         self.assertEqual(p.returncode, 0, p.stdout[-800:] + p.stderr[-800:])
@@ -259,7 +264,6 @@ class BuildInputs(unittest.TestCase):
         p = self.ki()
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("gone", p.stderr)
-        self.assertTrue(os.path.isfile(os.path.join(self.home, "repos", "one", "src", "a.py")))
         with open(self.project_graph()) as f:
             self.assertEqual(f.read(), before)
 
@@ -270,6 +274,73 @@ class BuildInputs(unittest.TestCase):
         p = self.ki()
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("no files", p.stderr)
+
+    def test_code_folder_that_is_a_symlink_is_read_under_the_link_name(self):
+        """A project is added by a link: `code` names a symlink to the real folder, anywhere on the disk."""
+        link = os.path.join(self.d, "links", "mylink")
+        os.makedirs(os.path.dirname(link))
+        os.symlink(self.src, link)
+        self.config(f'[[project]]\nname = "one"\ncode = ["{link}"]\n')
+        self.ok(self.ki())
+        self.assertEqual(self.seen(), ["mylink/a.py"])          # the files behind the link, under its name
+
+    def test_a_listed_bootstrap_folder_still_leaves_out_its_cache(self):
+        """`code = [".../bootstrap"]`: bootstrap/cache/config.php holds the DB password after config:cache."""
+        boot = os.path.join(self.d, "app2", "bootstrap")
+        os.makedirs(os.path.join(boot, "cache"))
+        for rel in ("app.php", "cache/config.php"):
+            with open(os.path.join(boot, rel), "w") as f:
+                f.write("<?php return ['password' => 'x'];\n")
+        self.config(f'[[project]]\nname = "one"\ncode = ["{boot}"]\n')
+        self.ok(self.ki())
+        self.assertEqual(self.seen(), ["bootstrap/app.php"])
+
+    def test_a_listed_code_folder_named_like_an_exclude_is_staged(self):
+        """`code = [".../public"]` is the owner's word: the excludes filter what is inside, not the folder."""
+        pub = os.path.join(self.d, "site", "public")
+        os.makedirs(os.path.join(pub, "vendor"))
+        for rel in ("index.php", "vendor/lib.php"):
+            with open(os.path.join(pub, rel), "w") as f:
+                f.write("<?php\n")
+        self.config(f'[[project]]\nname = "one"\ncode = ["{pub}"]\n')
+        self.ok(self.ki())
+        self.assertEqual(self.seen(), ["public/index.php"])     # inside, the excludes still hold
+
+    def test_a_missing_tool_stops_the_build_at_once_with_what_to_install(self):
+        """A new user without qmd (or graphify): one clear line before any work, not exit 127 after the graph."""
+        for tool in ("qmd", "graphify"):
+            with self.subTest(tool=tool):
+                bare = os.path.join(self.d, "bare-" + tool)
+                os.makedirs(bare)
+                for name in os.listdir(self.fake):
+                    if name != tool:
+                        os.symlink(os.path.join(self.fake, name), os.path.join(bare, name))
+                p = self.ki("update", PATH=bare + os.pathsep + "/usr/bin" + os.pathsep + "/bin", KI_DATABASE_URL="")
+                self.assertEqual(p.returncode, 1, p.stderr[-400:])
+                self.assertIn(f"{tool} is not installed", p.stderr)
+                self.assertEqual([c for c in self.calls() if c.startswith("update")], [])
+
+    def test_a_graphify_cache_made_under_another_root_is_dropped_and_the_pass_is_full(self):
+        """graphify's AST cache remembers the absolute path of every file. A cache made where the code used
+        to be read (the old stage `repos/<name>`, a data folder that moved) gives nodes named after that old
+        path (`..._repos_one_src_a` next to `src_a`): the cache goes and graphify reads everything again."""
+        out = os.path.join(self.home, "cache", "graphs", "one", "graphify-out")
+        self.ok(self.ki())
+        stale = os.path.join(out, "cache", "ast", "v0", "abc.json")
+        os.makedirs(os.path.dirname(stale))
+        for path, text in ((stale, "{}"), (os.path.join(out, "manifest.json"), "{}"),
+                           (os.path.join(out, ".graphify_root"), os.path.join(self.home, "repos", "one"))):
+            with open(path, "w") as f:
+                f.write(text)
+        with open(os.path.join(self.src, "a.py"), "w") as f:
+            f.write("x = 3  # changed\n")
+        self.ok(self.ki("update"))
+        updates = [c for c in self.calls() if c.startswith("update")]
+        self.assertEqual(len(updates), 1)
+        self.assertTrue(updates[0].endswith("--force"), updates)
+        self.assertFalse(os.path.exists(stale))
+        self.assertFalse(os.path.exists(os.path.join(out, "manifest.json")))
+        self.assertTrue(os.path.isfile(os.path.join(out, "graph.json")))
 
     # 3
     def test_artisan_noise_keeps_the_last_good_route_table(self):
@@ -340,7 +411,7 @@ class BuildInputs(unittest.TestCase):
             f.write("z = 1\n")
         self.config(f"[[project]]\nname = 'one'   # comment\ncode = [\n  '{odd}',\n]\n")
         p = self.ok(self.ki())
-        self.assertIn("[one] staged 1 source files", p.stdout)
+        self.assertIn("[one] 1 source files", p.stdout)
 
     def test_broken_config_fails_loudly(self):
         self.config('[[project]]\nname = "one\n')
@@ -374,7 +445,7 @@ class BuildInputs(unittest.TestCase):
         self.assertTrue(any(f"--migrations {app}/database/migrations" in ln for ln in lines if "link_data" in ln), lines)
 
     # 9 (the staging side; bin/extract has its own tests)
-    def test_docs_staging_drops_outside_symlinks_and_keeps_extracted_files(self):
+    def test_docs_index_reads_markdown_drops_outside_symlinks_and_keeps_no_copy(self):
         docs = os.path.join(self.d, "docs")
         os.makedirs(docs)
         with open(os.path.join(docs, "guide.md"), "w") as f:
@@ -383,17 +454,16 @@ class BuildInputs(unittest.TestCase):
         with open(secret, "w") as f:
             f.write("{}")
         os.symlink(secret, os.path.join(docs, "report.md"))
-        open(os.path.join(docs, "deck.pdf"), "wb").close()
-        stage = os.path.join(self.home, ".docs", "manual")
-        os.makedirs(stage)
-        with open(os.path.join(stage, "deck.pdf.md"), "w") as f:
-            f.write("extracted\n")
+        seen = os.path.join(self.d, "docs-seen.txt")
+        # the fake qmd writes down what the doc index was handed when it runs `update`
+        _exe(os.path.join(self.fake, "qmd"), "#!/bin/sh\n[ \"$1\" = update ] && "
+             "(cd \"$KI_HOME/.build-docs/docs\" && find . -type f | sort) > \"$FAKE_DOCS_SEEN\"\nexit 0\n")
         self.config(f'[[project]]\nname = "manual"\ndocs = "{docs}"\n')
-        self.ok(self.ki("docs", KI_EXTRACT="0"))
-        self.assertTrue(os.path.isfile(os.path.join(stage, "guide.md")))
-        self.assertFalse(os.path.lexists(os.path.join(stage, "report.md")))
-        self.assertTrue(os.path.isfile(os.path.join(stage, "deck.pdf.md")))
-
+        self.ok(self.ki("docs", KI_EXTRACT="0", FAKE_DOCS_SEEN=seen, KI_QMD_BACKEND="none"))
+        with open(seen) as f:
+            self.assertEqual([x for x in f.read().split() if x.endswith(".md")], ["./manual/guide.md"])
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".build-docs")))   # gone after the build
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".docs")))
 
 if __name__ == "__main__":
     unittest.main()

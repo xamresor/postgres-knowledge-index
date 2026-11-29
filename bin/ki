@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Code Knowledge Base builder.
-# Reads ki.projects.toml, builds per-project graphify graphs into repos/<name>/,
+# Reads ki.projects.toml, builds per-project graphify graphs (into cache/graphs/<name>/; the code is
+# read where it lives, never kept in the data folder),
 # merges them into one cross-repo graph, injects HTTP edges (frontend -> controllers),
 # clusters + renders the full graph.html, and (re)indexes docs into qmd.
 #
-# Usage: bin/ki build | update | graph | ki | label | status | qmd-backend | --version
+# Usage: bin/ki build | update | graph | docs | label | status | qmd-backend | add <path|url> [name] |
+#        remove <name> | clean | --version
 set -euo pipefail
 # The old KB_* names still work: a KB_X that is set, with KI_X not set, becomes KI_X (bin/ki_env.py does the same in Python).
 for _v in $(compgen -e KB_ || true); do _n="KI_${_v#KB_}"; [ -n "${!_n+x}" ] || export "$_n=${!_v}"; done
@@ -30,8 +32,21 @@ CFG="$KI_CONFIG/ki.projects.toml"
 # Repo version: single source of truth is the VERSION file (see CHANGELOG.md).
 KI_VERSION="$(cat "$KI_PACKAGE/VERSION" 2>/dev/null || echo '0+unknown')"
 OUT="$KI_OUT"
-DOCS_STAGE="$KI_DATA/.docs"      # aggregated docs root for qmd (one collection = one path); gitignored
-CONTRACT_STAGE="$KI_DATA/.docs-contracts"   # the contract docs alone, one qmd collection per project; gitignored
+# Nothing of a project's code or docs stays in the data folder. What a build needs for a while lives in
+# two temporary folders that the end of the build removes (success or failure), and that may be deleted
+# at any time between builds:
+#   .build-src/   the filtered copy graphify reads (one project at a time), the checkouts of git projects
+#                 and sources.json (where each project's code lives, for the enrichers);
+#   .build-docs/  the docs handed to the doc index (Markdown and the text extracted from PDF and office files).
+# cache/ holds what can be rebuilt: the graph of each project (cache/graphs/<name>/graphify-out), the git
+# mirrors (cache/git/<name>.git), the code-grep checkouts of git projects, cache/sources.json.
+BUILD_SRC="$KI_DATA/.build-src"
+GIT_CHECKOUTS="$BUILD_SRC/git"
+SOURCES="$BUILD_SRC/sources.json"
+CACHE="$KI_DATA/cache"
+GRAPHS="$CACHE/graphs"
+DOCS_STAGE="$KI_DATA/.build-docs/docs"           # one folder per project = one doc collection
+CONTRACT_STAGE="$KI_DATA/.build-docs/contracts"  # the contract docs alone, one collection per project
 COLLECTION="${KI_COLLECTION:-ki}"
 CONTRACT_DIR="contracts"          # <project docs>/contracts/*.md = contract docs (bin/contracts.py)
 SELF_DOCS="${KI_SELF_DOCS_NAME:-ki}"  # project name for the KI checkout's own docs/, if present
@@ -42,6 +57,8 @@ export GRAPHIFY_VIZ_NODE_LIMIT="${GRAPHIFY_VIZ_NODE_LIMIT:-20000}"
 # The work folder of build_graph (<data>/.build) while it post-processes the merged graph; a failed exit
 # removes it, and the served graph.json was never touched.
 GRAPH_WORK=""
+# 1 once this run holds the build lock: its exit removes .build-src and .build-docs.
+OWN_TEMP=0
 # Projects whose code could not be staged or built this run. The build goes on with their previous
 # graph and exits non-zero at the end ("Failures are loud", docs/design.md).
 BUILD_ERRORS=""
@@ -85,6 +102,8 @@ keep_graph() {
       echo "$steps" >>"$KI_DATA/logs/build-steps.log"
     fi
   fi
+  # The temporary folders of this build (only a run that holds the build lock made them).
+  if [ "$OWN_TEMP" = 1 ]; then rm -rf -- "$BUILD_SRC" "$KI_DATA/.build-docs"; fi
   if [ -n "$GRAPH_WORK" ]; then
     rm -rf -- "$GRAPH_WORK"
     [ "$rc" -eq 0 ] || echo "error: the graph build failed — kept the previous graph" >&2
@@ -107,10 +126,27 @@ take_build_lock() {
     echo "busy: another build holds $lock; try again when it ends" >&2
     exit 75
   fi
+  OWN_TEMP=1
+  rm -rf -- "$BUILD_SRC" "$KI_DATA/.build-docs"   # left by a build that was killed
 }
 
 # The parsed project file (parse_projects), read once by require_cfg.
 PROJECTS=""
+# The tools a build runs, checked before any work: a missing one is one clear line with what to install,
+# not "command not found" half-way through. $@: graph (graphify) and/or docs (qmd; the Postgres backend
+# has its own docs index and does not call it).
+require_tools() {
+  local what
+  for what in "$@"; do
+    case "$what" in
+      graph) command -v graphify >/dev/null 2>&1 || {
+               echo "error: graphify is not installed (it reads the code): uv tool install graphifyy  (or: pipx install graphifyy)" >&2; exit 1; } ;;
+      docs)  [ -n "${KI_DATABASE_URL:-}" ] || command -v qmd >/dev/null 2>&1 || {
+               echo "error: qmd is not installed (it indexes the docs): npm install -g @tobilu/qmd  (the graph alone: ki graph)" >&2; exit 1; } ;;
+    esac
+  done
+}
+
 require_cfg() {
   if [ ! -f "$CFG" ]; then
     echo "error: $CFG not found." >&2
@@ -121,28 +157,33 @@ require_cfg() {
   PROJECTS="$(parse_projects)" || exit 1   # a broken file stops the build here, with the reason
 }
 
-# --- ki.projects.toml, read with tomllib: one line "name|code(csv)|docs|routes|calls(csv)|serves(csv)"
-# per project. A list key also takes one string. `|`, `,` and newlines in a value are refused: they
-# would split the line.
+# --- ki.projects.toml, read with tomllib: one line
+# "name|code(csv)|docs|routes|calls(csv)|serves(csv)|git|branch|graph_out" per project. A list key also
+# takes one string. `|`, `,` and newlines in a value are refused: they would split the line.
+# A git project (`git = "<url>"`) names its code, docs, calls and routes relative to the repository; they
+# come out here as paths in its build checkout (<data>/.build-src/git/<name>/<repo>, see prepare_git).
 parse_projects() {
   local self_docs=""
   [ -d "$KI_DATA/docs" ] && self_docs="$SELF_DOCS"   # build_docs stages these docs under that name
-  "$PY" - "$CFG" "$self_docs" <<'PY'
-import re, sys, tomllib
-cfg, self_docs = sys.argv[1], sys.argv[2]
+  "$PY" - "$CFG" "$self_docs" "$GIT_CHECKOUTS" "${KI_GRAPH_OUT:-data}" "$CACHE/repos" <<'PY'
+import os, re, sys, tomllib
+cfg, self_docs, checkouts, default_out, kept = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 try:
     with open(cfg, "rb") as fh:
         projects = tomllib.load(fh).get("project", [])
 except (OSError, tomllib.TOMLDecodeError) as e:
     sys.exit(f"error: {cfg}: {e}")
 LISTS = ("code", "calls", "serves")
-KEYS = ("name", "code", "docs", "routes", "calls", "serves")
+KEYS = ("name", "code", "docs", "routes", "calls", "serves", "git", "branch", "graph_out")
+GRAPH_OUT = ("data", "project")
 # Node repo tags the build gives its own nodes (db::<table>, domain::<name>): a project of that name
 # would mix its nodes with them.
 RESERVED = ("db", "domain")
-# The name is a folder under repos/ and .docs/ that the build deletes and re-creates: ".", ".." or a
-# path would point those deletes at the KI data or outside it.
+# The name is a folder under cache/ that the build deletes and re-creates: ".", ".." or a path would
+# point those deletes at the KI data or outside it.
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+if default_out not in GRAPH_OUT:
+    sys.exit(f"error: KI_GRAPH_OUT={default_out!r}: use one of {', '.join(GRAPH_OUT)}")
 def val(p, k):
     v = p.get(k, "")
     vals = [v] if isinstance(v, str) else v
@@ -154,6 +195,11 @@ def val(p, k):
         if any(c in x for c in "|,\n"):
             sys.exit(f"error: {cfg}: project {p.get('name')!r}: `{k}` value {x!r} has '|', ',' or a newline")
     return ",".join(x for x in vals if x)
+def repo_dir(url):
+    """The checkout folder of a git project: named after the repository, like a cloned folder."""
+    base = url.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+    base = base[:-4] if base.endswith(".git") else base
+    return base if NAME_RE.fullmatch(base or "") else "repo"
 if not isinstance(projects, list) or not all(isinstance(p, dict) for p in projects):
     sys.exit(f"error: {cfg}: use [[project]] blocks")
 seen = set()
@@ -170,12 +216,39 @@ for i, p in enumerate(projects, 1):
         sys.exit(f"error: {cfg}: project name {name!r} is the name of the KI's own docs/ "
                  "(KI_SELF_DOCS_NAME): rename the project or set KI_SELF_DOCS_NAME")
     if name in seen:
-        # both would stage into repos/<name>/ and every repo tag of the merged graph would be wrong
+        # both would build into cache/graphs/<name>/ and every repo tag of the merged graph would be wrong
         sys.exit(f"error: {cfg}: project {name!r} is named twice")
     seen.add(name)
-    for k in sorted(set(p) - set(KEYS)):
-        print(f"warning: {cfg}: project {name!r}: unknown key `{k}` (known: {', '.join(KEYS)})",
+    # `keep_repo = true` (git projects): the repository stays in cache/repos/<name>/ between builds, with
+    # its history. Off, the build keeps a one-commit mirror and a checkout that lives only for the build.
+    if not isinstance(p.get("keep_repo", False), bool):
+        sys.exit(f"error: {cfg}: project {name!r}: `keep_repo` must be true or false")
+    if p.get("keep_repo") and not p.get("git"):
+        sys.exit(f"error: {cfg}: project {name!r}: `keep_repo` needs `git`")
+    for k in sorted(set(p) - set(KEYS) - {"keep_repo"}):
+        print(f"warning: {cfg}: project {name!r}: unknown key `{k}` (known: {', '.join(KEYS + ('keep_repo',))})",
               file=sys.stderr)
+    out = val(p, "graph_out") or default_out
+    if out not in GRAPH_OUT:
+        sys.exit(f"error: {cfg}: project {name!r}: `graph_out` must be one of {', '.join(GRAPH_OUT)}")
+    url = val(p, "git")
+    if url:
+        # Keys come from the environment (SSH agent, a credential helper, GIT_ASKPASS), never from the
+        # config: a URL with a password would sit in the config and in the mirror's git config.
+        # `https://<token>@host/...` has no colon and is a secret all the same; `ssh://git@host` is a user name.
+        if re.match(r"[a-z][a-z0-9+.-]*://[^/@]*:[^/@]*@", url, re.I) or re.match(r"https?://[^/@]+@", url, re.I):
+            sys.exit(f"error: {cfg}: project {name!r}: `git` holds a password; give the key through the "
+                     "environment (SSH agent, a git credential helper or GIT_ASKPASS) instead")
+        if out == "project":
+            sys.exit(f"error: {cfg}: project {name!r}: `graph_out = \"project\"` needs a project folder; "
+                     "a git project has only a temporary checkout")
+        for k in ("code", "docs", "routes", "calls"):
+            for x in filter(None, val(p, k).split(",")):
+                if x.startswith("/") or ".." in x.split("/"):
+                    sys.exit(f"error: {cfg}: project {name!r}: `{k}` value {x!r}: a git project names "
+                             "its folders relative to the repository")
+    elif val(p, "branch"):
+        sys.exit(f"error: {cfg}: project {name!r}: `branch` needs `git`")
 # `serves` names the projects whose route tables the calls are matched against: each one must be a
 # project with `routes`, or the HTTP linker has no table to read.
 with_routes = {p["name"] for p in projects if p.get("routes")}
@@ -186,7 +259,18 @@ for p in projects:
         if api not in with_routes:
             sys.exit(f"error: {cfg}: project {p['name']!r}: `serves` names {api!r}, which has no `routes`")
 for p in projects:
-    print("|".join(val(p, k) for k in KEYS))
+    row = {k: val(p, k) for k in KEYS}
+    row["graph_out"] = row["graph_out"] or default_out
+    if row["git"]:
+        top = os.path.join(kept if p.get("keep_repo") else checkouts, p["name"], repo_dir(row["git"]))
+        def at(x):
+            x = x.strip("/")
+            return top if x in ("", ".") else os.path.join(top, x)
+        row["code"] = ",".join(at(x) for x in row["code"].split(",")) if row["code"] else top
+        for k in ("docs", "routes"):
+            row[k] = at(row[k]) if row[k] else ""
+        row["calls"] = ",".join(at(x) for x in filter(None, row["calls"].split(",")))
+    print("|".join(row[k] for k in KEYS))
 PY
 }
 read_projects() { [ -z "$PROJECTS" ] || printf '%s\n' "$PROJECTS"; }
@@ -195,121 +279,238 @@ read_projects() { [ -z "$PROJECTS" ] || printf '%s\n' "$PROJECTS"; }
 # them for the FK edges, and the build signature hashes them. Keep in step with
 # lang/php_laravel.py (MIGRATIONS_SUBDIR).
 migration_dirs() {
-  local name code docs routes calls serves
-  while IFS='|' read -r name code docs routes calls serves; do
+  local name code docs routes calls serves git branch gout
+  while IFS='|' read -r name code docs routes calls serves git branch gout; do
     if [ -n "$routes" ] && [ -d "$routes/database/migrations" ]; then echo "$routes/database/migrations"; fi
   done < <(read_projects)
 }
 
-# Stage one project's code folders into repos/<name>/ and build its graph there. A missing folder, a
-# failed copy, two folders with one name or a stage without files is an error: the project keeps its
-# previous graph, its name goes into BUILD_ERRORS, and the build exits non-zero at the end.
+# The folder that receives a project's own graphify output with `graph_out = "project"`: the real folder
+# behind its one code folder, or the folder that holds all its code folders.
+project_folder() {
+  "$PY" - "$@" <<'PY'
+import os, sys
+real = [os.path.realpath(d) for d in sys.argv[1:]]
+print(real[0] if len(real) == 1 else os.path.commonpath(real))
+PY
+}
+
+# Build one project's graph from its code folders, read where they live (bin/project_files.py is the
+# filter). graphify needs one folder whose children are the code folders, and it drops a file whose real
+# path leaves that folder, so it reads a filtered copy in .build-src/<name>/ that is removed as soon as
+# graphify ends. Its output and cache go to cache/graphs/<name>/graphify-out (graph_out = "data") or to
+# <project folder>/graphify-out (graph_out = "project"; the graph.json is then also copied to the data
+# folder, where the merge reads it). A missing folder, a failed copy, two folders with one name or no
+# files is an error: the project keeps its previous graph, its name goes into BUILD_ERRORS, and the build
+# exits non-zero at the end.
 stage_and_build() {
-  local name="$1" code_csv="$2"
-  local dest="$KI_DATA/repos/$name"
-  local out="$dest/graphify-out"
-  local d base rc err files dirs=()
+  local name="$1" code_csv="$2" gout="${3:-data}"
+  local data_out="$GRAPHS/$name/graphify-out"
+  local out="$data_out"
+  local d base rc files dirs=() real_dirs=()
   local -A seen=()
   IFS=',' read -ra dirs <<< "$code_csv"
-  # Check every folder before the old copy is removed: a broken config must not wipe the last good one.
   for d in "${dirs[@]}"; do
     d="${d%/}"
     if [ ! -d "$d" ]; then
       echo "  [$name] error: code folder $d is missing — kept the previous graph of this project" >&2
       BUILD_ERRORS+=" $name"; return 0
     fi
-    # Each folder lands in repos/<name>/<folder name>/: two folders with one name overwrite each other.
+    # Each folder is seen as <folder name>/... in the graph: two folders with one name would mix.
     base="$(basename "$d")"
     if [ -n "${seen[$base]:-}" ]; then
       echo "  [$name] error: code folders ${seen[$base]} and $d have the same folder name '$base' and would" \
-           "overwrite each other in repos/$name/$base — kept the previous graph of this project" >&2
+           "overwrite each other in the graph of $name — kept the previous graph of this project" >&2
       BUILD_ERRORS+=" $name"; return 0
     fi
     seen[$base]="$d"
+    real_dirs+=("$d")
   done
-  # The sources are copied into repos/.<name>.new and swapped in only when every copy worked: a failed
-  # copy (rsync exit 23, one unreadable file) keeps the last good stage, which matches its graph and
-  # its .ki-manifest. The next run stages again. rsync -a keeps source mtimes.
-  local new="$KI_DATA/repos/.$name.new"
-  rm -rf -- "$new"
-  mkdir -p "$new"
-  for d in "${dirs[@]}"; do
-    # Build output and caches are not source: `.next` of a Next.js app alone was 2.1 GB per build.
-    # Secrets never reach the KI: bootstrap/cache/config.php holds the DB password and APP_KEY after
-    # `config:cache`, and .env files hold the rest (.env.example stays: it names the keys, no values).
-    # These excludes are the only filter: the same graph in a checkout, a pip install and Docker.
-    # --safe-links drops a link that leaves the code folder (block.php -> /dev/zero, a link into another
-    # project); --no-devices and --no-specials drop device files, pipes and sockets.
-    rc=0
-    err=$(rsync -a --safe-links --no-devices --no-specials --include .env.example --exclude '.env' --exclude '.env.*' \
-      --exclude bootstrap/cache --exclude .git \
-      --exclude vendor --exclude node_modules --exclude storage --exclude public \
-      --exclude dist --exclude build --exclude .next --exclude .nuxt --exclude .output \
-      --exclude coverage --exclude .turbo --exclude .cache --exclude tests \
-      --exclude '*.png' --exclude '*.svg' --exclude '*.jpg' --exclude '*.jpeg' --exclude '*.gif' \
-      --exclude '*.ico' --exclude '*.webp' --exclude '*.bmp' --exclude '*.pdf' --exclude '*.woff' \
-      --exclude '*.woff2' --exclude '*.ttf' --exclude '*.eot' --exclude '*.map' --exclude '*.min.js' \
-      --exclude '*.min.css' --exclude '*.lock' --exclude '*.json' \
-      "${d%/}" "$new/" 2>&1) || rc=$?
-    # Exit 24: files vanished during the copy (a checkout in the middle of a pull). The copy is usable.
-    if [ "$rc" -ne 0 ] && [ "$rc" -ne 24 ]; then
-      echo "  [$name] error: copying $d failed (rsync exit $rc): $(tail -1 <<<"$err") — kept the previous stage and graph" >&2
-      rm -rf -- "$new"
+  if [ "$gout" = project ]; then
+    local pdir; pdir="$(project_folder "${real_dirs[@]}")"
+    out="$pdir/graphify-out"
+    # No silent fallback to the data folder: the owner asked for the project folder.
+    if { [ -e "$out" ] && [ ! -w "$out" ]; } || { [ ! -e "$out" ] && [ ! -w "$pdir" ]; }; then
+      echo "  [$name] error: graph_out = \"project\": cannot write $out (read-only) — kept the previous graph of this project" >&2
       BUILD_ERRORS+=" $name"; return 0
     fi
-  done
-  files=$(find "$new" -type f -print | wc -l)
-  if [ "$files" -eq 0 ]; then
-    echo "  [$name] error: no files staged from $code_csv — kept the previous graph of this project" >&2
-    rm -rf -- "$new"
-    BUILD_ERRORS+=" $name"; return 0
   fi
-  # Swap: keep repos/<name>/graphify-out/ (its cache makes `graphify update` re-extract only changed
-  # files), replace the rest. A run that dies between the steps leaves no graph.json or no manifest,
-  # so the next run builds the project again.
-  if [ -d "$dest/graphify-out" ]; then mv -- "$dest/graphify-out" "$new/graphify-out"; fi
-  rm -rf -- "$dest"
-  mv -- "$new" "$dest"
-  echo "  [$name] staged $(find "$dest" -type f \( -name '*.php' -o -name '*.js' -o -name '*.vue' -o -name '*.ts' -o -name '*.tsx' -o -name '*.py' -o -name '*.kt' \) | wc -l) source files"
-  # Skip graphify when no staged file changed since the last build (path, size, mtime + the graphify
-  # version): an unchanged project cost 3-15 s for nothing. `ki build` and KI_FORCE=1 always rebuild.
+  # Skip graphify when no file changed since the last build (path, size, mtime + the graphify version
+  # and the output place): an unchanged project cost 3-15 s for nothing. `ki build` and KI_FORCE=1 always
+  # rebuild. The manifest is read from the sources through the same filter as the copy below.
   local manifest sig
-  manifest=$( { graphify --version 2>&1 | head -1
-                find "$dest" -path "$out" -prune -o -type f -printf '%P %s %T@\n' | LC_ALL=C sort; } | sha256sum)
-  sig="$out/.ki-manifest"
-  if [ "${BUILD_KIND:-}" != "build" ] && [ "${KI_FORCE:-0}" != "1" ] && [ -f "$out/graph.json" ] \
-      && [ -f "$sig" ] && [ "$(cat "$sig")" = "$manifest" ]; then
+  # (the folder graphify reads is part of it: its cache is tied to that folder, see the full pass below)
+  manifest=$( { graphify --version 2>&1 | head -1; echo "graph_out=$gout $out root=$BUILD_SRC/$name"
+                "$PY" "$KI/bin/project_files.py" manifest "${real_dirs[@]}"; } | sha256sum)
+  sig="$data_out/.ki-manifest"
+  if [ "${BUILD_KIND:-}" != "build" ] && [ "${KI_FORCE:-0}" != "1" ] && [ -f "$data_out/graph.json" ] \
+      && [ -f "$out/graph.json" ] && [ -f "$sig" ] && [ "$(cat "$sig")" = "$manifest" ]; then
     echo "  [$name] unchanged — graph kept"
     return 0
   fi
+  local tmp="$BUILD_SRC/$name" err
+  rm -rf -- "$tmp"
+  mkdir -p "$tmp"
+  rc=0
+  files=$("$PY" "$KI/bin/project_files.py" stage "$tmp" "${real_dirs[@]}" 2>"$BUILD_SRC/.$name.err") || rc=$?
+  err="$(cat "$BUILD_SRC/.$name.err" 2>/dev/null)"; rm -f "$BUILD_SRC/.$name.err"
+  if [ "$rc" -eq 3 ]; then
+    echo "  [$name] error: no files found in $code_csv — kept the previous graph of this project" >&2
+    rm -rf -- "$tmp"; BUILD_ERRORS+=" $name"; return 0
+  elif [ "$rc" -ne 0 ]; then
+    echo "  [$name] error: reading $code_csv failed: $(tail -1 <<<"$err") — kept the previous graph of this project" >&2
+    rm -rf -- "$tmp"; BUILD_ERRORS+=" $name"; return 0
+  fi
+  echo "  [$name] $(find "$tmp" -type f \( -name '*.php' -o -name '*.js' -o -name '*.vue' -o -name '*.ts' -o -name '*.tsx' -o -name '*.py' -o -name '*.kt' \) | wc -l) source files"
+  mkdir -p "$data_out" "$out"
   # No signature while graphify runs: a run that dies here must not leave one that matches.
   rm -f "$sig"
   # Incremental first: graphify's cache re-extracts only changed files (about half the time of a full
   # pass). graphify refuses to write a graph with fewer nodes than before (its guard against partial
   # rebuilds), and deleted code is exactly that case: then it says "Refusing to overwrite" and we run
-  # the full pass with --force, because the staged copy is the truth.
+  # the full pass with --force, because the sources are the truth.
   # Success is exit 0 and a graph.json. Do not ask for a newer graph.json: graphify leaves it
   # untouched when a code change does not change the graph.
-  local log
+  local log full=0
   rc=0
-  if [ "${BUILD_KIND:-}" = "build" ] || [ "${KI_FORCE:-0}" = "1" ]; then
-    log=$(graphify update "$dest" --force 2>&1) || rc=$?
+  # graphify's AST cache keeps the absolute path of every file it read. A cache made under another root
+  # (the old stage repos/<name>, a data folder that moved) names the nodes after that old path, and
+  # --force alone reads the same cache again. So the cache goes and the pass is full; graph.json stays
+  # as the previous graph until the new one is written.
+  if [ -f "$out/.graphify_root" ] && [ "$(cat "$out/.graphify_root" 2>/dev/null)" != "$tmp" ]; then
+    echo "  [$name] graphify's cache was made under another folder — dropped, full pass"
+    rm -rf -- "$out/cache" "$out/manifest.json" "$out/.graphify_root"
+    full=1
+  fi
+  if [ "${BUILD_KIND:-}" = "build" ] || [ "${KI_FORCE:-0}" = "1" ] || [ "$full" = 1 ]; then
+    log=$(GRAPHIFY_OUT="$out" graphify update "$tmp" --force 2>&1) || rc=$?
   else
-    log=$(graphify update "$dest" 2>&1) || rc=$?
+    log=$(GRAPHIFY_OUT="$out" graphify update "$tmp" 2>&1) || rc=$?
     if grep -q "Refusing to overwrite" <<<"$log" || [ ! -f "$out/graph.json" ]; then
       echo "  [$name] code was removed — full pass"
       rc=0
-      log=$(graphify update "$dest" --force 2>&1) || rc=$?
+      log=$(GRAPHIFY_OUT="$out" graphify update "$tmp" --force 2>&1) || rc=$?
     fi
   fi
+  rm -rf -- "$tmp"   # the copy lives only while graphify reads it
   if [ "$rc" -ne 0 ] || [ ! -f "$out/graph.json" ]; then
     echo "  [$name] WARNING: graphify failed (exit $rc): $(tail -1 <<<"$log")" >&2
     echo "  [$name] the previous graph of this project stays; the next build of this project tries again" >&2
     [[ " $BUILD_ERRORS " == *" $name "* ]] || BUILD_ERRORS+=" $name"
     return 0
   fi
+  if [ "$out" != "$data_out" ]; then
+    # The merge reads every project's graph from the data folder. Only graph.json: the project folder
+    # keeps graphify's cache, report and html of this project alone.
+    cp -f -- "$out/graph.json" "$data_out/graph.json.new" && mv -f -- "$data_out/graph.json.new" "$data_out/graph.json"
+  fi
   printf '%s' "$manifest" > "$sig"
   return 0
+}
+
+# The add-on `code-grep` (bin/addons.py) is on.
+code_grep_on() {
+  [ "$("$PG_PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import addons; print(addons.on("code-grep"))' "$KI/bin" 2>/dev/null)" = True ]
+}
+
+# Git projects (`git = "<url>"`, optional `branch`): a bare mirror in cache/git/<name>.git, fetched each
+# build, and a checkout of the branch (`git archive`: no .git, every file with the commit's time, so an
+# unchanged commit is an unchanged project) in .build-src/git/<name>/<repo> for this build only; the end
+# of the build removes it. Keys only from the environment (SSH agent, credential helper, GIT_ASKPASS):
+# git never prompts here. With the add-on code-grep on, a second checkout in cache/code-grep/<name>
+# stays for code_grep between builds; off, it is removed. A failed fetch keeps the previous graph.
+prepare_git() {
+  local name code docs routes calls serves git branch gout mirror top rel cg
+  local cg_on=0
+  code_grep_on && cg_on=1
+  while IFS='|' read -r name code docs routes calls serves git branch gout; do
+    [ -n "$git" ] || { rm -rf -- "$CACHE/code-grep/$name"; continue; }
+    mirror="$CACHE/git/$name.git"
+    local rc=0 log keep_repo=0 root="$GIT_CHECKOUTS"
+    # The config parser put a `keep_repo` project under cache/repos/: that is how this step knows.
+    if [[ "${code%%,*}" == "$CACHE/repos/$name/"* ]]; then keep_repo=1; root="$CACHE/repos"; fi
+    rel="${code%%,*}"; rel="${rel#"$root/$name/"}"; top="$root/$name/${rel%%/*}"
+    if [ "$keep_repo" = 1 ]; then
+      # A full clone with its history, kept between builds. The work tree is reset to the branch each
+      # build; nothing else of the KI writes into it. The one-commit mirror and the code-grep copy go.
+      rm -rf -- "$mirror" "$CACHE/code-grep/$name"
+      mkdir -p "$CACHE/repos/$name"
+      if [ -d "$top/.git" ]; then
+        git -C "$top" remote set-url origin "$git" 2>/dev/null || true
+        log=$(GIT_TERMINAL_PROMPT=0 git -C "$top" fetch --prune --quiet origin 2>&1) || rc=$?
+      else
+        rm -rf -- "$CACHE/repos/$name"; mkdir -p "$CACHE/repos/$name"
+        log=$(GIT_TERMINAL_PROMPT=0 git clone --quiet --no-checkout -- "$git" "$top" 2>&1) || rc=$?
+      fi
+      if [ "$rc" -eq 0 ]; then
+        git -C "$top" remote set-head origin --auto >/dev/null 2>&1 || true
+        log=$(git -C "$top" checkout --quiet --force --detach "origin/${branch:-HEAD}" 2>&1 \
+              && git -C "$top" clean -fdxq 2>&1) || rc=$?
+      fi
+      if [ "$rc" -ne 0 ]; then
+        echo "  [$name] error: git $git${branch:+ ($branch)} failed: $(tail -1 <<<"$log")" >&2
+        [[ " $BUILD_ERRORS " == *" $name "* ]] || BUILD_ERRORS+=" $name"
+        continue
+      fi
+      echo "  [$name] kept repository $git${branch:+ ($branch)} at $(git -C "$top" rev-parse --short HEAD)"
+      continue
+    fi
+    rm -rf -- "$CACHE/repos/$name"      # the box was unticked: the kept repository goes
+    mkdir -p "$CACHE/git"
+    # One commit, no history: the index needs the branch as it is now, and a file the repository deleted
+    # (a password committed once) must not live on here. The URL is given on each fetch and is not stored.
+    [ -d "$mirror" ] || git init --bare --quiet "$mirror" 2>/dev/null || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      log=$(GIT_TERMINAL_PROMPT=0 git --git-dir="$mirror" fetch --quiet --depth 1 --no-tags --force -- \
+              "$git" "${branch:-HEAD}" 2>&1) || rc=$?
+    fi
+    if [ "$rc" -eq 0 ] && [ "$(git --git-dir="$mirror" rev-parse -q --verify refs/ki/head 2>/dev/null)" \
+                          != "$(git --git-dir="$mirror" rev-parse FETCH_HEAD)" ]; then
+      git --git-dir="$mirror" update-ref refs/ki/head FETCH_HEAD
+      git --git-dir="$mirror" for-each-ref --format='%(refname)' | { grep -vx refs/ki/head || true; } \
+        | while IFS= read -r stale_ref; do git --git-dir="$mirror" update-ref -d "$stale_ref"; done
+      rm -f -- "$mirror/FETCH_HEAD"
+      git --git-dir="$mirror" reflog expire --expire=now --all 2>/dev/null || true
+      git --git-dir="$mirror" gc --prune=now --quiet 2>/dev/null || true
+    fi
+    if [ "$rc" -eq 0 ]; then
+      rm -rf -- "$GIT_CHECKOUTS/$name"; mkdir -p "$top"
+      { git --git-dir="$mirror" archive --format=tar refs/ki/head | tar -x -C "$top" --no-same-owner; } 2>"$BUILD_SRC/.git-err" || rc=$?
+      [ "$rc" -eq 0 ] || log="$(cat "$BUILD_SRC/.git-err")"
+      rm -f "$BUILD_SRC/.git-err"
+    fi
+    if [ "$rc" -ne 0 ]; then
+      echo "  [$name] error: git $git${branch:+ ($branch)} failed: $(tail -1 <<<"$log")" >&2
+      rm -rf -- "$GIT_CHECKOUTS/$name"
+      [[ " $BUILD_ERRORS " == *" $name "* ]] || BUILD_ERRORS+=" $name"
+      continue
+    fi
+    echo "  [$name] checked out $git${branch:+ ($branch)} at $(git --git-dir="$mirror" rev-parse --short refs/ki/head)"
+    cg="$CACHE/code-grep/$name"
+    if [ "$cg_on" = 1 ]; then
+      rm -rf -- "$cg.new"; mkdir -p "$cg.new"
+      cp -a -- "$GIT_CHECKOUTS/$name/." "$cg.new/" && { rm -rf -- "$cg"; mv -- "$cg.new" "$cg"; }
+    else
+      rm -rf -- "$cg"
+    fi
+  done < <(read_projects)
+}
+
+# Where each project's code lives: .build-src/sources.json for this build (git projects in their build
+# checkout) and cache/sources.json for code_grep and repo_map between builds (git projects only while
+# the add-on code-grep keeps their checkout). Paths only, never file contents.
+write_sources() {
+  local name code docs routes calls serves git branch gout build=() keep=() d cg
+  while IFS='|' read -r name code docs routes calls serves git branch gout; do
+    [ -n "$code" ] || continue
+    build+=("$name=$code")
+    if [ -z "$git" ] || [[ "${code%%,*}" == "$CACHE/repos/$name/"* ]]; then keep+=("$name=$code")
+    elif [ -d "$CACHE/code-grep/$name" ]; then keep+=("$name=${code//"$GIT_CHECKOUTS/$name"/"$CACHE/code-grep/$name"}")
+    fi
+  done < <(read_projects)
+  mkdir -p "$BUILD_SRC" "$CACHE"
+  "$PY" "$KI/bin/project_files.py" sources "$SOURCES" "$KI_DATA" "${build[@]}"
+  "$PY" "$KI/bin/project_files.py" sources "$CACHE/sources.json" "$KI_DATA" "${keep[@]}"
 }
 
 # Copy a ready route table: <file> <dest>. Not a regular file or over the limit: the reason on stderr and
@@ -339,29 +540,49 @@ build_graph() {
   require_cfg
   step "Building per-project graphs"
   local merge_inputs=() scip_specs=() sroot
-  # Drop the staged copy of a project that left the config (or lost its code): the linkers walk all
-  # of repos/, and a stale copy would give false edges. Direct children only; `rm -rf` on a symlink
-  # removes the link, never what it points to.
+  # Older versions kept a copy of each project's code in repos/<name>/. Its graphify output moves
+  # to cache/graphs/<name>/ (the previous graph and graphify's cache stay usable); the copy itself is
+  # removed when this build ends without an error (finish_migration).
   if [ -d "$KI_DATA/repos" ]; then
+    local old
+    for old in "$KI_DATA"/repos/*/graphify-out; do
+      [ -d "$old" ] || continue
+      local oname; oname="$(basename "$(dirname "$old")")"
+      if [ ! -e "$GRAPHS/$oname/graphify-out" ]; then
+        mkdir -p "$GRAPHS/$oname" && mv -- "$old" "$GRAPHS/$oname/graphify-out"
+      fi
+      MIGRATED+="$oname "
+    done
+  fi
+  # Drop the graph of a project that left the config (or lost its code): a stale graph would go into
+  # the merge. Direct children only; `rm -rf` on a symlink removes the link, never what it points to.
+  if [ -d "$GRAPHS" ]; then
     local keep_repos=" " stale
-    while IFS='|' read -r name code docs routes calls serves; do
+    while IFS='|' read -r name code docs routes calls serves git branch gout; do
       [ -n "$code" ] && keep_repos+="$name "
     done < <(read_projects)
     while IFS= read -r -d '' stale; do
       [[ "$keep_repos" == *" $(basename "$stale") "* ]] && continue
-      echo "  [$(basename "$stale")] no longer a code project — removed its staged copy"
+      echo "  [$(basename "$stale")] no longer a code project — removed its graph"
       rm -rf -- "$stale"
-    done < <(find "$KI_DATA/repos" -mindepth 1 -maxdepth 1 -print0)
+    done < <(find "$GRAPHS" -mindepth 1 -maxdepth 1 -print0)
   fi
-  while IFS='|' read -r name code docs routes calls serves; do
+  write_sources
+  while IFS='|' read -r name code docs routes calls serves git branch gout; do
     [ -z "$name" ] && continue
     if [ -z "$code" ]; then
       echo "  [$name] docs-only — skipped from graph"
       continue
     fi
-    stage_and_build "$name" "$code"
-    if [ -f "$KI_DATA/repos/$name/graphify-out/graph.json" ]; then
-      merge_inputs+=("$KI_DATA/repos/$name/graphify-out/graph.json")
+    if [ -n "$git" ] && { [[ " $BUILD_ERRORS " == *" $name "* ]] \
+                          || { [ ! -d "$GIT_CHECKOUTS/$name" ] && [ ! -d "$CACHE/repos/$name" ]; }; }; then
+      echo "  [$name] error: no checkout of $git (see the git error above) — kept the previous graph of this project" >&2
+      [[ " $BUILD_ERRORS " == *" $name "* ]] || BUILD_ERRORS+=" $name"
+    else
+      stage_and_build "$name" "$code" "$gout"
+    fi
+    if [ -f "$GRAPHS/$name/graphify-out/graph.json" ]; then
+      merge_inputs+=("$GRAPHS/$name/graphify-out/graph.json")
     else
       echo "  [$name] error: no graph for this project yet — left out of the merged graph" >&2
       [[ " $BUILD_ERRORS " == *" $name "* ]] || BUILD_ERRORS+=" $name"
@@ -421,7 +642,7 @@ build_graph() {
   # the last run is still exact, and the 40-odd seconds of merging and post-processing are skipped.
   mkdir -p "$OUT"
   local post_sig post_file="$OUT/.ki-post-manifest" doc_roots=() mig_dirs=() mig_args=() m
-  while IFS='|' read -r name code docs routes calls serves; do
+  while IFS='|' read -r name code docs routes calls serves git branch gout; do
     [ -n "$docs" ] && [ -d "$docs" ] && doc_roots+=("$name=$docs")
   done < <(read_projects)
   while read -r m; do
@@ -445,7 +666,7 @@ build_graph() {
       done
       # the call sites that bin/link_http.py reads live from the `calls` folders (also a folder that is
       # not a code folder); the same files and pruned folders as link_http (lang/js_ts.py SKIP_DIRS)
-      while IFS='|' read -r name code docs routes calls serves; do
+      while IFS='|' read -r name code docs routes calls serves git branch gout; do
         [ -n "$calls" ] && [ -n "$serves" ] || continue
         IFS=',' read -ra fe <<< "$calls"
         for m in "${fe[@]}"; do
@@ -504,7 +725,7 @@ build_graph() {
 
   step "Injecting HTTP edges (frontend -> controllers)"
   # re-walk config for calls/serves with their frontend roots
-  while IFS='|' read -r name code docs routes calls serves; do
+  while IFS='|' read -r name code docs routes calls serves git branch gout; do
     [ -z "$calls" ] || [ -z "$serves" ] && continue
     IFS=',' read -ra fe <<< "$calls"
     # `serves` may list several APIs (a frontend that talks to its own backend and to a shared one):
@@ -535,15 +756,15 @@ build_graph() {
   "$PY" "$KI/bin/label_namespaces.py" "$g" "$work/.graphify_labels.json" >/dev/null
 
   step "Enriching with node types, domains, db_table nodes + domain anchors"
-  "$PY" "$KI/bin/enrich.py" "$g" "$KI_DATA/repos"
+  "$PY" "$KI/bin/enrich.py" "$g" "$SOURCES"
   step "Adding data-layer links (eloquent model rels, FK table->table, SQL code->table)"
   # --migrations <dir>, once per folder: the FK edges come from there, wherever the config lives.
-  "$PY" "$KI/bin/link_data.py" "$g" "$KI_DATA/repos" "${mig_args[@]}"
+  "$PY" "$KI/bin/link_data.py" "$g" "$SOURCES" "${mig_args[@]}"
   # Add-on `scip` (off by default): precise calls from a SCIP index. Before the typed-call linker,
   # so that one does not add an INFERRED copy of an edge the index proves.
-  "$PY" "$KI/bin/link_scip.py" "$g" "$KI_DATA/repos" "${scip_specs[@]}"
+  "$PY" "$KI/bin/link_scip.py" "$g" "$SOURCES" "${scip_specs[@]}"
   step "Linking PHP calls through typed variables and properties"
-  "$PY" "$KI/bin/link_php_calls.py" "$g" "$KI_DATA/repos"
+  "$PY" "$KI/bin/link_php_calls.py" "$g" "$SOURCES"
   # Docs as graph nodes (bin/lang/markdown.py): [[wikilink]] and relative links are EXTRACTED edges,
   # a bare symbol mention is INFERRED and capped. Runs after the code plugins — it points at their nodes.
   if [ "${#doc_roots[@]}" -gt 0 ]; then
@@ -551,7 +772,7 @@ build_graph() {
     "$PY" "$KI/bin/link_docs.py" "$g" "${doc_roots[@]}"
   fi
   step "Mining rationale comments (NOTE/WHY/HACK/SECURITY -> rationale nodes)"
-  "$PY" "$KI/bin/link_rationale.py" "$g" "$KI_DATA/repos"
+  "$PY" "$KI/bin/link_rationale.py" "$g" "$SOURCES"
   step "Rendering custom typed/domain visualization"
   # The dashboard and contract files are separate files, each written whole: they go straight to $OUT.
   "$PY" "$KI/bin/render_viz.py" "$g" "$OUT"
@@ -577,16 +798,15 @@ build_graph() {
 # The interpreter needs psycopg: KI_PG_PYTHON, else the checkout's .venv, else $PY.
 publish_pg() {
   [ -n "${KI_DATABASE_URL:-}" ] || return 0
-  local graph="${1:-}" sig="${2:-}" py="${KI_PG_PYTHON:-}" args=() tables=() code_dirs=()
+  local graph="${1:-}" sig="${2:-}" py="${KI_PG_PYTHON:-}" args=() tables=()
   [ -n "$py" ] || { [ -x "$KI/.venv/bin/python" ] && py="$KI/.venv/bin/python"; } || py="$PY"
-  while IFS='|' read -r name code docs routes calls serves; do
+  while IFS='|' read -r name code docs routes calls serves git branch gout; do
     [ -n "$routes" ] && [ -f "$KI_DATA/routes.$name.json" ] && tables+=("$name=$KI_DATA/routes.$name.json")
-    [ -n "$code" ] && [ -d "$KI_DATA/repos/$name" ] && code_dirs+=("$name=$KI_DATA/repos/$name")
   done < <(read_projects)
   [ -n "$graph" ] && [ -f "$graph" ] && args+=(--graph "$graph")
   [ -n "$sig" ] && args+=(--sig "$sig")
   step "Publishing the build into Postgres"
-  if ! "$py" "$KI/bin/pg_publish.py" "${args[@]}" --out "$OUT" --routes "${tables[@]}" --repos "${code_dirs[@]}"; then
+  if ! "$py" "$KI/bin/pg_publish.py" "${args[@]}" --out "$OUT" --routes "${tables[@]}" --sources "$SOURCES"; then
     echo "error: the publish into Postgres failed — the database keeps the previous build" >&2
     return 1
   fi
@@ -597,7 +817,7 @@ publish_pg() {
 # connections and problems; built after the graph because it reads its http_request edges.
 build_contracts() {
   local graph="${1:-$OUT/graph.json}" specs=() docs_specs=() prob_specs=()
-  while IFS='|' read -r name code docs routes calls serves; do
+  while IFS='|' read -r name code docs routes calls serves git branch gout; do
     [ -n "$routes" ] && [ -f "$KI_DATA/routes.$name.json" ] && specs+=("$name=$KI_DATA/routes.$name.json")
     [ -n "$docs" ] && [ -d "$docs" ] && docs_specs+=("$name=$docs") && prob_specs+=("docs:$name=$docs")
     [ -n "$routes" ] && prob_specs+=("routes:$name=$KI_DATA/routes.$name.json")
@@ -675,14 +895,18 @@ unset _ext _glob _i _c
 
 build_docs() {
   require_cfg
-  step "Staging + indexing docs into qmd collection '$COLLECTION'"
+  step "Indexing docs into the collections '$COLLECTION-<project>'"
+  mkdir -p "$CACHE"
   [ -n "${KI_DATABASE_URL:-}" ] || [ -d "$KI/.qmd" ] || qmd init >/dev/null 2>&1 || true
-  # Every project's docs are staged under $DOCS_STAGE/<project>/ (one qmd collection each, below).
-  # rsync --delete in place, never rm -rf first: a search during a rebuild still finds the docs.
+  # Every project's docs are handed to the doc index from $DOCS_STAGE/<project>/ (one collection each,
+  # below): the Markdown files and the text extracted from PDF and office files. The folder is temporary:
+  # the end of the build removes it (keep_graph), and the index keeps what it read (qmd and the docs
+  # tables store the text they search). Its path stays the same from build to build, so the collections
+  # do not move.
   mkdir -p "$DOCS_STAGE"
   local staged=0 keep=()
   local roots=()
-  while IFS='|' read -r name code docs routes calls serves; do
+  while IFS='|' read -r name code docs routes calls serves git branch gout; do
     [ -n "$docs" ] && [ -d "$docs" ] && roots+=("$name|$docs")
   done < <(read_projects)
   [ -d "$KI_DATA/docs" ] && roots+=("$SELF_DOCS|$KI_DATA/docs")
@@ -696,7 +920,7 @@ build_docs() {
     # unchanged PDF is not extracted again on every run; bin/extract removes the stale ones itself.
     # A folder that holds only extracted files cannot be deleted (they are protected): rsync says so
     # on every build, and it is expected, so that line is dropped.
-    { rsync -a --delete --prune-empty-dirs --safe-links "${EXTRACTED_PROTECT[@]}" \
+    { rsync -a --chmod=u+rwX --delete --prune-empty-dirs --safe-links "${EXTRACTED_PROTECT[@]}" \
       --exclude='node_modules/' --exclude='.git/' --exclude='vendor/' \
       --include='*/' --include='*.md' --exclude='*' \
       "$docs/" "$DOCS_STAGE/$name/" 2>/dev/null || true; } | { grep -v '^cannot delete non-empty directory: ' || true; }
@@ -774,7 +998,7 @@ build_docs() {
   # remove/show/add round below is skipped; one `collection list` is enough to know.
   have=$(qmd collection list 2>/dev/null | awk -v p="$COLLECTION" '$1==p || index($1,p"-")==1 || index($1,p"_contracts-")==1{print $1}' | LC_ALL=C sort | tr '\n' ' ')
   if [ "$have" = "$(printf '%s\n' "${want[@]}" | LC_ALL=C sort | tr '\n' ' ')" ] \
-      && [ -f "$DOCS_STAGE/.ki-collections" ] && [ "$(cat "$DOCS_STAGE/.ki-collections")" = "$have" ]; then
+      && [ -f "$CACHE/qmd-collections" ] && [ "$(cat "$CACHE/qmd-collections")" = "$have" ]; then
     want=()
   fi
   [ "${#want[@]}" -gt 0 ] && qmd collection remove "$COLLECTION" >/dev/null 2>&1 || true
@@ -804,7 +1028,7 @@ build_docs() {
     qmd collection exclude "$n" >/dev/null 2>&1 || true
   done
   qmd collection list 2>/dev/null | awk -v p="$COLLECTION" 'index($1,p"-")==1 || index($1,p"_contracts-")==1{print $1}' \
-    | LC_ALL=C sort | tr '\n' ' ' > "$DOCS_STAGE/.ki-collections"
+    | LC_ALL=C sort | tr '\n' ' ' > "$CACHE/qmd-collections.new" && mv -f "$CACHE/qmd-collections.new" "$CACHE/qmd-collections"
   qmd update 2>/dev/null || true
   qmd_embed
   [ "${BUILD_KIND:-}" = "update" ] || qmd status || true   # `ki update` discards this output anyway
@@ -865,6 +1089,148 @@ addon() {
   esac
 }
 
+# The start of a build: the config, then the checkouts of the git projects.
+prepare() {
+  require_cfg
+  mkdir -p "$BUILD_SRC"
+  prepare_git
+}
+
+# Older versions kept copies in the data folder: repos/ (code) and .docs/ + .docs-contracts/ (docs). They
+# go after the first build of this version that ran without an error (graph | docs | both).
+# The old stage folders under <data>/repos. Only what the KI made goes: a folder named like a project of
+# the config (or one whose graph this build moved, or one that still holds a graphify-out/), and never a
+# folder with a `.git` (a stage had none) or a link. `<data>/repos` may be where somebody keeps checkouts.
+MIGRATED=" "
+drop_old_stages() {
+  local dir="$KI_DATA/repos" d n known="$MIGRATED" left=()
+  [ -d "$dir" ] && [ ! -L "$dir" ] || return 0
+  local name code docs routes calls serves git branch gout
+  if [ -f "$CFG" ] && PROJECTS="${PROJECTS:-$(parse_projects 2>/dev/null)}"; then
+    while IFS='|' read -r name code docs routes calls serves git branch gout; do known+="$name "; done < <(read_projects)
+  fi
+  for d in "$dir"/* "$dir"/.[!.]*; do
+    [ -e "$d" ] || [ -L "$d" ] || continue
+    n="$(basename "$d")"
+    if [[ "$n" == .*.new ]]; then n="${n#.}"; n="${n%.new}"; fi      # a stage that an old build left half-made
+    if [ ! -L "$d" ] && [ -d "$d" ] && [ ! -e "$d/.git" ] \
+       && { [[ "$known" == *" $n "* ]] || [ -d "$d/graphify-out" ]; }; then
+      rm -rf -- "$d"
+    else
+      left+=("$(basename "$d")")
+    fi
+  done
+  rmdir -- "$dir" 2>/dev/null || true
+  [ "${#left[@]}" -eq 0 ] || echo "  $dir: not made by the KI, left in place: ${left[*]}"
+}
+
+finish_migration() {
+  [ -z "$BUILD_ERRORS" ] || return 0
+  case "${1:-both}" in graph|both) drop_old_stages ;; esac
+  case "${1:-both}" in docs|both) rm -rf -- "$KI_DATA/.docs" "$KI_DATA/.docs-contracts" ;; esac
+}
+
+# `ki add <path | git url> [name]`: one [[project]] block at the end of ki.projects.toml. A path (also a
+# symlink: it stays the link) becomes `code = [<path>]` (+ `docs` when it has a docs/ folder); a URL
+# becomes `git = <url>`. Nothing is copied: the next `ki update` reads the project where it lives.
+project_add() {
+  local src="${1:-}" name="${2:-}"
+  [ -n "$src" ] || { echo "usage: ki add <path | git url> [name]" >&2; exit 1; }
+  "$PY" - "$CFG" "$src" "$name" <<'PY'
+import os, re, sys, tomllib
+cfg, src, name = sys.argv[1], sys.argv[2], sys.argv[3]
+is_git = ("://" in src or re.match(r"^[\w.-]+@[\w.-]+:", src)) and not os.path.isdir(src)
+if not is_git:
+    if not os.path.isdir(src):
+        sys.exit(f"error: {src} is not a folder (and not a git URL)")
+    src = os.path.abspath(src)          # absolute, but a symlink stays the link
+base = src.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+base = base[:-4] if base.endswith(".git") else base
+name = name or re.sub(r"[^A-Za-z0-9_-]", "-", base).lstrip("-_") or "project"
+if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name):
+    sys.exit(f"error: project name {name!r}: use letters, digits, '-' and '_'")
+if any(c in src for c in '|,\n"\\'):
+    sys.exit(f"error: {src!r}: the path or URL has a character the config cannot hold")
+projects = []
+if os.path.exists(cfg):
+    try:
+        with open(cfg, "rb") as fh:
+            projects = tomllib.load(fh).get("project", [])
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        sys.exit(f"error: {cfg}: {e}")
+if any(isinstance(p, dict) and p.get("name") == name for p in projects):
+    sys.exit(f"error: project {name!r} is already in {cfg} (give another name: ki add <source> <name>)")
+lines = ["", "[[project]]", f'name = "{name}"']
+if is_git:
+    lines.append(f'git  = "{src}"')
+else:
+    lines.append(f'code = ["{src}"]')
+    if os.path.isdir(os.path.join(src, "docs")):
+        lines.append(f'docs = "{os.path.join(src, "docs")}"')
+with open(cfg, "a", encoding="utf-8") as fh:
+    fh.write("\n".join(lines) + "\n")
+print(f"added {name} ({'git' if is_git else 'path'}: {src}) to {cfg}; run `ki update` to index it")
+PY
+}
+
+# `ki remove <name>`: its [[project]] block leaves ki.projects.toml, and what the KI built for it goes
+# (its graph, git mirror and checkouts, route table, SCIP index, old copies). The project itself is not
+# touched; the merged graph and the database lose it at the next build.
+project_remove() {
+  local name="${1:-}"
+  [ -n "$name" ] || { echo "usage: ki remove <name>" >&2; exit 1; }
+  [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || { echo "error: bad project name '$name'" >&2; exit 1; }
+  "$PY" - "$CFG" "$name" <<'PY'
+import re, sys
+cfg, name = sys.argv[1], sys.argv[2]
+try:
+    text = open(cfg, encoding="utf-8").read()
+except OSError as e:
+    sys.exit(f"error: {cfg}: {e}")
+# Split at each table header; drop the [[project]] block whose name is this one.
+parts = re.split(r"(?m)^(?=\s*\[)", text)
+keep, gone = [], 0
+for part in parts:
+    if re.match(r"\s*\[\[project\]\]", part) and re.search(
+            r"""(?m)^\s*name\s*=\s*["']""" + re.escape(name) + r"""["']\s*(#.*)?$""", part):
+        gone += 1
+        continue
+    keep.append(part)
+if not gone:
+    sys.exit(f"error: no project {name!r} in {cfg}")
+with open(cfg + ".new", "w", encoding="utf-8") as fh:
+    fh.write("".join(keep).rstrip("\n") + "\n")
+import os
+os.replace(cfg + ".new", cfg)
+PY
+  rm -rf -- "$GRAPHS/$name" "$CACHE/git/$name.git" "$CACHE/code-grep/$name" "$CACHE/repos/$name" \
+            "$KI_DATA/.docs/$name" "$KI_DATA/routes.$name.json" "$KI_DATA/scip/$name.scip" "$KI_DATA/scip/$name.scip.key"
+  # an old stage of this project (older versions): never a folder with a .git, that is somebody's checkout
+  if [ -d "$KI_DATA/repos/$name" ] && [ ! -L "$KI_DATA/repos/$name" ] && [ ! -e "$KI_DATA/repos/$name/.git" ]; then
+    rm -rf -- "$KI_DATA/repos/$name"
+  fi
+  echo "removed $name from $CFG and its build data; the merged graph drops it at the next \`ki update\`"
+}
+
+# `ki clean`: everything the KI generated in its data folder: the graph and its indexes, the build cache,
+# the temporary folders, route tables, SCIP indexes, old copies. Config, logs and add-on choices stay.
+# The next `ki build` makes it all again from the projects.
+ki_clean() {
+  rm -rf -- "$OUT" "$CACHE" "$BUILD_SRC" "$KI_DATA/.build" "$KI_DATA/.build-docs" \
+            "$KI_DATA/.docs" "$KI_DATA/.docs-contracts" "$KI_DATA/scip"
+  drop_old_stages
+  rm -f -- "$KI_DATA"/routes.*.json
+  echo "cleaned the generated files in $KI_DATA (run \`ki build\` to make them again)"
+  local name code docs routes calls serves git branch gout
+  if [ -f "$CFG" ] && PROJECTS="$(parse_projects 2>/dev/null)"; then
+    while IFS='|' read -r name code docs routes calls serves git branch gout; do
+      [ "$gout" = project ] && [ -n "$code" ] && \
+        echo "  [$name] graph_out = \"project\": its graphify-out/ in $(project_folder ${code//,/ }) is left in place"
+    done < <(read_projects)
+  fi
+  [ -z "${KI_DATABASE_URL:-}" ] || echo "  Postgres keeps the last published build until the next build replaces it"
+}
+
 # The end of a build: exit non-zero when a project kept its previous graph (BUILD_ERRORS).
 fail_loud() {
   [ -z "$BUILD_ERRORS" ] && return 0
@@ -879,16 +1245,16 @@ case "${1:-build}" in
           echo "  qmd:      $(qmd --version 2>/dev/null || echo 'not found')"
           "$PY" "$KI/bin/paths.py" | sed 's/^/  /'
           ;;
-  build)  take_build_lock; BUILD_START=$(date +%s); BUILD_KIND=build; build_graph; build_docs; "$PG_PY" "$KI/bin/plugins.py" build; fail_loud ;;
-  graph)  take_build_lock; BUILD_START=$(date +%s); BUILD_KIND=graph; build_graph; fail_loud ;;
-  docs)   take_build_lock; build_docs ;;
-  update) take_build_lock; BUILD_START=$(date +%s); BUILD_KIND=update; build_graph; build_docs >/dev/null; "$PG_PY" "$KI/bin/plugins.py" build
-          fail_loud; echo "refreshed" ;;
+  build)  require_tools graph docs; take_build_lock; BUILD_START=$(date +%s); BUILD_KIND=build; prepare; build_graph; build_docs; "$PG_PY" "$KI/bin/plugins.py" build; finish_migration; fail_loud ;;
+  graph)  require_tools graph; take_build_lock; BUILD_START=$(date +%s); BUILD_KIND=graph; prepare; build_graph; finish_migration graph; fail_loud ;;
+  docs)   require_tools docs; take_build_lock; prepare; build_docs; finish_migration docs ;;
+  update) require_tools graph docs; take_build_lock; BUILD_START=$(date +%s); BUILD_KIND=update; prepare; build_graph; build_docs >/dev/null; "$PG_PY" "$KI/bin/plugins.py" build
+          finish_migration; fail_loud; echo "refreshed" ;;
   qmd-backend) rm -f "$LOCAL_CFG"; unset QMD_BACKEND; echo "qmd backend set to: $(resolve_qmd_backend)" ;;
   # `graphify cluster-only` on the finished graph would merge its parallel edges (enrich and the
   # linkers add them): relabel by running the merge and every step after it again. The projects
   # keep their graphs when their code did not change.
-  label)  take_build_lock; BUILD_START=$(date +%s); BUILD_KIND=label; rm -f "$OUT/.ki-post-manifest"; build_graph; fail_loud
+  label)  take_build_lock; BUILD_START=$(date +%s); BUILD_KIND=label; rm -f "$OUT/.ki-post-manifest"; prepare; build_graph; finish_migration graph; fail_loud
           echo "relabeled + report regenerated" ;;
   vendor) "$PY" -c "import sys; sys.path.insert(0,'$KI/bin'); import paths; print(paths.stage_web())" >/dev/null
           W="$KI_WEB"; mkdir -p "$W/vendor"
@@ -900,6 +1266,9 @@ case "${1:-build}" in
           xdg-open "$W/index.html" 2>/dev/null || echo "open $W/index.html" ;;
   status) graphify diagnose multigraph --graph "$OUT/graph.json" | head -8; echo; qmd status ;;
   addon) addon "${2:-list}" "${3:-}" ;;
+  add)    take_build_lock; project_add "${2:-}" "${3:-}" ;;
+  remove) take_build_lock; project_remove "${2:-}" ;;
+  clean)  take_build_lock; ki_clean ;;
   license) shift; "$PG_PY" "$KI/bin/license.py" "$@" ;;   # set <key> | show | clear | personal "<name>"
-  *) echo "usage: ki {build|graph|docs|update|label|status|open|vendor|qmd-backend|addon|license|--version}"; exit 1 ;;
+  *) echo "usage: ki {build|graph|docs|update|label|status|open|vendor|qmd-backend|addon|license|add|remove|clean|--version}"; exit 1 ;;
 esac

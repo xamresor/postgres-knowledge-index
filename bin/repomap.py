@@ -207,34 +207,46 @@ def scan_names(found: dict[str, list[str]], roots: dict[str, str],
         kr, _, kf = key.partition(":")
         return kr == repo and (kf == rel or kf.endswith("/" + rel))
 
+    def files(root):
+        """-> (path, rel, real root) of the files to read. `root` is a folder (an old stage folder,
+        walked as it is) or a list of (folder name, code folder) read where they live through
+        bin/project_files.py; None as folder name = an old stage folder."""
+        if isinstance(root, str):
+            root = [(None, root)]
+        for base, folder in root:
+            real_root = os.path.realpath(folder)
+            if base is None:
+                for dirpath, dirnames, filenames in os.walk(folder):
+                    dirnames[:] = [d for d in dirnames if d not in ("graphify-out", "node_modules", "vendor", ".git")]
+                    for fn in filenames:
+                        if fn.endswith((".php", *FRONTEND)):
+                            path = os.path.join(dirpath, fn)
+                            yield path, os.path.relpath(path, folder), real_root
+                    yield None, None, None   # a folder ended: a chance to stop at the deadline
+                continue
+            import project_files  # noqa: PLC0415
+            for rel, path, kind in project_files.walk(folder, base):
+                if rel.endswith((".php", *FRONTEND)):
+                    yield path, rel, real_root
+
     for repo, root in roots.items():
         if not complete:
             break
-        real_root = os.path.realpath(root)
-        for dirpath, dirnames, filenames in os.walk(root):
+        for path, rel, real_root in files(root):
             if deadline is not None and time.monotonic() > deadline:
                 complete = False
                 break
-            dirnames[:] = [d for d in dirnames if d not in ("graphify-out", "node_modules", "vendor", ".git")]
-            for fn in filenames:
-                if not fn.endswith((".php", *FRONTEND)):
-                    continue
-                if deadline is not None and time.monotonic() > deadline:   # one big folder: stop inside it
-                    complete = False
-                    break
-                path = os.path.join(dirpath, fn)
-                rel = os.path.relpath(path, root)
-                text = _read_inside(path, real_root)
-                if text is None:
-                    continue
-                for m in set(pattern.findall(text)):
-                    keys = names[m]
-                    mine = [k for k in keys if k.startswith(repo + ":")]
-                    for key in (mine or keys):
-                        if not own_file(key, repo, rel):
-                            alive.add(key)
-            if not complete:
-                break
+            if path is None:
+                continue
+            text = _read_inside(path, real_root)
+            if text is None:
+                continue
+            for m in set(pattern.findall(text)):
+                keys = names[m]
+                mine = [k for k in keys if k.startswith(repo + ":")]
+                for key in (mine or keys):
+                    if not own_file(key, repo, rel):
+                        alive.add(key)
     return {k: v for k, v in found.items() if k not in alive}, complete
 
 

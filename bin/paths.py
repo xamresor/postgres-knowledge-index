@@ -6,7 +6,7 @@ staged copies of indexed repos, the web shell. A tool installed with `uv tool in
 repo root — its code sits in a read-only site-packages directory — so the two must be told apart:
 
     PACKAGE_ROOT   read-only, ships with the tool: bin/, web/, VERSION, *.example
-    DATA_HOME      writable, per machine: graphify-out/, repos/, .docs/
+    DATA_HOME      writable, per machine: graphify-out/, cache/, logs/ (never a copy of a project)
     CONFIG_HOME    writable, per machine: ki.projects.toml, aliases.toml
 
 **Checkout mode is preserved on purpose.** If the directory above `bin/` looks like a checkout (it has

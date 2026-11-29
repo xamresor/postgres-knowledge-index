@@ -10,7 +10,10 @@ graphify's AST misses framework-level relationships. This adds three edge kinds:
 Missing db_table nodes (tables referenced by FK/SQL but with no model) are created on the fly.
 Run AFTER enrich.py (which creates the db_table nodes + assigns domains).
 
-Usage: link_data.py <graph.json> <repos_dir> [--migrations <dir>]...
+Usage: link_data.py <graph.json> <sources.json | stage dir> [--migrations <dir>]...
+
+The code is read where it lives, through bin/project_files.py (a sources.json from bin/ki, or a folder
+laid out like the old stage, `<dir>/<project>/...`).
 
 `--migrations` names a Laravel migrations folder (repeat it per project). Without it, the folders
 come from the `routes` keys of ki.projects.toml next to repos_dir (the old lookup, kept as a fallback).
@@ -23,6 +26,7 @@ import sys
 
 import graph
 import lang
+import project_files
 from lang import php_laravel
 
 #: Re-exported: the migration-name parser now lives with the rest of the Laravel knowledge.
@@ -59,8 +63,9 @@ def parse_args(argv: list[str]) -> tuple[list[str], list[str] | None]:
 
 def main() -> int:
     (graph_path, repos_dir, *_), migrations = parse_args(sys.argv[1:])
+    tree = project_files.Tree.open(repos_dir)
     if migrations is None:
-        migrations = project_migration_dirs(os.path.dirname(os.path.abspath(repos_dir)))
+        migrations = project_migration_dirs(tree.data_dir)
     g = graph.load(graph_path)
     N, L = g["nodes"], g["links"]
 
@@ -102,14 +107,13 @@ def main() -> int:
     new = []
     # 1) Eloquent model -> model
     eloq = 0
-    for fp in php_laravel.walk(repos_dir):
-        txt = php_laravel.read(fp, graph.staged_root(fp, repos_dir))
+    for repo, _sf, fp, root in tree.files(php_laravel.EXTENSIONS):
+        txt = php_laravel.read(fp, root)
         if txt is None:
             continue
         cls = php_laravel.class_name(txt)
         if not cls:
             continue
-        repo = graph.repo_file(fp, repos_dir)[0]
         src = label_node.get((repo, cls))
         if not src:
             continue
@@ -157,15 +161,15 @@ def main() -> int:
 
     # 3) raw SQL / query-builder table refs: class/file -> db_table
     sql = 0
-    for fp in php_laravel.walk(repos_dir):
-        txt = php_laravel.read(fp, graph.staged_root(fp, repos_dir))
+    for repo, sf, fp, root in tree.files(php_laravel.EXTENSIONS):
+        txt = php_laravel.read(fp, root)
         if txt is None:
             continue
         tbls = php_laravel.table_refs(txt)
         if not tbls:
             continue
-        # the attach node has the same repo and source_file as the staged file
-        key = graph.repo_file(fp, repos_dir)
+        # the attach node has the same repo and source_file as the code file
+        key = (repo, sf)
         attach = classnode_by_file.get(key) or file_node.get(key)
         if not attach:
             continue

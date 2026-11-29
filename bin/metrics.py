@@ -91,7 +91,7 @@ def render(usage=None, oauth_server=None) -> str:
         out.metric("ki_doc_chunks", "gauge", "Embedded chunks per project.", n, {"project": project})
     out_dir = os.path.dirname(ki_core.GRAPH)
     for label, path in (("graph", ki_core.GRAPH), ("caller_views", os.path.join(out_dir, "filtered")),
-                        ("docs_search", docs["path"] or ""), ("staged_code", os.path.join(ki_core.KI, "repos")),
+                        ("docs_search", docs["path"] or ""), ("build_cache", os.path.join(ki_core.KI, "cache")),
                         ("dashboard", os.path.join(out_dir, "ki-graph-data"))):
         if path and os.path.exists(path):
             out.metric("ki_storage_bytes", "gauge", "Disk used per index.", admin._size(path), {"index": label})
