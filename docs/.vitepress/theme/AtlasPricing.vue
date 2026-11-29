@@ -22,7 +22,7 @@ import { withBase } from 'vitepress'
       <article class="atlas-price-card atlas-price-card--plain">
         <h2>Core</h2>
         <p class="atlas-price">&euro;0</p>
-        <p class="atlas-unit">AGPL-3.0</p>
+        <p class="atlas-unit">AGPL-3.0-or-later</p>
         <ul>
           <li><svg viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3 28 9.5v13L16 29 4 22.5v-13z"/><path d="M4 9.5 16 16l12-6.5M16 16v13"/></g></svg>Postgres + pgvector in Docker</li>
           <li><svg viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m16 4 12 6-12 6-12-6z"/><path d="m4 16 12 6 12-6M4 22l12 6 12-6"/></g></svg>MCP</li>

@@ -2,29 +2,46 @@
 
 Version of 2026-11-29.
 
-Who is responsible: Romans Sereda, an individual in Latvia ("we"). Contact: see [terms](terms.md#contact).
+The controller for the personal data described here is Romans Sereda, an individual in Latvia ("we"). Contact: see
+[terms](terms.md#contact).
 
 ## This website
 
-The site counts visits with Umami, hosted by us on our own server. It sets no cookies and stores no IP addresses;
-it records the page, the referring site, the browser type and the country. Nothing is shared with advertisers.
+We count visits with Umami 3, which we host ourselves. It sets no cookies. It uses the IP address and browser
+information to make a visitor identifier that changes over time; the raw IP address is not stored. It records the
+page, the referring site, the browser, the operating system, the device type and the country. We use this to see
+which pages people read (legitimate interest, GDPR Article 6(1)(f)). The web server keeps no access log for this
+site.
 
 ## The software
 
-KI runs on your servers and sends us nothing: no code, no queries, no usage data. The one exception is the
-Feedback page of `/admin`: when you send it, it posts your message, an optional contact and the KI version to
-admin.sereda.lv. Set `KI_FEEDBACK_URL=off` to remove the page.
+KI runs on your servers and sends us nothing by itself: no code, no queries, no index. The one exception is the
+Feedback page of `/admin`. When you send it, we receive your message, any contact details you add and the KI
+version at admin.sereda.lv. We use them to fix problems, improve KI and reply (legitimate interest). Feedback is
+optional; please do not put passwords, licence keys or confidential code in it. Set `KI_FEEDBACK_URL=off` to
+remove the page.
 
-## Buying a license
+## Buying a licence
 
-Paddle.com processes the payment as Merchant of Record; your card details go to Paddle, never to us. Paddle's
-privacy notice: [paddle.com/legal/privacy](https://www.paddle.com/legal/privacy). From Paddle we receive the name,
-the company name if given, the email address and the country, and we keep them with the license we issue. We use
-them to make the key (the holder's name is written into it), to email it to you, and to answer your questions
-about it. The email goes out through Amazon SES (Amazon Web Services, EU region Frankfurt).
+Paddle.com processes the payment as Merchant of Record and is an independent controller for it; your card details
+go to Paddle, never to us ([Paddle's privacy notice](https://www.paddle.com/legal/privacy)). From Paddle we receive
+the name, the company name if given, the email address, the country and the transaction ID. We use them to issue
+and deliver the licence (the holder's name is written into the key), to handle refunds and to answer licence
+questions. We need the holder's name and an email address to deliver a licence.
 
-Legal basis: the contract you enter by buying (GDPR Article 6(1)(b)), and our legal duty to keep sales records
-(Article 6(1)(c)). We keep the license record for as long as accounting law requires, then delete it.
+Legal basis: when you buy for yourself, the contract (Article 6(1)(b)); when you buy for a company, our legitimate
+interest in managing that company's licence and talking to its people (Article 6(1)(f)); and our legal duty to keep
+records (Article 6(1)(c)).
+
+## Who processes data for us
+
+- Hetzner Online GmbH hosts the website, the statistics, the licence records and the feedback on a server in
+  Helsinki, Finland (EU).
+- Amazon Web Services sends the licence emails through Amazon SES in Frankfurt, Germany (EU).
+
+## How long we keep it
+
+Licence records: while the licence is valid and 5 years after it ends. Feedback: 2 years. A record needed for an open dispute is kept until it is settled.
 
 ## Contributors
 
@@ -32,6 +49,6 @@ What we record when you sign the Contributor License Agreement: [CLA privacy not
 
 ## Your rights
 
-You may ask for access to your data, its correction, its erasure where the law allows, a copy of it, and object to
-its use. You may complain to the Latvian Data State Inspectorate (Datu valsts inspekcija,
-[dvi.gov.lv](https://www.dvi.gov.lv)).
+You may ask for access to your data, its correction or deletion, a restriction of its use, a copy in a portable
+form, and object to use based on legitimate interest. We answer within one month. You may complain to the Latvian
+Data State Inspectorate ([dvi.gov.lv](https://www.dvi.gov.lv)) or to the authority where you live or work.

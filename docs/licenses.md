@@ -37,8 +37,10 @@ else `license.txt` in the data folder.
 
 - `ki addon on <name>` and the Settings switch refuse, and say what to do.
 - An add-on that is already on does not load at start, and the server writes one line to its log.
-- An **expired** key is gentler: add-ons that are on keep running, `/admin` shows a red notice and
-  `ki addon list` says `[license expired]`, but a new add-on cannot be switched on until you renew.
+- After a key **expires**, add-ons that are on keep running, `/admin` shows a red notice and
+  `ki addon list` says `[license expired]`, but a new add-on cannot be switched on until you renew. Running on
+  does not extend the licence: after expiry, stop the use that needs it or renew.
+- A version whose BSL Change Date has passed is under AGPL-3.0-or-later and needs no key.
 
 ## Feedback
 
