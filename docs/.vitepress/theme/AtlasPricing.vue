@@ -13,8 +13,9 @@ import { withBase } from 'vitepress'
 
     <p class="atlas-free-banner">
       <strong>For personal use everything is free, add-ons too.</strong>
-      The core is AGPL-3.0, free for anyone. The add-ons are under BSL 1.1: what we sell is a license to use
-      them in a company's work, issued to one named company or person.
+      The core and most add-ons are AGPL-3.0, free for anyone. Three are under BSL 1.1: Review context,
+      Co-change and API-breaking checks. For those we sell a license to use them in a company's work, issued to
+      one named company or person.
     </p>
 
     <section class="atlas-pricing-grid" aria-label="Plans">
