@@ -77,7 +77,7 @@ DOCS_MODE = os.environ.get("KI_DOCS_MODE", "light")
 # and a caller pinning behaviour cares about this number only.
 # AGPL section 13: people who use the KI over a network can find its source. A changed copy points
 # KI_SOURCE_URL at its own source.
-SOURCE_URL = os.environ.get("KI_SOURCE_URL", "https://github.com/xamresor/knowledge-index")
+SOURCE_URL = os.environ.get("KI_SOURCE_URL", "https://github.com/xamresor/postgres-knowledge-index")
 API_CONTRACT = 2  # 2: docs_search and graph_query removed (use search)
 
 

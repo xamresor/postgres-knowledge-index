@@ -67,6 +67,7 @@ from __future__ import annotations
 import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import base64
+import brand
 import contextlib
 import hashlib
 import hmac
@@ -1750,7 +1751,7 @@ def _same_app(redirect: str, registered: list[str]) -> bool:
 
 # ---------------------------------------------------------------------- the login page
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in to the KI</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in to the KI</title>{icon}
 <style>body{{font:16px system-ui,sans-serif;background:#f5f5f4;color:#1c1917;margin:0}}
 main{{max-width:22rem;margin:12vh auto;padding:2rem;background:#fff;border-radius:12px;
 box-shadow:0 1px 3px #0002}}h1{{font-size:1.2rem;margin:0 0 .3rem}}p{{color:#57534e;margin:.2rem 0 1.2rem}}
@@ -1777,5 +1778,5 @@ def page(action: str, txn: str, step: str, error: str = "") -> bytes:
                   '<input id="p" name="password" type="password" autocomplete="current-password" required>')
         button = "Sign in"
     err = f'<p class="err">{html.escape(error)}</p>' if error else ""
-    return PAGE.format(lead=lead, error=err, action=html.escape(action), txn=html.escape(txn),
+    return PAGE.format(icon=brand.ICON_LINK, lead=lead, error=err, action=html.escape(action), txn=html.escape(txn),
                        fields=fields, button=button).encode()

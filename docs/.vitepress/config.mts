@@ -37,11 +37,15 @@ export default defineConfig({
   appearance: 'dark',
   head: [
     ['meta', { name: 'theme-color', content: '#110b19' }],
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' }],
+    ['link', { rel: 'icon', href: '/favicon.ico', sizes: '32x32' }],
+    ['link', { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' }],
     // visit counter (self-hosted Umami at stats.sereda.lv, no cookies)
     ['script', { defer: '', src: 'https://stats.sereda.lv/script.js', 'data-website-id': 'a740b31a-58fd-4bb6-bdd4-ef52a1d0e7ab' }],
     ['link', { rel: 'preload', href: '/fonts/manrope-latin.woff2', as: 'font', type: 'font/woff2', crossorigin: '' }],
   ],
   themeConfig: {
+    logo: '/favicon.svg',
     nav: [
       { text: 'Guide', link: '/getting-started' },
       { text: 'Agent setup', link: '/agent-setup' },

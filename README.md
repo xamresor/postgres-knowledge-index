@@ -1,3 +1,5 @@
+<img src="docs/public/icon-512.png" width="72" height="72" alt="Knowledge Index icon" />
+
 <img width="1470" height="840" alt="KI dashboard: the graph of the demo shop" src="docs/public/dashboard-demo.png" />
 # Knowledge Index (KI) — GraphRAG for code
 

@@ -48,6 +48,7 @@ import zipfile
 from collections import OrderedDict, deque
 
 import addons  # noqa: E402
+import brand
 import ki_core
 import warm
 
@@ -571,7 +572,7 @@ def page(title: str, body: str, base: str = "", tab: str = "", csrf: str = "", r
                f'value="{esc(csrf)}"><button>Sign out</button></form></div></header>')
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width, initial-scale=1"><title>{esc(title)}</title>'
-            f'<style>{STYLE}</style></head><body>{nav}{body}<footer class="src"><a href="{esc(ki_core.SOURCE_URL)}">'
+            f'{brand.ICON_LINK}<style>{STYLE}</style></head><body>{nav}{body}<footer class="src"><a href="{esc(ki_core.SOURCE_URL)}">'
             f'Source</a> · AGPL-3.0-or-later</footer></body></html>').encode()
 
 

@@ -195,7 +195,7 @@ def make_handler(host: str, token: str | None):
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; "
+            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
                                                         "form-action 'self'; frame-ancestors 'none'")
             self.end_headers()
             self.wfile.write(body)
