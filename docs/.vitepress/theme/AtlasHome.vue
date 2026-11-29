@@ -132,7 +132,7 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
           <path class="atlas-why-axis" d="M95 320 H1246 M95 320 V30" />
           <text class="atlas-why-axislabel" x="95" y="360">One problem</text>
           <text class="atlas-why-axislabel" x="1246" y="360" text-anchor="end">Infrastructure</text>
-          <text class="atlas-why-axislabel" x="-175" y="44" transform="rotate(-90)" text-anchor="middle">Context the AI keeps</text>
+          <text class="atlas-why-axislabel" x="95" y="8">Context the AI keeps</text>
           <!-- the curve -->
           <path class="atlas-why-curve" d="M149 300 C 406 290, 569 250, 704 200 S 1029 70, 1178 52" />
           <!-- points -->
@@ -140,6 +140,8 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
             <text class="atlas-why-sub" x="130" y="280">one problem, short context</text></g>
           <g class="atlas-why-pt"><circle cx="447" cy="272" r="7" /><text x="425" y="230" text-anchor="end">IDE agent</text>
             <text class="atlas-why-sub" x="425" y="248" text-anchor="end">the open repository</text></g>
+          <g class="atlas-why-pt"><circle cx="597" cy="235" r="7" /><text x="617" y="268">RAG</text>
+            <text class="atlas-why-sub" x="617" y="286">documents, found by meaning</text></g>
           <g class="atlas-why-pt"><circle cx="758" cy="178" r="7" /><text x="737" y="138" text-anchor="end">Code search tools</text>
             <text class="atlas-why-sub" x="737" y="156" text-anchor="end">many repositories, mostly text</text></g>
           <g class="atlas-why-pt atlas-why-ki"><circle cx="1178" cy="52" r="11" />
