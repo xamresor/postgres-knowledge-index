@@ -6,11 +6,15 @@
   code-grep       the `code_grep` tool: exact text search; Postgres mode keeps a copy of the code text
   docs-text       keeps the document text on the server (Postgres mode), for search snippets, `docs_get`
                   and phrase search; off, the index holds no document text and no word positions
+
+The paid add-ons (BSL 1.1, code in addons/<name>/, free for personal and non-commercial use, a license for
+a company's work; bin/plugins.py SHIPPED, bin/license.py):
+
   fast-routes     `graph_routes` on rustworkx (Rust core) instead of networkx, 2-3x faster
   metrics         `GET /metrics` in the Prometheus format, for Prometheus, Grafana or PMM
   audit           the Audit tab of the admin pages and its sign-in / admin-action log
-  scip            `ki update` adds EXTRACTED `calls`, `references` and `implements` edges from SCIP indexes, bin/link_scip.py
-  datadict        the meaning of each table from a hand-written file per project (bin/datadict.py)
+  scip            `ki update` adds EXTRACTED `calls`, `references` and `implements` edges from SCIP indexes
+  datadict        the meaning of each table from a hand-written file per project
 
 Which are on: `<data>/addons.json` (written by `ki addon install|remove` and the Settings page of /admin),
 or KI_ADDONS (comma-separated, overrides the file; `KI_ADDONS=none` switches all off). An add-on that is
@@ -148,12 +152,24 @@ def enabled() -> set[str]:
     env = os.environ.get("KI_ADDONS")
     if env is not None:
         names = {n.strip() for n in env.split(",") if n.strip()}
-        return set() if names == {"none"} else names & set(known())
-    return set(_from_file()) & set(known())
+        out = set() if names == {"none"} else names & set(known())
+    else:
+        out = set(_from_file()) & set(known())
+    # The old switch of the metrics page, from before it was an add-on: it still means "metrics is on".
+    if os.environ.get("KI_METRICS", "off").lower() == "on" and "metrics" in known():
+        out.add("metrics")
+    return out
 
 
 def on(name: str) -> bool:
-    return name in enabled()
+    """Switched on, and for a paid add-on (BSL = True) also licensed or declared personal use: a paid
+    add-on without either is off for the core, and the process says why once (bin/plugins.py)."""
+    if name not in enabled():
+        return False
+    import plugins
+    if name in ADDONS and name not in plugins.SHIPPED:
+        return True                 # an AGPL add-on of the core: never gated
+    return plugins.licensed(name)
 
 
 def tool_on(tool: str) -> bool:
@@ -173,9 +189,10 @@ def gate(name: str, switching_on: bool = True) -> str | None:
 
 
 def needs_restart(name: str) -> bool:
-    """True when a switch of this add-on takes effect only after a restart of the server."""
+    """True when a switch of this add-on takes effect only after a restart of the server. The add-ons of
+    the core (also the paid ones in addons/) follow at once, except the ones in RESTART."""
     import plugins
-    return name in RESTART or name in plugins.installed()
+    return name in RESTART or (name in plugins.installed() and name not in ADDONS)
 
 
 def _sandbox_dirs() -> list[str]:
@@ -186,7 +203,8 @@ def _sandbox_dirs() -> list[str]:
 
 def missing(name: str) -> str | None:
     """What a switched-on add-on still lacks, when a cheap check can tell; None = nothing known.
-    fast-routes is not checked: rustworkx lives in graphify's interpreter, and asking it costs a process."""
+    fast-routes is not checked: rustworkx lives in graphify's interpreter, and asking it costs a process.
+    A plugin answers with its own `missing()`, when it may load (bin/plugins.py)."""
     import shutil
     if name == "code-mode":
         if os.environ.get("KI_SANDBOX_SOCKET"):
@@ -195,12 +213,15 @@ def missing(name: str) -> str | None:
             return "no Node on the PATH"
         if not any(os.path.isdir(os.path.join(d, "node_modules", "quickjs-emscripten")) for d in _sandbox_dirs()):
             return "the sandbox packages are not installed (ki addon install code-mode)"
-    if name == "scip":
-        import lang  # noqa: PLC0415
-        tools = [ix for _, ix in lang.scip_indexers()]
-        if not any((ix.env and os.environ.get(ix.env, "").strip()) or shutil.which(ix.command[0]) for ix in tools):
-            return (f"no SCIP indexer on the PATH ({', '.join(ix.command[0] for ix in tools)}): "
-                    "only ready index files are read")
+        return None
+    import plugins
+    path = plugins.installed().get(name)
+    if path and gate(name, switching_on=False) is None:
+        try:
+            fn = getattr(plugins.load(name, path), "missing", None)
+            return fn() if fn else None
+        except Exception:  # noqa: BLE001 — a check never breaks the page
+            return None
     return None
 
 
@@ -253,6 +274,7 @@ if __name__ == "__main__":  # bin/ki calls this: addons.py list | on <name> | of
                 elif st["state"] == "expired" and not st["personal"]:
                     tag = "  [license expired]"
             print(f"{n:<15} {'on ' if n in names else 'off'}  {what}{tag}")
+        print(license.describe(st))
     elif cmd[0] in ("on", "off") and len(cmd) == 2 and cmd[1] in CORE:
         print(f"{cmd[1]}: part of the core now, always available; nothing to switch")
     elif cmd[0] in ("on", "off") and len(cmd) == 2:

@@ -139,50 +139,29 @@ class Usage:
     def save(self) -> None:
         """Every call is written when it is recorded; kept so callers need not know."""
 
-    # ------------------------------------------------------------------ audit
+    # ------------------------------------------------------------------ events (audit)
     def event(self, user: str, action: str, detail: str = "") -> None:
-        """An audit event: a sign-in, a refused sign-in, an admin action (rebuild, revoke, sign-out).
-        Nothing is written while the `audit` add-on is off."""
+        """An event: a sign-in, a refused sign-in, an admin action (rebuild, revoke, sign-out). The core
+        keeps nothing of it: it goes to the plugins that listen (bin/plugins.py on_event; the paid add-on
+        `audit` writes it into the table `events`). Never fails the caller."""
         try:
-            import addons
-            if not addons.on("audit"):
-                return
-        except Exception:  # noqa: BLE001
-            return
-        try:
-            with self._lock:
-                self.db.execute("INSERT INTO events (ts, user, action, detail) VALUES (?,?,?,?)",
-                                (time.time(), str(user or "?")[:120], str(action)[:60], str(detail)[:300]))
-        except sqlite3.Error as e:
-            _log(f"usage: cannot record an event: {e}")
+            import plugins
+            plugins.emit_event(self, user, action, detail)
+        except Exception as e:  # noqa: BLE001
+            _log(f"usage: cannot pass on an event: {e}")
 
-    def events(self, limit: int = 100, user: str = "") -> list[tuple]:
-        """(when, user, action, detail), newest first."""
-        sql, params = "SELECT ts, user, action, detail FROM events", []
-        if user:
-            sql += " WHERE user = ?"
-            params.append(user)
-        sql += " ORDER BY ts DESC LIMIT ?"
-        params.append(limit)
-        return [(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)), u, a, d)
-                for ts, u, a, d in self._rows(sql, tuple(params))]
+    # The store's own statements, for a plugin that keeps rows in the tables of this store (`events`).
+    kind = "sqlite"
 
-    def calls(self, limit: int = 200, user: str = "", tool: str = "", errors: bool = False) -> list[tuple]:
-        """(when, user, tool, projects, ok, seconds, argument) of single calls, newest first."""
-        where, params = [], []
-        for col, val in (("user", user), ("tool", tool)):
-            if val:
-                where.append(f"{col} = ?")
-                params.append(val)
-        if errors:
-            where.append("ok = 0")
-        sql = "SELECT ts, user, tool, project, ok, seconds, arg FROM calls"
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        sql += " ORDER BY ts DESC LIMIT ?"
-        params.append(limit)
-        return [(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)), u, t, p, bool(ok), s, a)
-                for ts, u, t, p, ok, s, a in self._rows(sql, tuple(params))]
+    def write(self, sql: str, params: tuple = ()) -> None:
+        with self._lock:
+            self.db.execute(sql, params)
+
+    def rows(self, sql: str, params: tuple = ()) -> list[tuple]:
+        return self._rows(sql, params)
+
+    def warn(self, what: str, e: Exception) -> None:
+        _log(f"usage: cannot {what}: {e}")
 
     # ------------------------------------------------------------------ reading
     def _rows(self, sql: str, params: tuple = ()) -> list[tuple]:

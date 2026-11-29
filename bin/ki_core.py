@@ -45,7 +45,6 @@ from concurrent.futures import ThreadPoolExecutor
 import access
 import addons
 import contracts
-import datadict
 import docs_grade
 import graph as graph_io
 import paths
@@ -827,6 +826,33 @@ def _widened(args: dict) -> int:
     return _budget(args) * CURSOR_WIDEN
 
 
+def _plugin_instructions() -> str:
+    """The phrases the active plugins add to the instructions (bin/plugins.py INSTRUCTIONS)."""
+    try:
+        import plugins
+        return "".join(str(m.INSTRUCTIONS) for m in plugins.hooks("INSTRUCTIONS"))
+    except Exception:  # noqa: BLE001 — a broken plugin never takes the core down
+        return ""
+
+
+def _plugin_question(part: str, args: dict, allowed: set[str] | None) -> tuple[dict, str]:
+    """The `question` hooks of the active plugins: new args for a core answer, and a note in front of it."""
+    import plugins
+    note = ""
+    for mod in plugins.hooks("question"):
+        args, extra = mod.question(part, args, allowed, sys.modules[__name__])
+        note += extra or ""
+    return args, note
+
+
+def _plugin_answer(part: str, args: dict, allowed: set[str] | None, out: str) -> str:
+    """The `answer` hooks of the active plugins, in turn, on the text of a core answer."""
+    import plugins
+    for mod in plugins.hooks("answer"):
+        out = mod.answer(part, args, allowed, out, sys.modules[__name__])
+    return out
+
+
 def instructions(projects: list[str] | None = None) -> str:
     """The `instructions` an MCP client shows the model in every session: which tool for which
     question, and how far to trust an answer. Short on purpose — it is paid for on every turn."""
@@ -839,8 +865,7 @@ def instructions(projects: list[str] | None = None) -> str:
         + ("a lookup that needs the answer of another, or a filter over a long answer -> run_code "
            "(a small program calling ki(tool, args)); " if addons.on("code-mode") else "") +
         "how A reaches B -> graph_routes (several ways, with the routes they cross) or graph_path (one shortest); "
-        + ("which table holds some data -> search (its data dictionary block names the table, grain and "
-           "the columns that may be summed); " if addons.on("datadict") else "") +
+        + _plugin_instructions() +
         "a diff or a pull request to review -> review_context (pass the git diff); "
         + ("an exact string, config key, SQL or error text -> code_grep; " if addons.on("code-grep") else "") +
         "a free question -> search (domain docs, code or both). "
@@ -1683,43 +1708,28 @@ def _docs_once(args: dict, q: str) -> str:
 
 
 def search_code(args: dict, allowed: set[str] | None = None) -> str:
-    """Code half of `search`: a scoped subgraph for the question. With the `datadict` add-on, the
-    tables whose meaning matches the question come first (bin/datadict.py)."""
+    """Code half of `search`: a scoped subgraph for the question. A plugin may add to it (the paid
+    add-on `datadict`: the tables whose meaning matches the question come first)."""
     out = graph_call(["graphify", "query", args["q"]], args, allowed)
-    if addons.on("datadict"):
-        out = datadict.with_search(out, args["q"], datadict.entries(_dict_scope(args, allowed)))
-    return out
-
-
-def _dict_scope(args: dict, allowed: set[str] | None) -> set[str] | None:
-    """Whose data dictionaries a call reads: the named projects, else every project the caller may
-    see (a dictionary is small, so a session's own scope is not narrowed further)."""
-    want = (args.get("project") or "").strip()
-    if want and want.lower() != "all":
-        names = {n.strip() for n in want.split(",") if n.strip()}
-        return names if allowed is None else names & allowed
-    return allowed
+    return _plugin_answer("search_code", args, allowed, out)
 
 
 def _explain(args: dict, allowed: set[str] | None) -> str:
-    """graph_explain. With the `datadict` add-on, a table node shows its meaning, and a business term
-    that names no node is read as the table it stands for."""
-    symbol = args["symbol"]
-    if not addons.on("datadict"):
-        return graph_call(["graphify", "explain", symbol], args, allowed, symbol)
-    book = datadict.entries(_dict_scope(args, allowed))
-    note = ""
-    low = symbol.strip().lower()
-    # Only the nodes the caller may see decide: a node of a hidden project must not change the answer.
-    if book and not any(r[0].lower() == low and (allowed is None or r[2] in allowed) for r in labels(GRAPH)):
-        tables = datadict.term_tables(symbol, book)
-        if len(tables) == 1:
-            note = f"[data dictionary: {symbol!r} is the table {tables[0]}]\n\n"
-            symbol = tables[0]
-        elif tables:
-            note = f"[data dictionary: {symbol!r} names several tables: {', '.join(tables)}; ask for one]\n\n"
+    """graph_explain. A plugin may read the symbol as another one and add to the answer (the paid add-on
+    `datadict`: a table node shows its meaning, a business term is read as the table it stands for)."""
+    asked, note = _plugin_question("graph_explain", args, allowed)
+    symbol = asked["symbol"]
     out = graph_call(["graphify", "explain", symbol], args, allowed, symbol)
-    return note + datadict.with_explain(out, book)
+    return note + _plugin_answer("graph_explain", args, allowed, out)
+
+
+def _plugin_problems(allowed: set[str] | None) -> list[dict] | None:
+    """More `problems` entries from the active plugins (the paid add-on `datadict`), or None."""
+    import plugins
+    rows = None
+    for mod in plugins.hooks("problems"):
+        rows = (rows or []) + list(mod.problems(allowed, sys.modules[__name__]))
+    return rows
 
 
 def _docs_skipped(args: dict, allowed: set[str] | None) -> str | None:
@@ -2235,7 +2245,7 @@ def _dispatch(name: str, args: dict, allowed: set[str] | None) -> str:
     if name == "connections":
         return _index(contracts.connections, args.get("service", ""), None, _contract_view(allowed))
     if name == "problems":
-        extra = (datadict.problems(_graph_arg(), allowed, set(PROJECTS)) if addons.on("datadict") else None)
+        extra = _plugin_problems(allowed)
         return _index(contracts.problems, args.get("project", ""), allowed, None, extra,
                       _contract_view(allowed))
     if name in PLUGIN_TOOLS:

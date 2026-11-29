@@ -17,7 +17,7 @@
 #   notes         a trap or a rule a reader needs before using the numbers
 #
 # `ki` tool `problems` (with the add-on on) lists entries for unknown tables, tables of the project
-# with no entry, and mistakes in this file. `bin/datadict.py check` prints the same.
+# with no entry, and mistakes in this file. `addons/datadict/datadict.py check` prints the same.
 
 [[table]]
 name = "orders"

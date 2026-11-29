@@ -7,7 +7,7 @@ name = "knowledge-index"
 dynamic = ["version"]
 description = "GraphRAG for code: a read-only knowledge layer over related code projects: one cross-repo code graph plus on-device doc search, exposed to agents (MCP), scripts (HTTP) and a human (static dashboard)."
 readme = "README.md"
-license = { text = "AGPL-3.0-or-later" }
+license = { text = "AGPL-3.0-or-later; the add-ons in addons/ under BUSL-1.1 (addons/LICENSE)" }
 requires-python = ">=3.11"          # tomllib, used for the config and the alias table
 authors = [{ name = "Romans Sereda" }]
 keywords = ["code-graph", "knowledge-base", "mcp", "rag", "search", "graphify", "qmd"]
@@ -55,6 +55,7 @@ include = [
   "bin",
   "web",
   "contrib",
+  "addons",
   "skills",
   "VERSION",
   "Makefile",
@@ -73,6 +74,7 @@ exclude = ["web/vendor", "sandbox/node_modules", "**/__pycache__"]
 bin = "bin"
 web = "web"
 contrib = "contrib"                  # the access plugin `ki addon install contrib/users` names
+addons = "addons"                    # the paid add-ons (BSL 1.1): the core finds the shipped ones next to bin/
 skills = "skills"                    # the how-to page offers them for download
 VERSION = "VERSION"
 "ki.projects.toml.example" = "ki.projects.toml.example"

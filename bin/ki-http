@@ -769,7 +769,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         # A person whom the access plugin lets in but who is no admin: the tabs the plugin opens to
         # every member and the how-to, nothing else.
-        tab = self._plugin_tab(path) if callable(getattr(self.access, "page", None)) else None
+        tab = self._plugin_tab(path)
         member = not session.get("admin", True)
         if member and not (path in ("/admin/logout", "/admin/howto") or path.startswith("/admin/howto/")
                            or (tab is not None and tab[2] == "member")):
@@ -847,9 +847,6 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/admin/usage":
             q = {k: v[0] for k, v in urllib.parse.parse_qs(self.path.partition("?")[2]).items()}
             self._send_page(200, admin.usage_page(base, session["csrf"], USAGE, q))
-        elif path == "/admin/audit" and addons.on("audit"):
-            q = {k: v[0] for k, v in urllib.parse.parse_qs(self.path.partition("?")[2]).items()}
-            self._send_page(200, admin.audit_page(base, session["csrf"], USAGE, q))
         elif path == "/admin/feedback":
             self._send_page(200, admin.feedback_page(base, session["csrf"]))
         elif path == "/admin/clients":
@@ -903,11 +900,18 @@ class Handler(BaseHTTPRequestHandler):
             log(f"access plugin role failed: {type(e).__name__}")
             return None
 
-    def _plugin_tab(self, path: str) -> tuple[str, str, str] | None:
-        """The tab of the access plugin that owns an /admin path: (label, path under /admin, who)."""
-        for label, tab, who in getattr(self.access, "TABS", None) or []:
+    def _plugin_tab(self, path: str) -> tuple[str, str, str, object] | None:
+        """The tab of a plugin that owns an /admin path: (label, path under /admin, who, plugin). The access
+        plugin's tabs first, then the tabs of the other active plugins (bin/plugins.py; the paid add-on
+        `audit`)."""
+        owners = []
+        if callable(getattr(self.access, "page", None)):
+            owners += [(t[0], t[1], t[2], self.access) for t in getattr(self.access, "TABS", None) or []]
+        owners += [(label, tab, who, mod) for label, tab, who, _after, mod in admin.plugin_tabs()
+                   if callable(getattr(mod, "page", None))]
+        for label, tab, who, mod in owners:
             if path == f"/admin{tab}" or path.startswith(f"/admin{tab}/"):
-                return label, tab, who
+                return label, tab, who, mod
         return None
 
     def _plugin_public(self, base: str, method: str, path: str) -> None:
@@ -932,19 +936,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def _plugin_page(self, base: str, session: dict, sid: str | None, method: str, path: str, form: dict,
                      tab: tuple[str, str, str]) -> None:
-        """A page of the access plugin (bin/plugins.py). The core has checked the session, the csrf value
+        """A page of a plugin (bin/plugins.py). The core has checked the session, the csrf value
         of a form and who may open the tab; the plugin answers with a title and a body."""
         user = admin_name(session["user"]).lower()
 
         def audit(action: str, detail: str = "") -> None:
-            log(f"{getattr(self.access, 'NAME', 'plugin')}: {action} {detail} by {user}".replace("  ", " "))
+            log(f"{getattr(tab[3], 'NAME', 'plugin')}: {action} {detail} by {user}".replace("  ", " "))
             _audit(user, action, detail)
 
+        query = {k: v[0] for k, v in urllib.parse.parse_qs(self.path.partition("?")[2]).items()}
         req = {"method": method, "path": path[len("/admin"):], "form": form, "base": base, "csrf": session["csrf"],
-               "user": user, "admin": bool(session.get("admin", True)), "now": time.time(),
-               "forget": self.auth.forget, "drop_sessions": self.sessions.drop_user, "audit": audit}
+               "user": user, "admin": bool(session.get("admin", True)), "now": time.time(), "query": query,
+               "usage": USAGE, "forget": self.auth.forget, "drop_sessions": self.sessions.drop_user, "audit": audit}
+        mod = tab[3]
         try:
-            out = self.access.page(req, ki_core)
+            out = mod.page(req, ki_core)
         except Exception as e:  # noqa: BLE001 — a broken plugin page never takes the server down
             log(f"access plugin page failed: {type(e).__name__}")
             out = (503, "KI admin", "<main><section>This page is not available.</section></main>")
@@ -1042,27 +1048,37 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def _metrics(self) -> None:
-        """GET /metrics (bin/metrics.py), only when KI_METRICS=on; 404 otherwise."""
-        import addons
-        if not (addons.on("metrics") or os.environ.get("KI_METRICS", "off").lower() == "on"):
-            self._send(404, {"error": "not found"})
-            return
-        import metrics
-        if not metrics.allowed(self.client_address[0], self.headers):
-            self._send(401, {"error": "metrics need KI_METRICS_TOKEN"}, {"WWW-Authenticate": 'Basic realm="ki"'})
-            return
-        data = metrics.render(USAGE, self.oauth).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-        self.send_header("Content-Length", str(len(data)))
+    def _plugin_http(self, method: str, path: str) -> bool:
+        """A path that an active plugin answers (bin/plugins.py ROUTES; the paid add-on `metrics`: GET
+        /metrics). -> True when the plugin answered."""
+        import plugins
+        mod = plugins.http_route(path)
+        if mod is None:
+            return False
+        req = {"method": method, "path": path, "ip": self.client_address[0], "headers": self.headers,
+               "usage": USAGE, "oauth": self.oauth}
+        try:
+            out = mod.http(req, ki_core)
+        except Exception as e:  # noqa: BLE001 — a broken plugin never takes the server down
+            log(f"plugin {getattr(mod, 'NAME', '?')} route failed: {type(e).__name__}")
+            out = (503, {}, {"error": "not available"})
+        if out is None:
+            return False
+        status, headers, body = out
+        if isinstance(body, (dict, list)):
+            self._send(int(status), body, headers)
+            return True
+        self.send_response(int(status))
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(data)
+        self.wfile.write(body)
+        return True
 
     def do_GET(self) -> None:  # noqa: N802
         path, _, qs = self.path.partition("?")
-        if path == "/metrics":
-            self._metrics()
+        if self._plugin_http("GET", path):
             return
         if path == "/admin" or path.startswith("/admin/"):
             self._admin("GET", path.rstrip("/") or "/admin")

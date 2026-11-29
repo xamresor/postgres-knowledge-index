@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""bin/link_scip.py (add-on `scip`): decode a SCIP index, map its symbols to graph nodes, add calls."""
+"""addons/scip/link_scip.py (paid add-on `scip`): decode a SCIP index, map its symbols to graph nodes, add calls."""
 from __future__ import annotations
 
 import json
@@ -15,6 +15,8 @@ from unittest import mock
 from _kitest import BIN
 
 import link_scip
+
+LINK_SCIP = link_scip.__file__
 
 
 # --- a tiny protobuf encoder for the fixture ---------------------------------------------------
@@ -473,7 +475,7 @@ class Runner(unittest.TestCase):
     def run_main(self, addons: str, **env) -> subprocess.CompletedProcess:
         e = {k: v for k, v in os.environ.items() if k != "KI_SCIP_PHP"}
         e.update(KI_ADDONS=addons, PATH="/usr/bin:/bin", **env)   # no scip-php on this PATH
-        return subprocess.run([sys.executable, os.path.join(BIN, "link_scip.py"), self.graph, self.repos,
+        return subprocess.run([sys.executable, LINK_SCIP, self.graph, self.repos,
                                f"api={self.root}"], env=e, capture_output=True, text=True, check=True)
 
     def edges(self) -> list:
@@ -582,7 +584,7 @@ class Runner(unittest.TestCase):
                 f.write(data)
         e = {k: v for k, v in os.environ.items() if k != "KI_SCIP_PHP"}
         e.update(KI_ADDONS="scip", PATH="/usr/bin:/bin")
-        p = subprocess.run([sys.executable, os.path.join(BIN, "link_scip.py"), self.graph, self.repos,
+        p = subprocess.run([sys.executable, LINK_SCIP, self.graph, self.repos,
                             f"api={self.root}", "lib=", "app="], env=e, capture_output=True, text=True, check=True)
         self.assertIn("SCIP edges: 3 (calls 3,", p.stdout)
         self.assertIn("across projects 1", p.stdout)
@@ -635,7 +637,7 @@ class Indexers(unittest.TestCase):
     def run_main(self, **env) -> subprocess.CompletedProcess:
         e = {k: v for k, v in os.environ.items() if not k.startswith("KI_SCIP_")}
         e.update(KI_ADDONS="scip", PATH=f"{self.bin}:/usr/bin:/bin", **env)
-        return subprocess.run([sys.executable, os.path.join(BIN, "link_scip.py"), self.graph, self.sources,
+        return subprocess.run([sys.executable, LINK_SCIP, self.graph, self.sources,
                                f"web={self.root}"], env=e, capture_output=True, text=True, check=True)
 
     def edges(self) -> list:
@@ -786,9 +788,9 @@ class BuildInterpreter(unittest.TestCase):
     def test_the_steps_that_ask_which_add_ons_are_on_use_the_postgres_interpreter(self):
         with open(os.path.join(BIN, "ki"), encoding="utf-8") as fh:
             text = fh.read()
-        self.assertIn('"$PG_PY" "$KI/bin/link_scip.py"', text)
-        self.assertNotIn('"$PY" "$KI/bin/link_scip.py"', text)
-        self.assertIn("""echo "scip=$("$PG_PY" -c""", text)
+        self.assertIn('"$PG_PY" "$KI/bin/plugins.py" link', text)
+        self.assertNotIn('"$PY" "$KI/bin/plugins.py" link', text)
+        self.assertIn('"$PG_PY" "$KI/bin/plugins.py" inputs', text)
 
 
 if __name__ == "__main__":

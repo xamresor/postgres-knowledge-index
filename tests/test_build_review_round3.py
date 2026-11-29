@@ -412,7 +412,7 @@ class KiBuild(unittest.TestCase):
 
     # 13
     def test_scip_root_of_a_json_route_table_is_the_code_parent(self):
-        log = self.argv_logger("*link_scip.py")
+        log = self.argv_logger("*plugins.py")
         rt = os.path.join(self.d, "routes", "one.json")
         write(rt, "[]")
         self.config(f'[[project]]\nname = "one"\ncode = ["{self.src}"]\nroutes = "{rt}"\n')

@@ -17,10 +17,20 @@ BIN = os.path.abspath(os.path.join(HERE, "..", "bin"))
 
 # The tests cover the add-ons too: switch them all on unless a test says otherwise.
 os.environ.setdefault("KI_ADDONS", "code-mode,tool-multicall,fast-routes,metrics,audit")
-os.environ.setdefault("KI_FAST_ROUTES", "1")
+os.environ.setdefault("KI_ROUTE_ENGINE", os.path.join(HERE, "..", "addons", "fast-routes", "rx_routes.py"))
+# The paid add-ons (BSL, addons/) need a license or a personal-use declaration: the tests declare it the
+# documented way, from the environment (bin/license.py). tests/test_license.py and test_seats.py remove it.
+os.environ.setdefault("KI_LICENSE_PERSONAL", "Knowledge Index tests")
 
 if BIN not in sys.path:
     sys.path.insert(0, BIN)
+# The modules of the paid add-ons in addons/<name>/ (link_scip, datadict, metrics, audit, rx_routes): the
+# tests import them by name, as each plugin.py does.
+ADDONS = os.path.abspath(os.path.join(HERE, "..", "addons"))
+for _name in ("scip", "datadict", "metrics", "audit", "fast-routes"):
+    _dir = os.path.join(ADDONS, _name)
+    if _dir not in sys.path:
+        sys.path.append(_dir)
 
 
 # --- the guard: a test never reaches a live database -------------------------------------------------

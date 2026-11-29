@@ -1,0 +1,37 @@
+"""audit: the Audit tab of the admin pages, with sign-ins, admin actions and every tool call with its user
+and argument (Knowledge Index, BSL 1.1).
+
+The core passes every event to on_event (bin/plugins.py); the tab is a plugin page. audit.py has the rows.
+"""
+from __future__ import annotations
+
+import os
+import sys
+
+NAME = "audit"
+BSL = True                    # paid add-on: needs a license or a personal-use declaration (bin/license.py)
+DESCRIPTION = "/admin/audit: sign-ins, admin actions and every tool call with user and argument"
+TOOLS: list = []
+TABS = [("Audit", "/audit", "admin", "Usage")]   # after the Usage tab
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _impl():
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import audit
+    return audit
+
+
+def call(name, args, allowed, core):  # no tools of its own
+    raise ValueError(f"audit has no tool {name}")
+
+
+def on_event(store, user: str, action: str, detail: str = "") -> None:
+    _impl().record(store, user, action, detail)
+
+
+def page(req: dict, core):
+    if req["path"].rstrip("/") != "/audit" or req["method"] != "GET":
+        return 404, "KI admin · audit", "<main><section>Not found.</section></main>"
+    return _impl().page(req["base"], req.get("usage"), req.get("query") or {})

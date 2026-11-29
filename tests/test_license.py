@@ -80,7 +80,8 @@ class Base(unittest.TestCase):
         for p in (mock.patch.dict(os.environ, env), mock.patch.object(lic, "PUBLIC_KEY", PUBLIC)):
             p.start()
             self.addCleanup(p.stop)
-        for k in ("KI_LICENSE", "KI_ADDONS", "KI_DATABASE_URL", "KB_DATABASE_URL", "KI_FEEDBACK_URL"):
+        for k in ("KI_LICENSE", "KI_LICENSE_PERSONAL", "KI_ADDONS", "KI_DATABASE_URL", "KB_DATABASE_URL",
+                  "KI_FEEDBACK_URL"):
             os.environ.pop(k, None)
         lic._forget()
         addons._cache.clear()
@@ -163,7 +164,7 @@ class Gate(Base):
 
     def test_core_addons_are_not_gated(self):
         self.assertIsNone(addons.gate("free"))
-        self.assertIsNone(addons.gate("metrics"))
+        self.assertIsNone(addons.gate("code-grep"))
 
     def test_a_covering_key_opens_it_a_foreign_key_does_not(self):
         lic.set_key(make_key(["co-change"]))
@@ -271,7 +272,7 @@ class AdminPage(Base):
         self.assertIn("License", page)
         self.assertIn("needs a license", page)
         self.assertIn('name="key"', page)
-        lic.set_key(make_key(["paid"], holder="Acme SIA"))
+        lic.set_key(make_key("all", holder="Acme SIA"))
         page = admin.settings_page("", "tok").decode()
         self.assertIn("Acme SIA", page)
         self.assertNotIn("needs a license", page)

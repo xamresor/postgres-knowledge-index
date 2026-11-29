@@ -34,12 +34,27 @@ import networkx as nx
 
 import graph as graph_io
 
-rx = None
-if os.environ.get("KI_FAST_ROUTES", "0") == "1":  # the fast-routes add-on (bin/addons.py)
-    try:  # the same Dijkstra with a Rust core: 2-3x faster here (measured 2026-11-19)
-        import rustworkx as rx
-    except ImportError:  # pragma: no cover - depends on the environment
-        rx = None
+
+
+def _engine():
+    """Another engine for the cheapest path, from a plugin (bin/plugins.py ROUTE_ENGINE; the paid add-on
+    `fast-routes`: the same Dijkstra with a Rust core). The server names its file in KI_ROUTE_ENGINE when the
+    plugin is on. It has prepare(g) -> handle (None: not usable) and cheapest(handle, s, t, extra).
+    None: networkx, here."""
+    path = os.environ.get("KI_ROUTE_ENGINE", "").strip()
+    if not path:
+        return None
+    import importlib.util
+    try:
+        spec = importlib.util.spec_from_file_location("ki_route_engine", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except (OSError, ImportError, AttributeError):   # pragma: no cover - depends on the environment
+        return None
+    return mod if getattr(mod, "usable", lambda: True)() else None
+
+
+ENGINE = _engine()
 
 # Price of one hop by relation. Missing = not a code path (left out).
 COST = {
@@ -215,32 +230,14 @@ def _built(data: dict) -> tuple[nx.Graph, dict]:
 
 
 def _rx_copy(g: nx.Graph):
-    """The weighted graph as a rustworkx graph (None without rustworkx): (graph, index of node id,
-    node id of index). Edge payload = the price."""
-    if rx is None:
-        return None
-    rg = rx.PyGraph(multigraph=False)
-    index = {n: rg.add_node(n) for n in g.nodes}
-    for a, b, d in g.edges(data=True):
-        rg.add_edge(index[a], index[b], d["w"])
-    return rg, index
+    """The weighted graph in the form the plugin engine searches (None without one)."""
+    return ENGINE.prepare(g) if ENGINE is not None else None
 
 
 def _cheapest(g: nx.Graph, s: str, t: str, extra: dict, rgx) -> list[str] | None:
     """The cheapest path with the edge prices multiplied by `extra`; None when there is none."""
     if rgx is not None:
-        rg, index = rgx
-        changed = []
-        for (a, b), factor in extra.items():  # apply this request's penalties, undo them after
-            for eid in rg.edge_indices_from_endpoints(index[a], index[b]):
-                changed.append((eid, rg.get_edge_data_by_index(eid)))
-                rg.update_edge_by_index(eid, changed[-1][1] * factor)
-        try:
-            paths = rx.dijkstra_shortest_paths(rg, index[s], target=index[t], weight_fn=float)
-            return [rg[i] for i in paths[index[t]]] if index[t] in paths else None
-        finally:
-            for eid, w in changed:
-                rg.update_edge_by_index(eid, w)
+        return ENGINE.cheapest(rgx, s, t, extra)
 
     def weight(a, b, d):
         return d["w"] * extra.get((a, b) if a < b else (b, a), 1.0)

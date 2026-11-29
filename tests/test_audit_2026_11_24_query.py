@@ -281,8 +281,10 @@ class DatadictNoOracle(unittest.TestCase):
     def test_explain_ignores_hidden_nodes(self):
         rows = [("payout", "class", "hidden", "app/P.php", "h1")]
         asked = []
+        import plugins
+        plugin = plugins.load("datadict", plugins.installed()["datadict"])
         with mock.patch.object(ki_core, "labels", lambda graph=None: rows), \
-                mock.patch.object(ki_core.addons, "on", lambda name: name == "datadict"), \
+                mock.patch.object(plugins, "hooks", lambda attr: [plugin] if hasattr(plugin, attr) else []), \
                 mock.patch.object(datadict, "entries", lambda scope: {"api": {"payouts": {}}}), \
                 mock.patch.object(datadict, "term_tables", lambda symbol, book: ["payouts"]), \
                 mock.patch.object(datadict, "with_explain", lambda out, book: out), \

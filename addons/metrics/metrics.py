@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Prometheus metrics for the KI: GET /metrics, off unless KI_METRICS=on.
+"""Prometheus metrics for the KI (add-on `metrics`, Knowledge Index, BSL 1.1, addons/LICENSE): GET /metrics,
+off unless the add-on is on (or the old switch KI_METRICS=on). plugin.py answers the route.
 
 Why a pull endpoint and nothing more: Prometheus, Grafana Agent, VictoriaMetrics and PMM all scrape
 the same text format, so one page serves every setup.
@@ -16,17 +17,20 @@ token or as the password of HTTP basic auth (what pmm-admin sends). Behind a pro
 remote (it carries X-Forwarded-For), so it needs the token.
 """
 from __future__ import annotations
-import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import base64
 import hmac
 import os
 import re
+import sys
 
-import admin
-import ki_core
+BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "bin")
+if BIN not in sys.path:   # the core next to addons/
+    sys.path.insert(0, BIN)
+import ki_env  # noqa: E402,F401  (the old KB_* names still work: bin/ki_env.py)
+import admin  # noqa: E402
+import ki_core  # noqa: E402
 
-ENABLED = os.environ.get("KI_METRICS", "off").lower() == "on"
 TOKEN = os.environ.get("KI_METRICS_TOKEN", "")
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 

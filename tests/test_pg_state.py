@@ -209,10 +209,13 @@ class UsageQuestionsAndAudit(InSchema, unittest.TestCase):
             self.assertEqual(pgu.p95(name), lite.p95(name))
         self.assertEqual(pgu.report(True), lite.report(True))
         self.assertEqual(pgu.report(False, only_user="ann"), lite.report(False, only_user="ann"))
-        self.assertEqual(pgu.events(50), lite.events(50))
-        self.assertEqual(pgu.events(5, "bob"), lite.events(5, "bob"))
-        self.assertEqual(pgu.calls(50), lite.calls(50))
-        self.assertEqual(pgu.calls(50, "ann", "search", errors=True), lite.calls(50, "ann", "search", errors=True))
+        import audit   # the paid add-on audit reads the events and the single calls (addons/audit)
+        self.assertEqual(len(audit.events(pgu, 50)), 18)
+        self.assertEqual(audit.events(pgu, 50), audit.events(lite, 50))
+        self.assertEqual(audit.events(pgu, 5, "bob"), audit.events(lite, 5, "bob"))
+        self.assertEqual(audit.calls(pgu, 50), audit.calls(lite, 50))
+        self.assertEqual(audit.calls(pgu, 50, "ann", "search", errors=True),
+                         audit.calls(lite, 50, "ann", "search", errors=True))
         self.assertEqual(pgu.slow(5, since_hours=24 * 30), lite.slow(5, since_hours=24 * 30))
         self.assertEqual(pgu.own_args("bob"), lite.own_args("bob"))
 
@@ -1416,8 +1419,9 @@ class BuildHistory(InSchema, unittest.TestCase):
             pg_state.drop_connections()
             try:
                 down = usage.Usage(os.path.join(self.tmp.name, "usage.json"))
+                import audit
                 for page in (admin.index_page("", "x", down), admin.usage_page("", "x", down),
-                             admin.audit_page("", "x", down),
+                             audit.page("", down)[2].encode(),
                              admin.settings_page("", "x"),
                              admin.status_page("", "x", admin.status(None), {"name": "boss"})):
                     self.assertIn("database is not available", page.decode())

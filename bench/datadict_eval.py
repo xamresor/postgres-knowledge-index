@@ -33,6 +33,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 KI = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(KI, "bin"))
+sys.path.insert(1, os.path.join(KI, "addons", "datadict"))   # the paid add-on (BSL 1.1)
 
 K = 5
 DEFAULT_QUESTIONS = os.path.join(HERE, "local", "datadict-questions.json")

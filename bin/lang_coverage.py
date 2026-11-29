@@ -15,7 +15,7 @@ project, `calls` a `calls` setting. Code folders are walked through the build's 
 (bin/project_files.py), so `vendor/`, `*.json` and secrets are not counted; docs folders skip
 `node_modules/`, `.git/` and `vendor/`, as the docs build does. Paths only: no project file is read.
 
-A `scip` spec names the SCIP indexes of a project (add-on `scip`, bin/link_scip.py). A code extension
+A `scip` spec names the SCIP indexes of a project (add-on `scip`, addons/scip/link_scip.py). A code extension
 that the documents of an index cover gets the level `scip`. Only the document paths are decoded.
 """
 from __future__ import annotations
@@ -28,7 +28,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import lang  # noqa: E402
-import link_scip  # noqa: E402
+import scip_index  # noqa: E402
 import parsers  # noqa: E402
 import project_files  # noqa: E402
 
@@ -95,7 +95,7 @@ def _scip_extensions(paths: list[str]) -> set[str]:
     for path in paths:
         try:
             with open(path, "rb") as fh:
-                exts |= {_ext(p) for p in link_scip.doc_paths(fh.read())}
+                exts |= {_ext(p) for p in scip_index.doc_paths(fh.read())}
         except (OSError, ValueError):
             continue
     return exts

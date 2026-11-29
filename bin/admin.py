@@ -549,21 +549,35 @@ def access():
     return plugins.access(addons.enabled())
 
 
+def plugin_tabs() -> list:
+    """The admin pages of the active plugins other than the access plugin (bin/plugins.py tabs):
+    [(label, path, who, after, module)]."""
+    import plugins
+    acc = access()
+    try:
+        return [t for t in plugins.tabs() if t[4] is not acc]
+    except Exception:  # noqa: BLE001 — a broken plugin never takes the pages down
+        return []
+
+
 def page(title: str, body: str, base: str = "", tab: str = "", csrf: str = "", right: str = "",
          member: bool = False) -> bytes:
     """`member`: the signed-in person is no admin and sees only the own tokens and the how-to."""
     nav = ""
     if csrf:
         tabs = [("Status", ""), ("Index", "/index"), ("Usage", "/usage"),
-                ("Audit", "/audit"), ("Clients", "/clients"), ("Settings", "/settings"), ("How to", "/howto")]
-        if not addons.on("audit"):
-            tabs.remove(("Audit", "/audit"))
+                ("Clients", "/clients"), ("Settings", "/settings"), ("How to", "/howto")]
         import feedback
         if feedback.enabled():
             tabs.insert(-1, ("Feedback", "/feedback"))
-        extra = getattr(access(), "TABS", None) or []  # the access plugin's own pages
+        extra = [tuple(t[:3]) for t in getattr(access(), "TABS", None) or []]  # the access plugin's own pages
         for label, path, _who in extra:
             tabs.insert(-1, (label, path))
+        for label, path, who, after, _mod in plugin_tabs():   # the pages of the other plugins (audit)
+            if who != "admin":
+                extra.append((label, path, who))
+            at = next((i + 1 for i, (t, _p) in enumerate(tabs) if t == after), len(tabs) - 1)
+            tabs.insert(at, (label, path))
         if member:
             tabs = [(label, path) for label, path, who in extra if who == "member"] + [("How to", "/howto")]
         links = "".join(f'<a href="{base}/admin{p}" class="{"on" if tab == t else ""}">{t}</a>' for t, p in tabs)
@@ -597,6 +611,15 @@ def login_page(base: str, step: str = "password", lid: str = "", error: str = ""
     return page("KI admin · sign in", body)
 
 
+def _license_notes() -> str:
+    """The calm notices of the license (bin/license.py notices): the key ends soon, more users than seats."""
+    try:
+        import license
+        return "".join(f'<div class="note">License: {esc(n)}.</div>' for n in license.notices())
+    except Exception:  # noqa: BLE001 — a notice never breaks the page
+        return ""
+
+
 def status_page(base: str, csrf: str, s: dict, user: dict, note: str = "") -> bytes:
     g = s["graph"]
     repos = ", ".join(f"{k} {v}" for k, v in sorted(g.get("repos", {}).items(), key=lambda kv: -kv[1]))
@@ -608,6 +631,7 @@ def status_page(base: str, csrf: str, s: dict, user: dict, note: str = "") -> by
                    f'<form method="post" action="{base}/admin/rebuild"><input type="hidden" name="csrf" '
                    f'value="{esc(csrf)}"><button class="primary">Rebuild now</button></form>')
     body = (f'<main>{f"<div class=note>{esc(note)}</div>" if note else ""}{_outage_note(s.get("db_down", ""))}'
+            f'{_license_notes()}'
             f'<section class=panel><h2>Knowledge base</h2><div class=body><table>'
             f'<tr><th>Version</th><td>{esc(s["version"])} (tool contract {esc(s["contract"])})</td></tr>'
             f'<tr><th>Graph</th><td>built {esc(g.get("built"))}, {esc(g.get("nodes"))} nodes, '
@@ -622,49 +646,6 @@ def status_page(base: str, csrf: str, s: dict, user: dict, note: str = "") -> by
             f'<div class=body><table>{builds}</table><p></p>{rebuild_btn}</div></section>'
             f'<section class=panel><h2>Warm helpers</h2><div class=body><table>{helpers}</table></div></section></main>')
     return page("KI admin", body, base, "Status", csrf)
-
-
-@_outage_page("KI admin · audit", "Audit")
-def audit_page(base: str, csrf: str, usage, query: dict | None = None) -> bytes:
-    """Who did what: sign-ins and admin actions, then every tool call with its user, projects, argument,
-    time and outcome. Filters by user, tool and errors are links (no scripts)."""
-    query = query or {}
-    if usage is None or not hasattr(usage, "calls"):
-        return page("KI admin · audit", '<main>' + panel("Audit", '<p class="muted">usage counting is off</p>')
-                    + '</main>', base, "Audit", csrf)
-    user, tool = str(query.get("user", "")), str(query.get("tool", ""))
-    errors = query.get("errors") in ("1", "true", "on")
-
-    def link(**kw) -> str:
-        q = {"user": user, "tool": tool, "errors": "1" if errors else "", **kw}
-        q = {k: v for k, v in q.items() if v}
-        return f"{base}/admin/audit" + ("?" + urllib.parse.urlencode(q) if q else "")
-
-    ev = usage.events(100, user)
-    ev_rows = "".join(f'<tr><td>{esc(w)}</td><td><a href="{esc(link(user=u))}">{esc(u)}</a></td>'
-                      f'<td>{esc(a)}</td><td class="mono">{esc(d)}</td></tr>' for w, u, a, d in ev)
-    calls = usage.calls(200, user, tool, errors)
-    call_rows = "".join(
-        f'<tr><td>{esc(w)}</td><td><a href="{esc(link(user=u))}">{esc(u)}</a></td>'
-        f'<td><a href="{esc(link(tool=t))}">{esc(t)}</a></td><td>{esc(p)}</td>'
-        f'<td class="mono">{esc(a[:80])}</td><td class="n">{s:.2f} s</td>'
-        f'<td>{"ok" if ok else "<b>error</b>"}</td></tr>' for w, u, t, p, ok, s, a in calls)
-    shown = " · ".join(x for x in (f"user {user}" if user else "", f"tool {tool}" if tool else "",
-                                    "errors only" if errors else "") if x) or "everything"
-    filters = (f'<p class="muted">Showing {esc(shown)}. <a href="{esc(link(errors="" if errors else "1"))}">'
-               f'{"all calls" if errors else "errors only"}</a> · <a href="{base}/admin/audit">reset</a></p>')
-    body = ('<main><div class="stack">' + filters
-            + panel("Sign-ins and admin actions",
-                    '<table><tr><th>When</th><th>User</th><th>Action</th><th>Detail</th></tr>'
-                    + (ev_rows or '<tr><td colspan="4" class="muted">none yet</td></tr>') + '</table>',
-                    "the last 100")
-            + panel("Tool calls",
-                    '<table><tr><th>When</th><th>User</th><th>Tool</th><th>Projects</th><th>Argument</th>'
-                    '<th class="n">Time</th><th>Result</th></tr>'
-                    + (call_rows or '<tr><td colspan="7" class="muted">none</td></tr>') + '</table>',
-                    "the last 200, kept 90 days")
-            + '</div></main>')
-    return page("KI admin · audit", body, base, "Audit", csrf)
 
 
 def client_users(c: dict) -> str:
@@ -1235,6 +1216,9 @@ def settings_page(base: str, csrf: str, note: str = "", bad: bool = False) -> by
     return page("KI admin · settings", body, base, "Settings", csrf)
 
 
+PAID_ADDONS = ("scip", "audit", "metrics", "datadict", "fast-routes", "co-change", "api-breaking", "review")
+
+
 def license_box(base: str, csrf: str, lic: dict) -> str:
     """The License panel of the Settings page: the key, who holds it, what it covers, the personal-use
     declaration."""
@@ -1242,10 +1226,13 @@ def license_box(base: str, csrf: str, lic: dict) -> str:
     hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
     parts = []
     if lic["state"] in ("valid", "expired"):
-        what = "all add-ons" if lic["addons"] == "all" else ", ".join(lic["addons"])
         cls, word = ("ok", "valid") if lic["state"] == "valid" else ("bad", "expired")
-        parts.append(f'<p><b class="{cls}">{word}</b>: holder <b>{esc(lic["holder"])}</b>, add-ons: {esc(what)}, '
+        trial = " (trial key)" if lic.get("trial") else ""
+        parts.append(f'<p><b class="{cls}">{word}</b>{trial}: holder <b>{esc(lic["holder"])}</b>, add-ons: '
+                     f'{esc(license.what_it_covers(lic))}, '
                      f'{"expires" if lic["state"] == "valid" else "expired on"} {esc(lic["expires"])}.</p>')
+        for n in license.notices(lic):
+            parts.append(f'<div class="note">{esc(n[0].upper() + n[1:])}.</div>')
         if lic["state"] == "expired":
             parts.append(f'<div class="note bad">The license expired. Add-ons that are on keep running, but a new '
                          f'one cannot be switched on. Renew: <a href="{license.PRICING_URL}">{license.PRICING_URL}</a></div>')
@@ -1253,11 +1240,13 @@ def license_box(base: str, csrf: str, lic: dict) -> str:
         parts.append(f'<div class="note bad">The stored key is not usable: {esc(lic["error"])}.</div>')
     else:
         parts.append(f'<p class="muted">No license key. The paid add-ons (BSL 1.1) are free for personal and '
-                     f'non-commercial use; a company needs a key for one named holder: '
-                     f'<a href="{license.PRICING_URL}">{license.PRICING_URL}</a></p>')
+                     f'non-commercial use; a company needs a key for one named holder, per seat, or a free '
+                     f'30-day trial key: <a href="{license.PRICING_URL}">{license.PRICING_URL}</a></p>')
     if lic["personal"]:
-        parts.append(f'<p>Personal, non-commercial use declared by <b>{esc(lic["personal"]["name"])}</b> on '
-                     f'{esc(lic["personal"].get("date", ""))}.</p>')
+        when = (f'on {esc(lic["personal"]["date"])}' if lic["personal"].get("date")
+                else "by KI_LICENSE_PERSONAL")
+        parts.append(f'<p>Personal, non-commercial use declared by <b>{esc(lic["personal"]["name"])}</b> '
+                     f'{when}.</p>')
     if lic["source"] == "env":
         parts.append('<p class="muted">The key is set by KI_LICENSE: change the variable.</p>')
     else:
@@ -1274,7 +1263,7 @@ def license_box(base: str, csrf: str, lic: dict) -> str:
         parts.append(f'<form method="post" action="{base}/admin/settings/license">{hidden}'
                      f'<input type="hidden" name="how" value="clear"><button>Remove the key and the declaration'
                      f'</button></form>')
-    return panel("License", "".join(parts), "the paid add-ons: co-change, api-breaking")
+    return panel("License", "".join(parts), "the paid add-ons: " + ", ".join(PAID_ADDONS))
 
 
 def change_license(form: dict) -> tuple[int, str, str]:

@@ -455,7 +455,7 @@ prepare_git() {
   creds="$("$PY" "$KI/bin/sync_sources.py" git-env "$CFG")" || exit 1
   eval "$creds"
   # The token variables, for the steps that run code of the indexed projects (php artisan, the SCIP
-  # indexers in bin/link_scip.py): they get an environment without them.
+  # indexers in addons/scip/link_scip.py): they get an environment without them.
   KI_TOKEN_VARS="$("$PY" "$KI/bin/sync_sources.py" token-vars "$CFG" 2>/dev/null)" || KI_TOKEN_VARS=""
   export KI_TOKEN_VARS
   while IFS='|' read -r name code docs routes calls serves git branch gout; do
@@ -596,7 +596,7 @@ ki_coverage() {
     [ -n "$name" ] || continue
     [ -n "$code" ] && specs+=("code:$name=$code")
     [ -n "$docs" ] && specs+=("docs:$name=$docs")
-    # The SCIP indexes of the project (add-on `scip`): the same places bin/link_scip.py reads.
+    # The SCIP indexes of the project (add-on `scip`): the same places addons/scip/link_scip.py reads.
     if [ -n "$code" ]; then
       sroot="$routes"
       if [ -z "$sroot" ] || is_route_file "$sroot"; then sroot="$(dirname "${code%%,*}")"; fi
@@ -766,20 +766,8 @@ build_graph() {
         done
       done < <(read_projects)
       find "$KI/bin" -type f \( -name '*.py' -o -name ki \) -printf '%P %s %T@\n' | LC_ALL=C sort
-      # the add-ons that change the graph (scip) and its ready indexes
-      echo "scip=$("$PG_PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import addons; print(addons.on("scip"))' "$KI/bin")"
-      # A store file that bin/link_scip.py wrote comes from the code (already above), and this
-      # build writes it again: leave it out, or no build is ever "unchanged". Line 2 of its <file>.key
-      # is "<size> <mtime>" of the file (link_scip.store_is_derived). A store file without a matching
-      # key is a ready index from the user, and it counts.
-      for m in "$KI_DATA"/scip/*.scip; do
-        [ -f "$m" ] || continue
-        [ "$(sed -n 2p "$m.key" 2>/dev/null)" = "$(stat -c '%s %Y' "$m")" ] && continue
-        echo "$m"; stat -c '%s %Y' "$m"
-      done
-      for m in "${scip_specs[@]}"; do
-        if [ -f "${m#*=}/index.scip" ]; then echo "$m"; stat -c '%s %Y' "${m#*=}/index.scip"; fi
-      done
+      # the plugins that change the graph (bin/plugins.py link_graph, e.g. the add-on scip) and their inputs
+      "$PG_PY" "$KI/bin/plugins.py" inputs "${scip_specs[@]}" 2>/dev/null
     } | sha256sum)
   if [ "${BUILD_KIND:-}" != "build" ] && [ "${KI_FORCE:-0}" != "1" ] && [ -f "$OUT/graph.json" ] \
       && [ -f "$post_file" ] && [ "$(cat "$post_file")" = "$post_sig" ]; then
@@ -849,9 +837,9 @@ build_graph() {
   step "Adding data-layer links (eloquent model rels, FK table->table, SQL code->table)"
   # --migrations <dir>, once per folder: the FK edges come from there, wherever the config lives.
   "$PY" "$KI/bin/link_data.py" "$g" "$SOURCES" "${mig_args[@]}"
-  # Add-on `scip` (off by default): precise calls from a SCIP index. Before the typed-call linker,
-  # so that one does not add an INFERRED copy of an edge the index proves.
-  "$PG_PY" "$KI/bin/link_scip.py" "$g" "$SOURCES" "${scip_specs[@]}"
+  # Plugins that add edges (bin/plugins.py link_graph; the paid add-on `scip`: precise calls from a SCIP
+  # index). Before the typed-call linker, so that one does not add an INFERRED copy of an edge they prove.
+  "$PG_PY" "$KI/bin/plugins.py" link "$g" "$SOURCES" "${scip_specs[@]}"
   step "Linking PHP calls through typed variables and properties"
   "$PY" "$KI/bin/link_php_calls.py" "$g" "$SOURCES"
   # Docs as graph nodes (bin/lang/markdown.py): [[wikilink]] and relative links are EXTRACTED edges,
@@ -1186,9 +1174,9 @@ addon() {
             uv tool install "graphifyy==$gver" --with rustworkx --reinstall
           elif command -v pipx >/dev/null; then pipx inject graphifyy rustworkx
           else echo "install rustworkx into graphify's environment: $gpy -m pip install rustworkx" >&2; exit 1; fi ;;
-        tool-multicall|metrics|audit|datadict) : ;;   # nothing to fetch
-        scip)   # the indexers are the user's to install (docs/tools.md, "SCIP"); say when none is found
-          "$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import addons; m = addons.missing("scip"); m and print("  " + m)' "$KI/bin" ;;
+        # nothing to fetch; scip's indexers are the user's to install (docs/tools.md, "SCIP"): `on` says
+        # when none is found
+        tool-multicall|metrics|audit|datadict|scip) : ;;
         *) echo "ki addon install <name>: $(sed -n 's/^    "\([a-z-]*\)": .*/\1/p' "$KI/bin/addons.py" | tr '\n' ' ')" >&2; exit 1 ;;
       esac
       "$PG_PY" "$KI/bin/addons.py" on "$name" && echo "$name: on (restart the KI server to load it)" ;;

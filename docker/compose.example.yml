@@ -17,6 +17,10 @@ services:
       KI_LOGIN_URL: https://api.example.com/ki/login
       # KI_HOOK_HEADERS: '{"X-Ki-Key": "..."}'
       KI_ADDONS: tool-multicall,fast-routes,metrics
+      # fast-routes and metrics are paid add-ons (BSL, docs/licenses.md): a key for a company's work, or a
+      # personal-use declaration. Either one:
+      # KI_LICENSE: KI1....
+      # KI_LICENSE_PERSONAL: "Your Name"
       # With the sandbox below: add code-mode to KI_ADDONS. run_code then talks to that container.
       KI_SANDBOX_SOCKET: /run/ki-sandbox/sandbox.sock
       KI_ROUTES_DIR: /routes       # <project>.json per Laravel app, written by the app's container

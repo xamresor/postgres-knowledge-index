@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""bin/metrics.py: the Prometheus page, its format and who may read it."""
+"""addons/metrics/metrics.py: the Prometheus page, its format and who may read it."""
 from __future__ import annotations
 
 import base64

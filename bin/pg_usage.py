@@ -85,42 +85,17 @@ class PgUsage(usage.Usage):
         if time.monotonic() - self._pruned > usage.PRUNE_EVERY:
             self._prune()
 
-    def event(self, user: str, action: str, detail: str = "") -> None:
-        try:
-            import addons
-            if not addons.on("audit"):
-                return
-        except Exception:  # noqa: BLE001
-            return
-        try:
-            self._write('INSERT INTO usage_events (store, ts, "user", action, detail) VALUES (%s, %s, %s, %s, %s)',
-                        (self.store, time.time(), str(user or "?")[:120], str(action)[:60], str(detail)[:300]))
-        except Exception as e:  # noqa: BLE001
-            self._warn("record an event", e)
+    # The store's own statements (bin/usage.py): the rows of this store carry its name in `store`.
+    kind = "postgres"
 
-    def events(self, limit: int = 100, user: str = "") -> list[tuple]:
-        sql, params = 'SELECT ts, "user", action, detail FROM usage_events WHERE store = %s', [self.store]
-        if user:
-            sql += ' AND "user" = %s'
-            params.append(user)
-        sql += " ORDER BY ts DESC LIMIT %s"
-        params.append(limit)
-        return [(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)), u, a, d)
-                for ts, u, a, d in self._rows(sql, tuple(params))]
+    def write(self, sql: str, params: tuple = ()) -> None:
+        self._write(sql, params)
 
-    def calls(self, limit: int = 200, user: str = "", tool: str = "", errors: bool = False) -> list[tuple]:
-        sql, params = 'SELECT ts, "user", tool, project, ok, seconds, arg FROM usage_calls WHERE store = %s', \
-            [self.store]
-        for col, val in (('"user"', user), ("tool", tool)):
-            if val:
-                sql += f" AND {col} = %s"
-                params.append(val)
-        if errors:
-            sql += " AND NOT ok"
-        sql += " ORDER BY ts DESC LIMIT %s"
-        params.append(limit)
-        return [(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)), u, t, p, bool(ok), s, a)
-                for ts, u, t, p, ok, s, a in self._rows(sql, tuple(params))]
+    def rows(self, sql: str, params: tuple = ()) -> list[tuple]:
+        return self._rows(sql, params)
+
+    def warn(self, what: str, e: Exception) -> None:
+        self._warn(what, e)
 
     # ------------------------------------------------------------------ reading
     def _rows(self, sql: str, params: tuple = ()) -> list[tuple]:

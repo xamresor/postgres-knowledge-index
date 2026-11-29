@@ -4,7 +4,10 @@
 A key is one line: `KI1.<payload>.<signature>`.
   payload    base64url (no padding) of UTF-8 JSON, keys sorted, no spaces:
              {"v":1,"id":"<uuid>","holder":"<name>","addons":"all" | ["co-change", ...],
-              "issued":"YYYY-MM-DD","expires":"YYYY-MM-DD"}
+              "issued":"YYYY-MM-DD","expires":"YYYY-MM-DD","seats":<positive integer>,"trial":true}
+             `seats` (how many people may use the KI in the holder's work) and `trial` (a free trial key)
+             are optional: a key without `seats` counts as unlimited (the keys issued before seats had
+             none), a key without `trial` is a bought one.
   signature  base64url (no padding) of an Ed25519 detached signature over the ASCII bytes `KI1.<payload>`.
 The private key stays on the issuing server. The public key is the constant below, so a key is checked
 offline, with no call anywhere. Ed25519 is done here in pure Python (RFC 8032 reference math): no new
@@ -12,12 +15,16 @@ dependency, and it is slow (a few milliseconds), which does not matter because a
 (the answer is cached for a few seconds).
 
 A key is valid when the signature verifies, v == 1 and today <= expires. It covers an add-on when
-`addons` is "all" or lists the add-on's name.
+`addons` is "all" or lists the add-on's name. A subscription key is issued again after each payment
+(the first one, a renewal, a change of the number of seats): the new key replaces the old one, and the
+KI says so for the last RENEW_DAYS days of a key. Seats are not enforced: with more active users in the
+users store than seats, `/admin` and `ki license show` say so, and nothing is switched off.
 
 Where the key lives: env KI_LICENSE (wins), else the row `license` of the Postgres table `settings`, else
 `<data>/license.txt`. The other way in is a declaration of personal, non-commercial use (`license_personal`,
 a name and a date, stored the same way): the BSL allows that use for free. The declaration is a statement
-of the person, nothing checks it.
+of the person, nothing checks it. KI_LICENSE_PERSONAL="<name>" makes the same declaration from the
+environment (a stored declaration wins).
 
 CLI (bin/ki license ...): `set <key>` | `show` | `clear` | `personal "<name>"`.
 """
@@ -40,6 +47,7 @@ import paths  # noqa: E402
 PUBLIC_KEY = base64.b64decode("RgmTyQP1oIHHUrsSUbMiprzZmcJhc8jMvF/A1UspVkI=")
 PRICING_URL = "https://knowledge-index.sereda.lv/pricing"
 TTL = 3.0   # seconds a read of the stored key is trusted
+RENEW_DAYS = 14   # a valid key that ends within this many days gets a calm notice
 
 
 class LicenseError(ValueError):
@@ -146,8 +154,31 @@ def parse(key: str) -> dict:
         datetime.date.fromisoformat(str(lic.get("expires")))
     except ValueError:
         raise LicenseError("the key has no expiry date") from None
+    seats = lic.get("seats")
+    if seats is not None and (isinstance(seats, bool) or not isinstance(seats, int) or seats < 1):
+        raise LicenseError("the key has a number of seats that is not a positive whole number")
+    if lic.get("trial") is not None and not isinstance(lic.get("trial"), bool):
+        raise LicenseError("the key has a trial mark that is not true or false")
     lic["holder"] = str(lic.get("holder") or "")
     return lic
+
+
+_PARSED: dict = {}   # key -> payload or LicenseError: the signature is checked once per key, not per call
+
+
+def _parse_cached(key: str) -> dict:
+    hit = _PARSED.get(key)
+    if hit is None:
+        try:
+            hit = parse(key)
+        except LicenseError as e:
+            hit = e
+        if len(_PARSED) > 16:
+            _PARSED.clear()
+        _PARSED[key] = hit
+    if isinstance(hit, LicenseError):
+        raise hit
+    return dict(hit)
 
 
 def expired(lic: dict, today: datetime.date | None = None) -> bool:
@@ -213,6 +244,7 @@ _lock = threading.Lock()
 def _forget() -> None:
     with _lock:
         _cache.clear()
+        _PARSED.clear()
 
 
 def _stored() -> tuple[str | None, str | None, str]:
@@ -245,16 +277,61 @@ def status() -> dict:
         personal = personal if isinstance(personal, dict) and personal.get("name") else None
     except ValueError:
         personal = None
+    env_name = " ".join(os.environ.get("KI_LICENSE_PERSONAL", "").split())[:120]
+    if personal is None and env_name:
+        personal = {"name": env_name, "date": "", "source": "env"}
     out = {"state": "none", "personal": personal, "holder": "", "addons": [], "expires": "", "id": "",
-           "source": source if key else "", "error": ""}
+           "seats": None, "trial": False, "source": source if key else "", "error": ""}
     if not key:
         return out
     try:
-        lic = parse(key)
+        lic = _parse_cached(key)
     except LicenseError as e:
         return {**out, "state": "invalid", "error": str(e)}
     return {**out, "state": "expired" if expired(lic) else "valid", "holder": lic["holder"],
-            "addons": lic["addons"], "expires": str(lic["expires"]), "id": str(lic.get("id", ""))}
+            "addons": lic["addons"], "expires": str(lic["expires"]), "id": str(lic.get("id", "")),
+            "seats": lic.get("seats"), "trial": bool(lic.get("trial"))}
+
+
+def active_users() -> int | None:
+    """How many active (not disabled) users the users store holds: the table `users` with Postgres, else
+    `<data>/users.json` of the users plugin. None when there is no users store."""
+    try:
+        if _pg():
+            import pg_users
+            users = pg_users.load()[1]
+        else:
+            path = os.path.join(str(paths.data_home()), "users.json")
+            if not os.path.isfile(path):
+                return None
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            users = data.get("users", {}) if isinstance(data, dict) else {}
+    except (OSError, ValueError, ImportError):
+        return None
+    return sum(1 for rec in users.values() if isinstance(rec, dict) and not rec.get("disabled"))
+
+
+def notices(st: dict | None = None, today: datetime.date | None = None) -> list[str]:
+    """Calm notices about a valid key, in plain words: it ends soon, or more people use the KI than it
+    has seats. Nothing is switched off by either."""
+    st = st or status()
+    out: list[str] = []
+    if st["state"] != "valid":
+        return out
+    left = (datetime.date.fromisoformat(st["expires"]) - (today or datetime.date.today())).days
+    if left <= RENEW_DAYS:
+        if st["trial"]:
+            out.append(f"the trial key ends on {st['expires']}: for further use in a company, buy a license at "
+                       f"{PRICING_URL}")
+        else:
+            out.append(f"the key ends on {st['expires']}: set the new key from the renewal email")
+    if st["seats"]:
+        n = active_users()
+        if n is not None and n > st["seats"]:
+            out.append(f"{n} active users and the license has {st['seats']} seat{'s' if st['seats'] != 1 else ''}: "
+                       f"add seats at {PRICING_URL} (nothing is switched off)")
+    return out
 
 
 def _covers(st: dict, addon: str) -> bool:
@@ -309,16 +386,24 @@ def describe(st: dict | None = None) -> str:
     st = st or status()
     lines = []
     if st["state"] in ("valid", "expired"):
-        what = "all add-ons" if st["addons"] == "all" else ", ".join(st["addons"])
-        lines.append(f"license: {st['state']}, holder {st['holder']}, {what}, "
-                     f"{'expired' if st['state'] == 'expired' else 'expires'} {st['expires']}")
+        lines.append(f"license: {st['state']}{' (trial)' if st['trial'] else ''}, holder {st['holder']}, "
+                     f"{what_it_covers(st)}, {'expired' if st['state'] == 'expired' else 'expires'} {st['expires']}")
     elif st["state"] == "invalid":
         lines.append(f"license: not usable ({st['error']})")
     else:
         lines.append("license: none")
     if st["personal"]:
-        lines.append(f"personal use declared by {st['personal']['name']} on {st['personal'].get('date', '?')}")
+        when = f"on {st['personal']['date']}" if st["personal"].get("date") else "by KI_LICENSE_PERSONAL"
+        lines.append(f"personal use declared by {st['personal']['name']} {when}")
+    lines += [f"note: {n}" for n in notices(st)]
     return "\n".join(lines)
+
+
+def what_it_covers(st: dict) -> str:
+    """"all add-ons, 5 seats" / "co-change, unlimited seats": the add-ons and the seats of a key."""
+    what = "all add-ons" if st["addons"] == "all" else ", ".join(st["addons"])
+    seats = f"{st['seats']} seat{'s' if st['seats'] != 1 else ''}" if st.get("seats") else "unlimited seats"
+    return f"{what}, {seats}"
 
 
 def main(argv: list[str]) -> int:

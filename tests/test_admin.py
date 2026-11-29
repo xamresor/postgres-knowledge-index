@@ -238,7 +238,8 @@ class Admin(unittest.TestCase):
             self.assertIn(text, page)
         self.assertIn("Order", errors)
         self.assertIn("<b>error</b>", errors)
-        actions = [a for _, _, a, _ in u.events()]
+        import audit
+        actions = [a for _, _, a, _ in audit.events(u)]
         self.assertIn("admin sign-in", actions)
         self.assertIn("admin sign-in refused", actions)
 
@@ -253,7 +254,8 @@ class Admin(unittest.TestCase):
             _, _, home = self.req(c, "GET", f"{self.base}/admin")
         self.assertEqual(status, 404)
         self.assertNotIn("/admin/audit", home)
-        self.assertEqual(u.events(), [])
+        import audit
+        self.assertEqual(audit.events(u), [])
 
     def test_post_needs_the_sessions_csrf_token(self):
         c = self.client()

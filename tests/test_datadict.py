@@ -1,4 +1,4 @@
-"""Tests for bin/datadict.py and its hooks in bin/ki_core.py (the `datadict` add-on).
+"""Tests for addons/datadict/datadict.py and its hooks in bin/ki_core.py (the paid `datadict` add-on).
 
 The dictionary is a hand-written file per project. These tests pin: how the file parses and what
 mistakes it reports, the check against the graph's tables, that a business term or synonym finds the

@@ -98,6 +98,16 @@ def run_capped(argv: list[str], max_bytes: int, timeout: float, cwd: str | None 
     return (code, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"), cut[0])
 
 
+def _route_engine() -> str:
+    """The file of the graph_routes engine of an active plugin (the paid add-on fast-routes), or "": the
+    graph worker gets it in KI_ROUTE_ENGINE when it starts (bin/routes.py)."""
+    try:
+        import plugins
+        return plugins.route_engine()
+    except Exception:  # noqa: BLE001 — a broken plugin never stops the worker
+        return ""
+
+
 class _Hung(Exception):
     """The child did not answer within its timeout."""
 
@@ -111,8 +121,7 @@ class _Proc:
         self.lock = threading.Lock()
 
     def _start(self) -> None:
-        import addons
-        env = {**os.environ, "KI_FAST_ROUTES": "1" if addons.on("fast-routes") else "0"}
+        env = {**os.environ, "KI_ROUTE_ENGINE": _route_engine()}
         self.proc = subprocess.Popen(
             self.argv, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True, bufsize=1, start_new_session=True, env=env)
@@ -341,8 +350,7 @@ def graph_once(argv: list[str], view: dict | None = None, timeout: float = 120.0
     message: dict = {"argv": argv}
     if view:
         message["view"] = view
-    import addons
-    env = {**os.environ, "KI_FAST_ROUTES": "1" if addons.on("fast-routes") else "0"}
+    env = {**os.environ, "KI_ROUTE_ENGINE": _route_engine()}
     try:
         _code, stdout, _err, cut = run_capped([py, os.path.join(HERE, "graph_worker.py")], ONCE_MAX_BYTES,
                                               timeout, input_text=json.dumps(message) + "\n", env=env)

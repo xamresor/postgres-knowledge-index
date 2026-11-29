@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The data dictionary add-on (`datadict`): what a table means, not only where the code uses it.
+"""The data dictionary add-on (`datadict`, Knowledge Index, BSL 1.1, addons/LICENSE): what a table means,
+not only where the code uses it.
 
 The graph knows tables from the PHP source (a model's `$table`, `Schema::create`, `DB::table`), as
 `db_table` nodes with the ID `db::<name>`. It does not know what one row stands for, which columns
@@ -16,7 +17,7 @@ add up, or what the business calls the table. A person writes that down in a sma
     synonyms     = ["sale", "revenue"]         # other words people use for it
     notes        = "Cancelled orders stay in the table."
 
-With the add-on on, the core uses this file in three places (bin/ki_core.py):
+With the add-on on, the core asks it in three places (bin/ki_core.py, through the hooks of plugin.py):
   * `search` (code half): a "Data dictionary" block lists the tables whose term, synonyms, name,
     grain, columns or notes match the question, before the code subgraph;
   * `graph_explain` of a table: the meaning under the node header; a business term that names no
@@ -27,10 +28,9 @@ With the add-on on, the core uses this file in three places (bin/ki_core.py):
 The file is read on every call, cached by its mtime: an edit needs no rebuild. A caller limited to
 some projects sees the files of those projects only.
 
-CLI:  datadict.py check [graph.json]   — print the problems of every dictionary file
+CLI:  addons/datadict/datadict.py check [graph.json]   — print the problems of every dictionary file
 """
 from __future__ import annotations
-import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import json
 import os
@@ -39,7 +39,10 @@ import sys
 import threading
 import tomllib
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "bin")
+if BIN not in sys.path:   # the core next to addons/
+    sys.path.insert(0, BIN)
+import ki_env  # noqa: E402,F401  (the old KB_* names still work: bin/ki_env.py)
 import paths  # noqa: E402
 
 FIELDS = {"name": str, "term": str, "grain": str, "notes": str,

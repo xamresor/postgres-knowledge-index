@@ -16,6 +16,34 @@ A `plugin.py` defines:
   BSL = True                                # a paid add-on (addons/): needs a license or a personal-use
                                             # declaration to be switched on and to load (bin/license.py)
 
+Hooks a plugin may fill (all optional; the core calls only the plugins that are installed, on and, for a
+paid one, licensed):
+
+  INSTRUCTIONS = "…; "                      # a phrase for the MCP instructions (which tool for what)
+  def question(part, args, allowed, core) -> (args, note)   # before a core answer: rewrite its args;
+                                            # `note` goes in front of the answer. part: "graph_explain"
+  def answer(part, args, allowed, out, core) -> str         # after a core answer: the new text.
+                                            # part: "search_code" (the code half of search), "graph_explain"
+  def problems(allowed, core) -> list[dict]                 # more entries for the `problems` tool
+  def link_graph(graph_path, repos_dir, specs) -> None      # a build step on the graph file, after the
+                                            # data-layer links and before the typed-call linker
+  def build_inputs(specs) -> list[str]       # lines that, changed, make `ki update` merge again
+  def missing() -> str | None                # what the switched-on plugin still lacks (ki addon list)
+  ROUTE_ENGINE = "file.py"                   # graph_routes: a file next to plugin.py with prepare(g) and
+                                            # cheapest(handle, s, t, extra) (bin/routes.py), run in the worker
+  ROUTES = ["/metrics"]                      # HTTP paths this plugin answers on the KI server:
+  def http(req, core) -> (status, headers, body)   # req: method, path, ip, headers, usage, oauth;
+                                            # body: bytes, or a dict sent as JSON
+  def on_event(store, user, action, detail) -> None   # an audit event (sign-in, admin action), with the
+                                            # usage store of the server (bin/usage.py, bin/pg_usage.py)
+
+A plugin's pages under /admin (TABS and `page`, below) work for any plugin, not only the access plugin. A
+tab may name a fourth field, the label of the tab it follows (else it goes before "How to"). `req` of a
+page also has `query` and `usage`.
+
+The add-ons of the core that are under the Business Source License live in `addons/<name>/` of the
+package (SHIPPED): they are installed by being there, with no link under <data>/plugins.
+
 An access plugin also defines both of these, and ki-http then answers the two webhooks of the access
 protocol (docs/access-protocol.md) from it, at `/local/login` and `/local/permissions`. It also says
 `ACCESS = True`: the Settings page reads that line without loading the plugin (without it, a plugin.py
@@ -65,13 +93,23 @@ import paths  # noqa: E402
 _loaded: dict[str, object] = {}
 _load_lock = threading.RLock()
 
+# The core's own paid add-ons: their code is a plugin in addons/<name>/ of the package (BSL 1.1,
+# addons/LICENSE). Their names are known to bin/addons.py like every core add-on.
+SHIPPED = ("audit", "datadict", "fast-routes", "metrics", "scip")
+
 
 def folder() -> str:
     return os.path.join(str(paths.data_home()), "plugins")
 
 
+def shipped_root() -> str:
+    """addons/ of the package: next to bin/ in a checkout, in the installed package and in the image."""
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "addons")
+
+
 def installed() -> dict[str, str]:
-    """name -> folder of every plugin under <data>/plugins (links included)."""
+    """name -> folder of every plugin under <data>/plugins (links included), and of the shipped add-ons
+    (SHIPPED) that are present in addons/. A link under <data>/plugins wins over the shipped folder."""
     out = {}
     root = folder()
     if os.path.isdir(root):
@@ -79,7 +117,11 @@ def installed() -> dict[str, str]:
             path = os.path.join(root, name)
             if os.path.isfile(os.path.join(path, "plugin.py")):
                 out[name] = path
-    return out
+    for name in SHIPPED:
+        path = os.path.join(shipped_root(), name)
+        if name not in out and os.path.isfile(os.path.join(path, "plugin.py")):
+            out[name] = path
+    return dict(sorted(out.items()))
 
 
 def load(name: str, path: str):
@@ -114,14 +156,8 @@ def active(enabled: set[str]) -> list:
         if name not in enabled:
             continue
         try:
-            if is_bsl(name):   # a paid add-on loads with a license or a personal-use declaration (bin/license.py)
-                why = _license().refusal(name, switching_on=False)
-                if why:
-                    if name not in _refused:
-                        _refused.add(name)
-                        sys.stderr.write(f"ki: plugin {name} not loaded: {why}\n")
-                    continue
-                _refused.discard(name)
+            if not licensed(name):   # a paid add-on loads with a license or a personal-use declaration
+                continue
             mods.append(load(name, path))
         except Exception as e:  # noqa: BLE001
             sys.stderr.write(f"ki: plugin {name} failed to load: {type(e).__name__}: {e}\n")
@@ -129,6 +165,22 @@ def active(enabled: set[str]) -> list:
 
 
 _refused: set[str] = set()   # paid add-ons already reported as not loaded (one line on stderr, not one per call)
+
+
+def licensed(name: str) -> bool:
+    """False for a paid add-on (BSL = True) without a license that covers it and without a personal-use
+    declaration (bin/license.py); the first refusal of a process writes one line on stderr: why, and what
+    to do. True for every other plugin."""
+    if not is_bsl(name):
+        return True
+    why = _license().refusal(name, switching_on=False)
+    if why:
+        if name not in _refused:
+            _refused.add(name)
+            sys.stderr.write(f"ki: add-on {name} not loaded: {why}\n")
+        return False
+    _refused.discard(name)
+    return True
 
 
 def _license():
@@ -184,6 +236,88 @@ def access(enabled: set[str]):
     return None
 
 
+_HOOKS: dict = {}   # {"at": monotonic time, "enabled": frozenset, "mods": [...]}: active() reused briefly
+HOOKS_TTL = 2.0
+
+
+def hooks(attr: str) -> list:
+    """The active plugins that define `attr` (a hook above), by name. The list of active plugins is reused
+    for HOOKS_TTL seconds: a hook runs on every request, the license check and the folder scan need not."""
+    import time
+    import addons
+    enabled = frozenset(addons.enabled())
+    try:
+        key = (enabled, _license()._stored(), os.environ.get("KI_LICENSE_PERSONAL", ""), folder())
+    except Exception:  # noqa: BLE001
+        key = (enabled, None, None, folder())
+    hit = _HOOKS
+    now = time.monotonic()
+    if hit.get("key") == key and now - hit.get("at", -1e9) < HOOKS_TTL:
+        mods = hit["mods"]
+    else:
+        mods = active(set(enabled))
+        _HOOKS.clear()
+        _HOOKS.update({"at": now, "key": key, "mods": mods})
+    return [m for m in mods if getattr(m, attr, None) is not None]
+
+
+def forget_hooks() -> None:
+    _HOOKS.clear()
+
+
+def tabs() -> list:
+    """[(label, path, who, after, module)] of every active plugin's pages under /admin."""
+    out = []
+    for mod in hooks("TABS"):
+        for t in getattr(mod, "TABS", None) or []:
+            label, path, who, *rest = t
+            out.append((label, path, who, rest[0] if rest else "", mod))
+    return out
+
+
+def emit_event(store, user: str, action: str, detail: str = "") -> None:
+    """An audit event to every plugin that listens (on_event). A broken listener never breaks the caller."""
+    for mod in hooks("on_event"):
+        try:
+            mod.on_event(store, user, action, detail)
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write(f"ki: plugin {getattr(mod, 'NAME', '?')} event failed: {type(e).__name__}: {e}\n")
+
+
+def http_route(path: str):
+    """The active plugin that answers this HTTP path (ROUTES), or None."""
+    for mod in hooks("ROUTES"):
+        if path in (getattr(mod, "ROUTES", None) or []) and callable(getattr(mod, "http", None)):
+            return mod
+    return None
+
+
+def route_engine() -> str:
+    """The file of the graph_routes engine of an active plugin (ROUTE_ENGINE), or ""."""
+    for mod in hooks("ROUTE_ENGINE"):
+        path = installed().get(name_of(mod) or "", "")
+        if path:
+            return os.path.join(path, mod.ROUTE_ENGINE)
+    return ""
+
+
+def link_all(graph_path: str, repos_dir: str, specs: list[str]) -> None:
+    """`ki update`: each active plugin's link_graph on the graph file being built."""
+    for mod in hooks("link_graph"):
+        mod.link_graph(graph_path, repos_dir, specs)
+
+
+def build_inputs(specs: list[str]) -> list[str]:
+    """The names of the active graph plugins and their inputs: a change of any makes `ki update` merge again."""
+    out = []
+    for mod in hooks("link_graph"):
+        out.append(f"plugin {getattr(mod, 'NAME', '?')}")
+        fn = getattr(mod, "build_inputs", None)
+        if fn:
+            out += [str(x) for x in fn(specs)]
+    return out
+
+
 def build_all() -> None:
     """`ki update` calls this after the graph is built: each active plugin's build(core)."""
     import addons
@@ -197,6 +331,10 @@ def build_all() -> None:
                 sys.stderr.write(f"ki: plugin {getattr(mod, 'NAME', '?')} build failed: {e}\n")
 
 
-if __name__ == "__main__":  # bin/ki: plugins.py build
+if __name__ == "__main__":  # bin/ki: plugins.py build | link <graph> <sources> [specs] | inputs [specs]
     if sys.argv[1:] == ["build"]:
         build_all()
+    elif sys.argv[1:2] == ["link"] and len(sys.argv) >= 4:
+        link_all(sys.argv[2], sys.argv[3], sys.argv[4:])
+    elif sys.argv[1:2] == ["inputs"]:
+        print("\n".join(build_inputs(sys.argv[2:])))

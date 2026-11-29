@@ -44,10 +44,10 @@ import hmac
 import json
 import os
 import sys
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler
 
-import addons
 import admin
 import ki_core
 import mcp_rpc
@@ -242,14 +242,43 @@ def make_handler(host: str, token: str | None):
                 self._page(200, admin.index_page(base, CSRF, ki_core.LOCAL_USAGE))
             elif path == "/admin/usage":
                 self._page(200, admin.usage_page(base, CSRF, ki_core.LOCAL_USAGE, query))
-            elif path == "/admin/audit" and addons.on("audit"):
-                self._page(200, admin.audit_page(base, CSRF, ki_core.LOCAL_USAGE, query))
             elif path == "/admin/clients":
                 self._page(200, admin.clients_page(base, CSRF, {}, "Local mode: no browser sign-in."))
             elif path == "/admin/settings":
                 self._page(200, admin.settings_page(base, CSRF))
+            elif (tab := next((t for t in admin.plugin_tabs() if path == f"/admin{t[1]}"
+                               or path.startswith(f"/admin{t[1]}/")), None)) is not None:
+                # a page of a plugin (bin/plugins.py; the paid add-on audit): read-only here, GET only
+                req = {"method": "GET", "path": path[len("/admin"):], "form": {}, "base": base, "csrf": CSRF,
+                       "user": "local", "admin": True, "now": time.time(), "query": query or {},
+                       "usage": ki_core.LOCAL_USAGE, "forget": lambda: None, "drop_sessions": lambda name: None,
+                       "audit": lambda action, detail="": None}
+                status, title, body = tab[4].page(req, ki_core)
+                self._page(int(status), admin.page(title, body, base, tab[0], CSRF))
             else:
                 raise ApiError(404, f"no route for {method} {path}")
+
+        def _plugin_http(self, method: str, path: str) -> bool:
+            """A path that an active plugin answers (bin/plugins.py ROUTES). -> True when it answered."""
+            import plugins
+            mod = plugins.http_route(path)
+            if mod is None:
+                return False
+            req = {"method": method, "path": path, "ip": self.client_address[0], "headers": self.headers,
+                   "usage": ki_core.LOCAL_USAGE, "oauth": None}
+            out = mod.http(req, ki_core)
+            if out is None:
+                return False
+            status, headers, body = out
+            if isinstance(body, dict):
+                raise ApiError(int(status), str(body.get("error", "error")))
+            self.send_response(int(status))
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return True
 
         def _handle(self, method: str) -> None:
             parsed = urllib.parse.urlparse(self.path)
@@ -271,17 +300,7 @@ def make_handler(host: str, token: str | None):
                     if self._static(parsed.path):
                         return
                 clean = parsed.path.rstrip("/") or "/"
-                if method == "GET" and clean == "/metrics" and (
-                        addons.on("metrics") or os.environ.get("KI_METRICS", "off").lower() == "on"):
-                    import metrics
-                    if not metrics.allowed(self.client_address[0], self.headers):
-                        raise ApiError(401, "metrics need KI_METRICS_TOKEN")
-                    data = metrics.render(ki_core.LOCAL_USAGE).encode()
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-                    self.send_header("Content-Length", str(len(data)))
-                    self.end_headers()
-                    self.wfile.write(data)
+                if self._plugin_http(method, clean):   # a route of a plugin (the paid add-on metrics)
                     return
                 if clean == "/admin" or clean.startswith("/admin/"):
                     self._admin(method, clean, query)

@@ -231,7 +231,7 @@ repository path, `acme/api`) and `visibility` (`public`, `private`, `internal`).
 | `KI_WARM_KEEPALIVE` | `240` | Seconds between the queries that keep the model of the qmd worker loaded in `ki-http` and `ki-api`: qmd unloads an idle model after 5 minutes, and the next search then waits for the load (13.5 s against 1.2 s on a 4-core server). `0` switches it off and frees about 650 MB while nobody searches. |
 | `KI_GRAPH_CACHE_FILES` | `2` | Graph files the graph worker keeps parsed. |
 | `KI_GRAPH_VIEWS` | `8` | Caller views (one per project set) kept cut in memory; the recent ones are re-cut after each build. |
-| `KI_FAST_ROUTES` | set by the `fast-routes` add-on | `1` computes `graph_routes` on rustworkx. |
+| `KI_ROUTE_ENGINE` | set by the server when the `fast-routes` add-on is on | the file of the plugin engine that computes `graph_routes` (rustworkx). |
 | `KI_MAX_GRAPH_JOBS` | `3` | Graph calls at once on the shared server. |
 | `KI_MAX_DOCS_JOBS` | `1` | Docs searches at once on the shared server. |
 
@@ -241,6 +241,7 @@ repository path, `acme/api`) and `visibility` (`public`, `private`, `internal`).
 |---|---|---|
 | `KI_ADDONS` | `<data>/addons.json` | Comma-separated add-ons that are on, overriding the file; `none` switches all off. Names: `code-mode`, `tool-multicall`, `code-grep`, `docs-text`, `fast-routes`, `metrics`, `audit`, `scip`, `datadict`, and installed plugins. The admin pages are core, not an add-on; an old `admin` in the file or the variable is ignored. Set, the switches of the Settings page are read-only. |
 | `KI_LICENSE` | stored key | A license key (`KI1.…`) for the paid add-ons. Set, it wins over the key stored with `ki license set` or on the Settings page ([licenses](licenses.md)). |
+| `KI_LICENSE_PERSONAL` | — | Your name: declares personal, non-commercial use, like `ki license personal "<name>"`, for a setup configured only by environment (Docker). A stored declaration wins. Nothing checks it ([licenses](licenses.md)). |
 | `KI_VECTOR_KEY` | unset | Postgres only. A secret in `.env`. Rotates every stored and query doc-search vector with a secret orthogonal matrix, so a stolen database cannot be read back through the open embedding model. Changing it needs `ki build`. See [vector key](vector-key.md). |
 | `KI_FEEDBACK_URL` | `https://admin.sereda.lv/ki/feedback` | Where the Feedback page of `/admin` posts a message (text, contact, KI version, nothing else). `off` hides the page and its tab. |
 | `KI_BATCH_MAX` | `10` | Calls in one `batch`. |
@@ -248,7 +249,7 @@ repository path, `acme/api`) and `visibility` (`public`, `private`, `internal`).
 | `KI_RUN_CALLS` | `30` | Tool calls a `run_code` program may make. |
 | `KI_SANDBOX_SOCKET` | — | A Unix socket of the sandbox service (`sandbox/socket-server.mjs`). Set: `run_code` runs there, e.g. in a container without network ([Docker](docker.md#the-sandbox-container-code-mode)). |
 | `KI_SANDBOX_MAX` | `4` | Sandbox service only: programs that run at once. |
-| `KI_METRICS` | `off` | `on` serves `/metrics` without the add-on. |
+| `KI_METRICS` | `off` | `on` is the old switch of `/metrics`: it means the `metrics` add-on is on (a paid add-on: it needs a license or a personal-use declaration). |
 | `KI_METRICS_TOKEN` | — | Bearer token or basic-auth password for `/metrics` from outside loopback. |
 | `KI_DATADICT_DIR` | `<config>/datadict` | Folder of the data dictionary files, one `<project>.toml` each ([data dictionary](data-dictionary.md)). |
 | `KI_ADMINS` | `<data>/admins.txt` | Comma-separated user names allowed into `/admin` on the shared server, matched against the `uname`, `username`, `id` or `uid` of the permission webhook (never the display `name`). |

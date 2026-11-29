@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Add-on `scip`: precise edges from SCIP indexes of the projects, in any language.
+"""Add-on `scip` (Knowledge Index, BSL 1.1, addons/LICENSE): precise edges from SCIP indexes of the
+projects, in any language.
 
 SCIP (https://github.com/sourcegraph/scip) is a code index that a type-aware indexer writes:
 `scip-typescript`, `scip-python`, `scip-go`, `scip-java`, `scip-php` and others. It knows the type of
@@ -30,10 +31,9 @@ What this step does, for each project, when the add-on is on:
 It runs before bin/link_php_calls.py, so the INFERRED typed-call linker does not repeat these edges.
 
 Usage: link_scip.py <graph.json> <sources.json | stage dir> [<project>=<project root> ...]
+`ki update` runs it through bin/plugins.py (`link_graph` of plugin.py); the core passes the specs.
 """
 from __future__ import annotations
-import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
-
 import functools
 import glob
 import json
@@ -45,8 +45,14 @@ import sys
 from collections import Counter
 from dataclasses import dataclass
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BIN = os.path.join(os.path.dirname(os.path.dirname(HERE)), "bin")   # the core next to addons/
+if BIN not in sys.path:
+    sys.path.insert(0, BIN)
+import ki_env  # noqa: E402,F401  (the old KB_* names still work: bin/ki_env.py)
 import graph  # noqa: E402
+from scip_index import _varint, fields, doc_paths  # noqa: E402,F401  (the wire format lives in the core)
 
 ADDON = "scip"
 DEFINITION = 0x1                 # SymbolRole.Definition
@@ -59,44 +65,7 @@ KINDS = {"method": "callable", "type": "type", "term": "term"}
 NO_NAME = ("", ".")              # a package manager or name left empty
 
 
-# --- protobuf (wire format) -------------------------------------------------------------------
-def _varint(buf: bytes, pos: int) -> tuple[int, int]:
-    shift = result = 0
-    while True:
-        if pos >= len(buf):
-            raise ValueError("truncated varint")
-        b = buf[pos]
-        pos += 1
-        result |= (b & 0x7F) << shift
-        if not b & 0x80:
-            return result, pos
-        shift += 7
-        if shift > 70:
-            raise ValueError("varint too long")
-
-
-def fields(buf: bytes):
-    """Yield (field number, wire type, value) of one message. Value: int (varint) or bytes."""
-    pos, end = 0, len(buf)
-    while pos < end:
-        key, pos = _varint(buf, pos)
-        num, wt = key >> 3, key & 7
-        if wt == 0:
-            val, pos = _varint(buf, pos)
-        elif wt == 2:
-            size, pos = _varint(buf, pos)
-            if pos + size > end:
-                raise ValueError("truncated field")
-            val, pos = buf[pos:pos + size], pos + size
-        elif wt == 1:
-            val, pos = buf[pos:pos + 8], pos + 8
-        elif wt == 5:
-            val, pos = buf[pos:pos + 4], pos + 4
-        else:
-            raise ValueError(f"unsupported wire type {wt}")
-        yield num, wt, val
-
-
+# --- protobuf (wire format): _varint and fields come from bin/scip_index.py -----------------------
 def _ints(wt: int, val) -> list[int]:
     """A repeated int32: packed (one length-delimited field) or one varint per field."""
     if wt == 0:
@@ -175,15 +144,6 @@ def _document(buf: bytes) -> dict:
 def decode(buf: bytes) -> list[dict]:
     """The documents of a SCIP `Index` (field 2)."""
     return [_document(val) for num, wt, val in fields(buf) if num == 2 and wt == 2]
-
-
-def doc_paths(buf: bytes) -> list[str]:
-    """Only the paths of the documents: what the coverage report needs, without the occurrences."""
-    out = []
-    for num, wt, val in fields(buf):
-        if num == 2 and wt == 2:
-            out += [v.decode("utf-8", "replace") for n2, w2, v in fields(val) if n2 == 1 and w2 == 2]
-    return out
 
 
 # --- the symbol grammar (scip.proto, `Symbol`) ------------------------------------------------
@@ -784,6 +744,25 @@ def find_indexes(name: str, root: str, repos_dir) -> list[tuple[str, str]]:
     if not found and root and os.path.isfile(os.path.join(root, "index.scip")):
         found.append((os.path.join(root, "index.scip"), "ready"))
     return found
+
+
+def build_inputs(specs: list[str]) -> list[str]:
+    """What `ki update` adds to its signature for this step: the ready index files. A store file that this
+    step wrote comes from the code (already in the signature), and the build writes it again: it is left
+    out, or no build is ever "unchanged" (store_is_derived). A store file without a matching key is a
+    ready index from the user, and it counts; so does `index.scip` in a project root."""
+    import paths  # noqa: PLC0415
+    out = []
+    base = os.path.join(str(paths.data_home()), "scip")
+    for m in sorted(glob.glob(os.path.join(glob.escape(base), "*.scip"))):
+        if os.path.isfile(m) and not store_is_derived(m):
+            out += [m, _stat_line(m)]
+    for spec in specs:
+        root = spec.partition("=")[2]
+        idx = os.path.join(root, "index.scip")
+        if root and os.path.isfile(idx):
+            out += [spec, _stat_line(idx)]
+    return out
 
 
 def main(argv: list[str]) -> int:
