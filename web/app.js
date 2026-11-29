@@ -1,4 +1,4 @@
-/* Code Knowledge Base — the shell's behaviour.
+/* Knowledge Index: the shell's behaviour.
  *
  * This file is versioned and readable on its own; it used to be a `TEMPLATE` string inside
  * bin/render_viz.py, rendered into a git-ignored directory, which meant the interface could not be

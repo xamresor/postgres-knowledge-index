@@ -1,4 +1,4 @@
-<img width="1469" height="842" alt="KI dashboard: the graph of a demo project" src="https://github.com/user-attachments/assets/88c10be3-36cc-4173-b298-07163019cf17" />
+<img width="1470" height="840" alt="KI dashboard: the graph of the demo shop" src="docs/public/dashboard-demo.png" />
 # Knowledge Index (KI) — GraphRAG for code
 
 **Documentation: [knowledge-index.sereda.lv](https://knowledge-index.sereda.lv)**: getting started, every setting, the shared server.
