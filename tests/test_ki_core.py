@@ -32,6 +32,16 @@ class SchemaTest(unittest.TestCase):
         self.assertIn("repo", info)
         self.assertIn("api_contract", info)
         self.assertNotEqual("repo", "api_contract")
+        self.assertNotIn("restart", info)            # the files on disk are the version this process runs
+
+    def test_version_says_when_the_process_is_older_than_the_installed_files(self):
+        # An agent session keeps its MCP server process after an update: the answer says so.
+        with mock.patch.object(ki_core, "_read_version", return_value="99.0.0"):
+            info = ki_core.version_info()
+        self.assertEqual(info["repo"], ki_core.VERSION)
+        self.assertIn("99.0.0", info["restart"])
+        self.assertIn(ki_core.VERSION, info["restart"])
+        self.assertIn("restart", info["restart"].lower())
 
 
 class ValidateTest(unittest.TestCase):

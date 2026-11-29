@@ -2251,6 +2251,13 @@ def _dispatch(name: str, args: dict, allowed: set[str] | None) -> str:
 
 def version_info() -> dict:
     """Two axes, never merged: the repo release and the surface's contract."""
-    return {"repo": VERSION, "api_contract": API_CONTRACT, "collection": COLLECTION,
+    info = {"repo": VERSION, "api_contract": API_CONTRACT, "collection": COLLECTION,
             "projects": list(PROJECTS), "session_projects": HOME_PROJECTS,
             "aliases": len(ALIASES), "license": "AGPL-3.0-or-later", "source": SOURCE_URL}
+    # An open agent session keeps the server process it started with: after an update the files on disk
+    # are newer than the code that answers. Say so, with what to do.
+    installed = _read_version()
+    if installed != VERSION and installed != "0+unknown":
+        info["restart"] = (f"this server process runs {VERSION}, the installed version is {installed}: "
+                           "restart the agent session (stdio) or the server to load it")
+    return info

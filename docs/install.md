@@ -208,6 +208,9 @@ Then **restart the agent session** (or open `/hooks` once) so it loads the new `
 the skill, and the freshly-created `settings.json`; the settings watcher only tracks `.claude/` if a
 settings file existed there at session start.
 
+After an update of the KI, restart the agent session too. An open session keeps the MCP server process it
+started with; the `version` tool then shows a `restart` line with both versions.
+
 ## The dashboard
 
 The dashboard is two halves that meet in the browser: a hand-written shell (`web/index.html`, `web/app.js`,

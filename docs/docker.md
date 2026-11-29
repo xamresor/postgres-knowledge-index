@@ -232,6 +232,11 @@ docker compose -f compose.postgres.yml exec -T ki ki update
 
 The data volume stays. A new graphify version rebuilds the graphs of every project on the next update.
 
+An agent session keeps the MCP connection it opened. Over HTTP, `up -d` restarts the server and the client
+connects again. A stdio server (`ki-mcp`, the file-based prototype) keeps running the old code until the
+session restarts. The `version` tool says so: its answer gets a `restart` line when the running process is
+older than the installed files.
+
 ## The sandbox container (code-mode)
 
 `run_code` runs an agent's program in QuickJS inside Node. On a server without Docker, the KI starts that
