@@ -60,6 +60,6 @@ court.
 
 ## Contact
 
-Through the [contact details at romans.sereda.lv](https://romans.sereda.lv) or an issue in the
+Email: [romans.sereda@gmail.com](mailto:romans.sereda@gmail.com). You can also open an issue in the
 [repository](https://github.com/xamresor/postgres-knowledge-index/issues). For payment and refund help:
 [paddle.net](https://paddle.net).
