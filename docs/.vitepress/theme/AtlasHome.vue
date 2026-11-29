@@ -61,7 +61,7 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
           </g>
           <circle cx="52" cy="32" r="4" fill="var(--atlas-orange)"/>
         </svg>
-        <div><h3>Across repositories</h3><p>API, frontend and admin <br>in one graph.</p></div>
+        <div><h3>Across repositories</h3><p>Any number of projects <br>in one graph.</p></div>
       </article>
       <article class="atlas-card">
         <svg class="atlas-ico" viewBox="0 0 64 64" aria-hidden="true">
