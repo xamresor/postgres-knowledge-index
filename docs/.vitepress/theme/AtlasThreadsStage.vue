@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // The home hero background: preset 3 (Neural signals) behind, a sparser preset 5 (Comet procession) in front.
-// `?threads=N` shows one preset alone, for the comparison page /threads.
+// `?threads=N` shows one preset alone (for comparing the presets).
 import AtlasThreads from './AtlasThreads.vue'
 
 const single = Number(new URLSearchParams(window.location.search).get('threads')) || 0
