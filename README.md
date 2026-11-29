@@ -97,3 +97,6 @@ what through two webhooks, [docs/access-protocol.md](docs/access-protocol.md).
 [AGPL-3.0-or-later](LICENSE): free software, use, study, share and modify it. Copyright (C) 2026 Romans Sereda.
 Changed versions must stay under the AGPL, and that includes running a changed KI as a service for other people:
 its users can then ask for the source of what they use. Versions up to 0.13.0 were released under GPL-3.0-or-later.
+
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). A first pull request asks you to sign the
+[CLA](CLA.md) once, by a comment.
