@@ -3,6 +3,7 @@
 import DefaultTheme from 'vitepress/theme-without-fonts'
 import AtlasHome from './AtlasHome.vue'
 import AtlasPricing from './AtlasPricing.vue'
+import AtlasFeedback from './AtlasFeedback.vue'
 import './fonts.css'
 import './custom.css'
 
@@ -11,5 +12,6 @@ export default {
   enhanceApp({ app }: { app: any }) {
     app.component('AtlasHome', AtlasHome)
     app.component('AtlasPricing', AtlasPricing)
+    app.component('AtlasFeedback', AtlasFeedback)
   },
 }

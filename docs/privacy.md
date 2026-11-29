@@ -23,7 +23,7 @@ remove the page.
 
 ## The contact form on this site
 
-The form on the pricing page sends us your message and the email you give, to admin.sereda.lv. We use them to
+The form on the pricing page and on the Feedback page sends us your message and the email you give, to admin.sereda.lv. We use them to
 answer you (legitimate interest) and keep them while the conversation lasts. Please do not put passwords, licence
 keys or confidential code in it.
 
