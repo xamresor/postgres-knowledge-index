@@ -1,4 +1,4 @@
-.PHONY: install check build graph docs update label status open vendor demo demo-build qmd-backend serve test test-all mutation help
+.PHONY: install check build graph docs update label status open vendor demo demo-build qmd-backend serve test test-all smoke mutation help
 .DEFAULT_GOAL := help
 
 install: ## First-run setup: check requirements, create config, print the MCP snippet
@@ -51,6 +51,9 @@ test:   ## Run the unit tests (stdlib unittest, no deps)
 
 test-all:   ## Run every test in both modes (files, Postgres); fails when a test ran in no mode
 	@.venv/bin/python tests/run_all.py
+
+smoke:  ## The new user's path against a real image: compose up, demo build, MCP calls, update, down (IMAGE=... for a local build)
+	@KI_SMOKE_IMAGE="$${IMAGE:-$${KI_SMOKE_IMAGE:-ghcr.io/xamresor/postgres-knowledge-index:latest}}" tests/smoke/user_path.sh
 
 mutation: ## Break the link_http matcher on purpose; every mutant must fail the tests
 	@python3 bench/mutation.py
