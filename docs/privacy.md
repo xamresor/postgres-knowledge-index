@@ -27,6 +27,12 @@ The form on the pricing page and on the Feedback page sends us your message and 
 answer you (legitimate interest) and keep them while the conversation lasts. Please do not put passwords, licence
 keys or confidential code in it.
 
+## The "My licenses" page
+
+To show your licences, the page asks for the email they were bought with and sends a sign-in link to it, from
+admin.sereda.lv. The link works for 30 minutes; after you open it, your browser keeps a sign-in token for this tab
+for up to 12 hours (session storage, no cookie). We use the email only to find your licences. There is no password.
+
 ## Buying a licence
 
 Paddle.com processes the payment as Merchant of Record and is an independent controller for it; your card details
