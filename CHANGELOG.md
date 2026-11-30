@@ -14,6 +14,11 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+### Changed
+- Copyright of the core and the add-ons is held by the author, Romans Sereda. SIA Mariman sells commercial
+  licences under an exclusive licence from him. CLA version 1.2 names Romans Sereda as the Maintainer again
+  (1.1 named SIA Mariman; no one had signed 1.0 or 1.1).
+
 ### Upgrade notes
 - **Five add-ons are paid for company use now:** `scip`, `audit`, `metrics`, `datadict` and `fast-routes`. Their
   code moved from `bin/` to `addons/<name>/`, under the Business Source License 1.1 (`addons/LICENSE`). They stay

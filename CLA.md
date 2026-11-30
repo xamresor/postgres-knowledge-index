@@ -1,17 +1,20 @@
 # Contributor License Agreement
 
-Version 1.1, 2026-11-30.
+Version 1.2, 2026-11-30.
 
-Version 1.0 of 2026-11-29 named Romans Sereda, an individual, as the Maintainer. It is kept unchanged in
-[CLA-1.0.md](CLA-1.0.md) and still covers the Contributions of the people who accepted it (section 8).
+Earlier versions are kept unchanged: [CLA-1.0.md](CLA-1.0.md) (Maintainer Romans Sereda) and [CLA-1.1.md](CLA-1.1.md)
+(Maintainer SIA Mariman). Each still covers the Contributions of the people who accepted it (section 8).
 
-This agreement is between you and SIA Mariman, registration no. 40203317803, Latgales iela 315-31, Rīga, Latvia
-(the "Maintainer"), for Knowledge Index on Postgres (the "Project", https://github.com/xamresor/postgres-knowledge-index).
+This agreement is between you and Romans Sereda, an individual based in Latvia, the author of the Project (the
+"Maintainer"), for Knowledge Index on Postgres (the "Project", https://github.com/xamresor/postgres-knowledge-index).
+Commercial licenses for the Project are sold by SIA Mariman, registration no. 40203317803, Latgales iela 315-31, Rīga,
+Latvia, under an exclusive license from the Maintainer; it receives the rights in your Contributions as a
+sublicensee under section 2.
 
-To accept version 1.1 dated 2026-11-30, read the fixed copy linked by the CLA check and post this comment from your
+To accept version 1.2 dated 2026-11-30, read the fixed copy linked by the CLA check and post this comment from your
 own GitHub account:
 
-> I have read and agree to the Knowledge Index on Postgres CLA version 1.1 dated 2026-11-30.
+> I have read and agree to the Knowledge Index on Postgres CLA version 1.2 dated 2026-11-30.
 
 By posting it, you intend to enter into this agreement. It covers the Contributions you have already submitted to
 the Project and those you submit later, subject to section 8. Signing for an organization needs the information
@@ -128,8 +131,8 @@ accepted before. Publishing a new version does not change existing grants.
 
 ## 9. Signature records and privacy
 
-SIA Mariman is responsible for the Project's CLA records; the contact person is Romans Sereda. Contact: open an
-issue in the Project repository, or use the contact details at https://romans.sereda.lv.
+Romans Sereda is responsible for the Project's CLA records. Contact: open an issue in the Project repository, or use
+the contact details at https://romans.sereda.lv.
 
 When you sign, the Project records your GitHub username and numeric account ID, the time of signing, the comment
 ID, the repository ID and the pull request number. It keeps them to manage contributions and to show that it has

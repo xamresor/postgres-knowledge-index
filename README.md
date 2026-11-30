@@ -106,10 +106,10 @@ what through two webhooks, [docs/access-protocol.md](docs/access-protocol.md).
 
 ## License
 
-[AGPL-3.0-or-later](LICENSE): free software, use, study, share and modify it. Copyright (C) 2026 SIA Mariman
-(author and maintainer: Romans Sereda). Changed versions must stay under the AGPL, and that includes running a
-changed KI as a service for other people: its users can then ask for the source of what they use. Versions up to
-0.13.0 were released under GPL-3.0-or-later.
+[AGPL-3.0-or-later](LICENSE): free software, use, study, share and modify it. Copyright (C) 2026 Romans Sereda
+(author and maintainer). Commercial licences: SIA Mariman, under an exclusive licence from the author. Changed
+versions must stay under the AGPL, and that includes running a changed KI as a service for other people: its users
+can then ask for the source of what they use. Versions up to 0.13.0 were released under GPL-3.0-or-later.
 
 The core and the add-ons `code-grep`, `docs-text`, `code-mode` and `tool-multicall` are AGPL: free for anyone,
 companies too. Eight optional add-ons in `addons/` (`scip`, `audit`, `metrics`, `datadict`, `fast-routes`,
