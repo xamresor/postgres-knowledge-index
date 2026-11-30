@@ -119,7 +119,6 @@ export default defineConfig({
       { text: 'Guide', link: '/getting-started' },
       { text: 'Agent setup', link: '/agent-setup' },
       { text: 'Pricing', link: '/pricing' },
-      { text: 'Configuration', link: '/configuration' },
       { text: 'Changelog', link: '/changelog' },
       { text: 'Feedback', link: '/feedback' },
       { text: 'My licenses', link: '/account' },
