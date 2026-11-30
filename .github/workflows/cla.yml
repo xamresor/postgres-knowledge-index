@@ -31,7 +31,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          path-to-document: https://github.com/xamresor/postgres-knowledge-index/blob/a022ec9ed42553eed3513215e253edbd5b735e1f/CLA.md
+          path-to-document: https://github.com/xamresor/postgres-knowledge-index/blob/9e12772c966cefeb6d5730cca913f241b1c16f1f/CLA.md
           path-to-signatures: signatures/v1.2/cla.json
           branch: cla-signatures
           allowlist: xamresor,dependabot[bot],github-actions[bot]
