@@ -10,7 +10,7 @@ import _kitest  # noqa: F401  (the test guard: every module loads it)
 from _kitest import BIN
 
 ROOT = os.path.dirname(BIN)
-SIGN = "I have read and agree to the Knowledge Index on Postgres CLA version 1.1 dated 2026-11-30."
+SIGN = "I have read and agree to the Knowledge Index on Postgres CLA version 1.2 dated 2026-11-30."
 
 
 def read(rel: str) -> str:
@@ -23,7 +23,7 @@ class Cla(unittest.TestCase):
         flow = read(".github/workflows/cla.yml")
         self.assertRegex(flow, r"/blob/[0-9a-f]{40}/CLA\.md")
         self.assertEqual(flow.count(SIGN), 2)                 # the comment filter and custom-pr-sign-comment
-        self.assertIn("signatures/v1.1/cla.json", flow)
+        self.assertIn("signatures/v1.2/cla.json", flow)
         self.assertIn("pull_request_target", flow)
         self.assertNotIn("actions/checkout", flow)        # never run the code of an outside pull request
 
@@ -41,6 +41,7 @@ class Cla(unittest.TestCase):
         cla = read("CLA.md")
         for word in ("AGPL", "Business Source License", "Patent license", "Employers", "Latvian law", SIGN):
             self.assertIn(word, cla)
+        self.assertIn("between you and Romans Sereda", cla)    # the author holds the rights; SIA Mariman only sells
         guide = read("CONTRIBUTING.md")
         self.assertIn("(CLA.md)", guide)
         self.assertIn(SIGN, guide)
