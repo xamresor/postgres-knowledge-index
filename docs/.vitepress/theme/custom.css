@@ -1127,3 +1127,21 @@ html:not(.dark) .atlas-why-more span { background-image: linear-gradient(105deg,
 /* the full install command fits on one line */
 .atlas-code.atlas-code--long { font-size: 0.78em; white-space: nowrap; overflow-x: auto; max-width: 100%; }
 @media (max-width: 640px) { .atlas-code.atlas-code--long { white-space: normal; overflow-wrap: anywhere; font-size: 0.85em; } }
+
+/* Answers about code, without the code */
+.atlas-nocode { max-width: 1240px; margin: 72px auto 0; padding: 0 56px; text-align: center; }
+.atlas-nocode h2 { font-size: 34px; line-height: 1.2; margin: 0 0 14px; border: 0; padding: 0; }
+.atlas-nocode-cols { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin-top: 32px; text-align: left; }
+.atlas-nocode-cols > div { padding: 22px 24px; border: 1px solid var(--vp-c-divider); border-radius: 14px;
+  background: color-mix(in srgb, var(--vp-c-bg-elv) 75%, transparent); }
+.atlas-nocode-cols h3 { margin: 0 0 8px; font-size: 18px; }
+.atlas-nocode-cols p { margin: 0; color: var(--vp-c-text-2); line-height: 1.55; }
+.atlas-nocode-fact { max-width: 860px; margin: 22px auto 0; color: var(--vp-c-text-2); line-height: 1.6; }
+.atlas-nocode-fact b { color: var(--vp-c-text-1); }
+@media (max-width: 900px) {
+  .atlas-nocode { padding: 0 20px; margin-top: 48px; }
+  .atlas-nocode h2 { font-size: 26px; }
+  .atlas-nocode-cols { grid-template-columns: 1fr; }
+}
+.atlas-nocode h2, .atlas-nocode h3 { font-weight: 700; }
+.atlas-nocode-fact a { color: var(--atlas-pink); text-decoration: underline; text-underline-offset: 3px; }

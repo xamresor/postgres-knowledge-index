@@ -9,14 +9,25 @@
 | `graph_affected` | what depends on a symbol, across repositories |
 | `graph_routes` | several ways from A to B, with the routes on the way |
 | `review_context` | a diff: what changed, what depends on it, the routes and screens it reaches, the docs to check |
-| `search` | docs and code by meaning |
+| `search` | docs and code by meaning: the best classes and functions with `file:line`, the source of the best few functions (`functions`, default 2), and the docs with the file to open and the matching lines |
+| `code_grep` | exact text with a regular expression: config keys, SQL, error messages, full lists |
+| `code_read` | lines of one code file, for when the answer needs the code itself |
 | `repo_map` | a first look at a project: what most of the code leans on; with `unused`, dead-code candidates |
 
-Exact text search is the `code-grep` add-on (see Add-ons below), off by default: the server then keeps no copy of
-your code text. Without it, the agent searches exact text in its own checkout with `grep` or `rg`.
+**No checkout needed.** `code_grep` and `code_read` read the code where the server keeps it (a local server: your
+own folders), so a person or an agent with no copy of the repositories still gets answers about the code: a
+support person, an agent debugging a production error from its log, an agent in another repository. On 40
+questions over six repositories of a real system, an agent with no checkout answered through KI as well as an agent
+with the full code and grep (0.95 against 0.945, at 0.84 of the cost), and almost nothing without KI (0.01).
+A server without the checkouts keeps a copy of the code text in Postgres instead: the `code-grep` add-on.
 
-Document text is the `docs-text` add-on (Postgres mode), off by default: `search` then returns path, title and score
-without a snippet, and `docs_get` asks the agent to read the file in its own checkout.
+**How much code a user takes out** is set per user on a shared server ([server](server.md#source-code-access)):
+answers without the source, a daily quota of code lines, an alert on bulk reading.
+
+`docs_get` returns the document: the stored text with the `docs-text` add-on (Postgres mode), else the file read
+from disk at answer time, a PDF or Word file extracted. Each build also writes a map of the code, one page per
+domain (routes and the screens that call them, classes by kind, tables, links to other domains), and indexes the
+documents inside the code folders, so a question in plain words finds the code where nobody wrote docs.
 
 Long answers come in pages with a cursor; `connections` and `problems` show the service map and its gaps.
 
@@ -80,8 +91,10 @@ A few rules that hold for every tool:
 - **`review_context`** takes a diff up to 1 MB (the shared server refuses larger request bodies) or
   `files` up to 1000 items and 200000 lines in all. A diff names at most 1000 files. A larger input
   is refused.
-- **`code_grep`** (add-on `code-grep`, off by default) never shows `.env*` files or `bootstrap/cache/`, with ripgrep or with grep. A file
-  it cannot read adds a note; the matches of the other files stay.
+- **`code_grep` and `code_read`** never show `.env*` files or `bootstrap/cache/`. `code_read` takes a path as
+  the other tools print it (a full path on the server, or `project:path`, with `:line` if you like) and reads
+  only inside the code folders of the projects the caller may see, at most 400 lines a call. A file
+  `code_grep` cannot read adds a note; the matches of the other files stay.
 - **`problems`** under `contracts: own` writes another project that the caller may not see as
   `(hidden)`, as `connections` does. Only the places where a row names a project change: a path or
   a URI that holds the same word (`src/api/users.ts`, `api/v1/users`) stays as it is.

@@ -280,6 +280,20 @@ Around it:
 - **`examples/server/`** — an nginx vhost, and a systemd unit and a crontab for a server without the compose
   stack, with `ki.example.com` placeholders. Behind the stack, only the nginx vhost applies.
 
+## Source code access
+
+Project grants decide **what** a user sees. Three switches decide **how much of the source** leaves the server
+(`bin/code_guard.py`). A local server, with one developer and their own checkout, is never limited.
+
+| Switch | Where | What it does |
+|---|---|---|
+| No source code | the "No source code" box on the Users tab; `contrib/users/plugin.py add sam --no-source`; `"source": false` in a permission webhook answer; `KI_NO_SOURCE=1` for the whole server | no `code_read`, no `code_grep`, no function bodies in `search`. The graph, the routes, the map and the docs still answer: about 0.81 of the answers a user with the code gets, with nothing to copy |
+| `code_lines_per_day` | Settings page, env `KI_CODE_LINES_PER_DAY` (off by default) | lines of code one user may get per day through `code_read`, `code_grep` and function bodies; over it they are refused until 00:00 UTC |
+| `code_files_alert_per_hour` | Settings page, env `KI_CODE_FILES_ALERT` (200 by default) | when one user opens more different code files in one hour: a line in the server log, in `logs/code-alerts.log` and on the Settings page |
+
+These are brakes, not a wall: a user allowed to read a project can read it slowly. They make "copy it all in an
+hour" impossible or visible. Everything an agent reads also goes to its model provider.
+
 ## Review context on pull requests
 
 `review_context` takes a unified diff (or a list of files with lines) and answers what a reviewer asks

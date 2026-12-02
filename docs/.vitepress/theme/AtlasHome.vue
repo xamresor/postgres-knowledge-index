@@ -151,6 +151,40 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
       </figure>
     </section>
 
+    <section class="atlas-nocode" aria-labelledby="atlas-nocode-h">
+      <h2 id="atlas-nocode-h">Answers about code, without the code</h2>
+      <p class="atlas-why-lead">
+        KI reads the code on its own server. Whoever asks needs no copy of the repositories:
+        a person, or an agent that has only a log in front of it.
+      </p>
+      <div class="atlas-nocode-cols">
+        <div>
+          <h3>Agents that debug</h3>
+          <p>An agent looking at a production error sees the stack trace, not the repositories. KI tells it what
+            the failing method does, who calls it and which screen sent the request.</p>
+        </div>
+        <div>
+          <h3>Support and product people</h3>
+          <p>Ask in plain words: where is this rule, what happens when a customer does this. They
+            need no checkout and no developer to ask.</p>
+        </div>
+        <div>
+          <h3>Agents in another repository</h3>
+          <p>A frontend agent learns the API it calls. A service learns the contracts of its neighbours.</p>
+        </div>
+      </div>
+      <p class="atlas-nocode-fact">
+        Measured on 40 questions over six repositories of a real system: an agent with no checkout answered through
+        KI as well as an agent with the full code and grep (0.95 against 0.945) at 0.84 of the cost. Without KI it
+        answered almost nothing.
+      </p>
+      <p class="atlas-nocode-fact">
+        <b>You decide how much code leaves.</b> Per user: answers without the source code (about 0.81 of the answers,
+        nothing to copy), a daily quota of code lines, an alert when someone reads hundreds of files in an hour.
+        <a :href="withBase('/server#source-code-access')">How it works</a>.
+      </p>
+    </section>
+
     <section class="atlas-stack" aria-labelledby="atlas-stack-h">
       <h2 id="atlas-stack-h">Two ways to install</h2>
       <div class="atlas-stack-cols">
