@@ -128,7 +128,10 @@ def load_projects(cfg=None) -> dict[str, list[str]]:
 
 
 def _has_docs(name: str, cfg=None) -> bool:
-    return any(b.get("name") == name and "docs" in b for b in _project_blocks(cfg))
+    """A docs root, or pages the build wrote for the project: its map (bin/project_map.py) or the documents
+    found in its code folders (staged as ki-in-code/ next to the map)."""
+    return (any(b.get("name") == name and "docs" in b for b in _project_blocks(cfg))
+            or os.path.isdir(os.path.join(KI, "map", name)))
 
 
 def projects_for_dir(cwd: str, projects: dict[str, list[str]]) -> list[str]:
@@ -605,9 +608,9 @@ def code_grep(args: dict, allowed: set[str] | None) -> str:
         raise ToolError("code_grep: 'pattern' must be 1-500 characters")
     projects, label, _ = scope_projects({**args, "project": args.get("project") or "all"}, allowed)
     names = sorted(PROJECTS) if projects is None else sorted(projects)
-    if pg_backend.on():
+    if pg_backend.on() and addons.on("code-grep"):
         return _code_grep_pg(args, pattern, names, label)
-    roots = code_roots(names)
+    roots = code_roots(names)   # the code on this machine (a local server, or a shared one that keeps it)
     if not roots:
         return f"[projects: {label}]\n\n(no indexed code for these projects)"
     limit = max(1, min(int(args.get("limit") or 50), GREP_MAX))
@@ -663,6 +666,64 @@ def code_grep(args: dict, allowed: set[str] | None) -> str:
         return f"[projects: {label}]\n\n(no matches)"
     more = f"\n\n(stopped at {limit} lines: raise 'limit' or narrow the pattern)" if len(lines) >= limit else ""
     return f"[projects: {label}]\n\n" + "\n".join(lines) + more
+
+
+READ_MAX, READ_LINE_MAX = 400, 400
+
+
+def code_read(args: dict, allowed: set[str] | None) -> str:
+    """Lines of one file of the indexed code, read where it lives. Only the code folders of the projects
+    the caller may see; never a file code_grep hides (.env, Laravel's generated caches) or one the build
+    leaves out."""
+    import project_files  # noqa: PLC0415
+    want = str(args["path"]).strip()
+    m = re.match(r"^(\S+?):(\d+)(?:-\d+)?$", want)
+    if m and not os.path.isabs(want):           # a path with its line, as the answers write it
+        want, args = m.group(1), {**args, "line": args.get("line") or int(m.group(2))}
+    m = re.match(r"^(.*\.\w+):(\d+)(?:-\d+)?$", want)
+    if m and os.path.isabs(want):
+        want, args = m.group(1), {**args, "line": args.get("line") or int(m.group(2))}
+    names = sorted(PROJECTS) if allowed is None else sorted(set(PROJECTS) & set(allowed))
+    proj, rest = (want.split(":", 1) + [""])[:2] if not os.path.isabs(want) and ":" in want else (None, want)
+    found = None
+    for name, folders in code_roots(names).items():
+        if proj and name != proj:
+            continue
+        for base, folder in folders:
+            real = os.path.realpath(folder)
+            if os.path.isabs(rest):
+                cands = [rest]
+            else:
+                cands = [os.path.join(folder, rest)]
+                if base and (rest == base or rest.startswith(base + "/")):
+                    cands.insert(0, os.path.join(os.path.dirname(folder.rstrip("/")), rest))
+            for c in cands:
+                path = os.path.realpath(c)
+                rel = os.path.relpath(path, real)
+                if path.startswith(real + os.sep) and os.path.isfile(path) and not _grep_hidden(rel) \
+                        and not project_files.excluded(rel.split("/")):
+                    found = path
+                    break
+            if found:
+                break
+        if found:
+            break
+    if not found:
+        return f"(no such file in the indexed code you may see: {want})"
+    start = max(1, int(args.get("line") or 1))
+    count = max(1, min(int(args.get("lines") or 80), READ_MAX))
+    out, last = [], start - 1
+    with open(found, encoding="utf-8", errors="replace") as f:
+        for n, text in enumerate(f, 1):
+            if n < start:
+                continue
+            if n >= start + count:
+                out.append(f"... (more below: line {n})")
+                break
+            text = text.rstrip("\n")
+            out.append(f"{n}| {text[:READ_LINE_MAX]}{'…' if len(text) > READ_LINE_MAX else ''}")
+            last = n
+    return f"{found}:{start}-{last}\n" + "\n".join(out)
 
 
 def _code_grep_pg(args: dict, pattern: str, names: list[str], label: str) -> str:
@@ -870,6 +931,7 @@ def review_context(args: dict, allowed: set[str] | None) -> str:
 
 AMBIGUOUS_MAX = 3   # a name matching several symbols is answered for this many of them
 CODE_BUDGET, CODE_BUDGET_MAX = 1800, 8000
+PG_CODE_BUDGET = 1500   # Postgres mode, tokens (~6000 characters): symbols, two function bodies, connections
 # graphify's own advice names CLI options and tools this server does not have.
 _CLI_HINT = re.compile(r"Narrow with context_filter=\[[^\]]*\] or use get_node for a specific symbol")
 
@@ -964,32 +1026,29 @@ RUN_JOBS = threading.BoundedSemaphore(int(os.environ.get("KI_MAX_RUN_JOBS", "2")
 # One list, published by both adapters.
 TOOLS = [
     {"name": "search",
-     "description": "Search the knowledge base. `domain` picks what is searched: docs (qmd hybrid "
-                    "vector+keyword), code (semantic subgraph from the merged cross-repo graph), or "
-                    "both. Old names an alias table knows about are expanded to their canonical form "
-                    "before the query runs.",
+     "description": "A free question in plain words. Docs: the best documents with their file and "
+                    "matching lines (written docs, PDFs, and a code map per domain). Code: the best "
+                    "matching classes and functions with file:line, the source of the best functions, "
+                    "and their callers and callees.",
      "inputSchema": {"type": "object", "properties": {
          "q": {"type": "string", "description": "the question or terms"},
          "domain": {"type": "string", "enum": ["docs", "code", "both"],
                     "description": "what to search (default: both)"},
          "project": {"type": "string",
-                     "description": "which project(s) to search (docs and code) — a name from ki.projects.toml, "
-                                    "several comma-separated, or 'all'. Default: the project(s) of the "
-                                    "session's working directory, else all; an empty scoped search "
-                                    "widens to all by itself"},
-         "scope": {"type": "string", "description": "raw qmd collection to search instead (overrides project)"},
-         "mode": {"type": "string", "enum": ["auto", "lex", "vec", "hybrid"],
-                  "description": "docs retrieval mode; auto = hybrid with a keyword fallback"},
-         "limit": {"type": "integer", "description": "max results (docs), 1-50; more documents: raise it"},
-         "min_score": {"type": "number", "description": "drop docs results below this score"},
-         "expand_aliases": {"type": "boolean", "description": "apply the alias table (default true)"},
-         "explain": {"type": "boolean", "description": "include retrieval score traces"},
+                     "description": "project name(s), comma-separated, or 'all' (default: the session's, "
+                                    "widening to all when nothing is found)"},
+         "scope": {"type": "string", "description": "one doc collection instead of project"},
+         "mode": {"type": "string", "enum": ["auto", "lex", "vec", "hybrid"], "description": "docs: retrieval mode"},
+         "limit": {"type": "integer", "description": "docs: how many (1-50)"},
+         "min_score": {"type": "number", "description": "docs: drop hits below this score"},
+         "expand_aliases": {"type": "boolean", "description": "expand old names (default true)"},
+         "explain": {"type": "boolean", "description": "add score traces"},
          "refuse": {"type": "boolean",
-                    "description": "docs: grade the first hit; when it holds too little of the question's "
-                                   "words, try a keyword-only search, then answer 'not found' and mark the "
-                                   "nearest hits as weak (default true; false = always the nearest hits)"},
-         "budget": {"type": "integer", "description": "code: answer size in tokens (default 1800, "
-                                                     "max 8000); raise it when the result says it was truncated"}},
+                    "description": "docs: say 'not found' when the best hit holds too few of the words (default true)"},
+         "budget": {"type": "integer", "description": "code: answer size in tokens (default 1500, "
+                                                     "max 8000); raise it when the result says it was truncated"},
+         "functions": {"type": "integer", "description": "code: show the source of this many best matching "
+                                                        "functions/methods (default 2, max 5, 0 = none)"}},
          "required": ["q"]}},
     {"name": "graph_path",
      "description": "The one best path between two symbols/files in the code graph: calls and HTTP "
@@ -1032,6 +1091,14 @@ TOOLS = [
          "project": {"type": "string", "description": "limit to these project(s): a name, several "
                                                      "comma-separated, or 'all'. Default: all the caller may see"}},
                      "required": ["pattern"]}},
+    {"name": "code_read",
+     "description": "Read lines of a code file, for when the answer needs the code itself: a path as the "
+                    "other tools give it (a full path on this machine, or project:path), from `line`.",
+     "inputSchema": {"type": "object", "properties": {
+         "path": {"type": "string"},
+         "line": {"type": "integer", "description": "first line (default 1)"},
+         "lines": {"type": "integer", "description": f"how many lines (default 80, max {READ_MAX})"}},
+                     "required": ["path"]}},
     {"name": "review_context",
      "description": "Review a change: pass a unified diff (git diff base...head) or a list of files. "
                     "Answers which classes and methods changed, what depends on them in this and other "
@@ -1094,8 +1161,9 @@ TOOLS = [
     {"name": "contracts_search",
      "description": "Search the HTTP contracts between the services: API routes with their "
                     "controller action and middleware, plus the frontend call sites of each route "
-                    "and the contract docs that name it. Every word must match the method, URI, "
-                    "route name, action or middleware, e.g. 'POST v2/users', 'UserController'. "
+                    "and the contract docs that name it. Best with words of the method, URI, route name, action or "
+                    "middleware, e.g. 'POST v2/users', 'UserController'; when no route holds every word, the "
+                    "routes of the controllers that match the words by name and by the docs are shown. "
                     "Covers every project under the default setting `contracts: all`; with "
                     "`contracts: own` a caller limited to some projects sees only the routes that "
                     "touch them.",
@@ -1138,21 +1206,16 @@ except Exception as _e:  # noqa: BLE001 — a broken plugin never takes the core
 for _t in TOOLS:
     if _t["name"] not in UNPAGED:
         _t["inputSchema"].setdefault("properties", {})["page"] = {
-            "type": "integer", "description": "page of a long answer, 1-based (default 1); an answer "
-                                              "with more says so at its end"}
+            "type": "integer", "description": "page of a long answer (default 1)"}
         _t["inputSchema"]["properties"]["cursor"] = {
-            "type": "string", "description": "the cursor a long answer ends with: alone it gives the "
-                                             "next page of that same answer (kept 10 minutes); add "
-                                             "`page` to jump. Other arguments are not needed again"}
+            "type": "string", "description": "the cursor a long answer ends with: alone, the next page"}
         _t["inputSchema"]["properties"]["page_length"] = {
-            "type": "integer", "description": f"characters per page (default {PAGE_CHARS}, "
-                                              f"{PAGE_MIN}-{PAGE_MAX}); for search it also sets the code "
-                                              "budget when `budget` is not given"}
+            "type": "integer", "description": f"characters per page ({PAGE_MIN}-{PAGE_MAX}, default {PAGE_CHARS})"}
 # The values a missing optional argument takes, written into the schemas so a client shows and
 # pre-fills them. `project` has none to write: without it the session's projects are used.
 DEFAULTS = {
     "search": {"domain": "both", "mode": "auto", "limit": 5, "expand_aliases": True, "explain": False,
-               "refuse": True, "budget": CODE_BUDGET},
+               "refuse": True, "budget": PG_CODE_BUDGET if pg_backend.on() else CODE_BUDGET, "functions": 2},
     "graph_routes": {"k": 3, "project": "all"},
     "graph_path": {"project": "all"},
 }
@@ -1169,13 +1232,27 @@ TOOLS_BY_NAME = {t["name"]: t for t in TOOLS}
 # Claude Code shows a tool with this mark from the start instead of behind its tool search, which cost a
 # turn in most runs of an A/B test (2026-11-30). Only the tools that answer most questions: each one marked
 # is in the context of every turn.
-ALWAYS_LOAD = ("graph_affected", "contracts_search", "graph_explain", "search")
+ALWAYS_LOAD = ("graph_affected", "contracts_search", "graph_explain", "search", "code_grep", "code_read")
+# Tools that read the code where it lives. On a machine that has the code (a local server, a shared one
+# that keeps its checkouts) they work without an add-on; the add-on `code-grep` instead keeps a copy of
+# the code text in Postgres for a server without the checkouts.
+DISK_TOOLS = {"code_grep", "code_read"}
+
+
+def _local_code() -> bool:
+    return bool(code_roots(sorted(PROJECTS)))
+
+
+def tool_on(name: str) -> bool:
+    if name in DISK_TOOLS:
+        return (name == "code_grep" and addons.on("code-grep")) or _local_code()
+    return addons.tool_on(name)
 
 
 def tools() -> list[dict]:
     """The tools this server publishes: the core ones and those of the add-ons that are on."""
     return [({**t, "_meta": {**(t.get("_meta") or {}), "anthropic/alwaysLoad": True}}
-             if t["name"] in ALWAYS_LOAD else t) for t in TOOLS if addons.tool_on(t["name"])]
+             if t["name"] in ALWAYS_LOAD else t) for t in TOOLS if tool_on(t["name"])]
 
 _JSON_TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool,
                "object": dict, "array": list}
@@ -1515,7 +1592,7 @@ def _qmd_cmd(args: dict, query: str) -> list[str]:
     return ["qmd", *cmd]
 
 
-def search_docs(args: dict, allowed: set[str] | None = None) -> str:
+def search_docs(args: dict, allowed: set[str] | None = None, paths: bool = True) -> str:
     """Docs half of `search`. Alias expansion happens on the raw query, before qmd stems it.
 
     With `allowed`, the caller's own collections are searched by name (`-c`), and (with the setting
@@ -1534,6 +1611,8 @@ def search_docs(args: dict, allowed: set[str] | None = None) -> str:
         # other words than its answer): a grade by shared words would turn every such answer away
         out = _judge(args, q, out, lambda extra: _docs_scoped({**args, **extra}, q, allowed)[1], allowed,
                      words_only=pg_backend.on() and not _pg_keywords_counted())
+    if paths:
+        out = _doc_paths(out, q)
     return note + head + out
 
 
@@ -1784,8 +1863,220 @@ def _docs_once(args: dict, q: str) -> str:
 def search_code(args: dict, allowed: set[str] | None = None) -> str:
     """Code half of `search`: a scoped subgraph for the question. A plugin may add to it (the paid
     add-on `datadict`: the tables whose meaning matches the question come first)."""
-    out = graph_call(["graphify", "query", args["q"]], args, allowed)
+    out = _search_code_pg(args, allowed) if pg_backend.on() else None
+    if out is None:
+        out = graph_call(["graphify", "query", args["q"]], args, allowed)
     return _plugin_answer("search_code", args, allowed, out)
+
+
+DOC_BRIDGE = int(os.environ.get("KI_DOC_BRIDGE", "5"))   # docs read per code search; 0 = off
+_DOC_HIT = re.compile(r"^qmd://([^/\s]+)/(\S+?):\d+")
+
+
+DOC_FORMATS = (".md", ".pdf", ".docx", ".odt", ".rtf", ".rst", ".adoc")
+_HANDLES: dict[str, dict[str, str]] = {}
+
+
+def _handles(root: str, docs_only: bool) -> dict[str, str]:
+    """Indexed path -> file under `root`. The doc index names a file by its handelized path (qmd's rule:
+    `releases/7.26.10.3/x.md` -> `releases/7-26-10-3/x.md`, `a b.pdf` staged as `a b.pdf.md` -> `a-b-pdf.md`)."""
+    import pg_docs  # noqa: PLC0415
+    out: dict[str, str] = {}
+    for d, subs, files in os.walk(root):
+        subs[:] = [x for x in subs if x not in ("node_modules", "vendor", ".git", "dist", "build")]
+        for f in files:
+            if docs_only and not f.lower().endswith(DOC_FORMATS):
+                continue
+            rel = os.path.relpath(os.path.join(d, f), root)
+            for key in ((rel,) if rel.lower().endswith(".md") else (rel + ".md", rel)):
+                try:
+                    out.setdefault(pg_docs.handelize(key), os.path.join(d, f))
+                except ValueError:
+                    pass
+    return out
+
+
+def _doc_file(coll: str, rel: str) -> str | None:
+    """The file on disk behind a doc hit `qmd://<coll>/<rel>`, or None. The index keeps no doc text, so
+    the server reads the file: from the docs root; `ki-map/...` from the project map the build wrote;
+    `ki-in-code/<n>-<folder>/...` from the n-th code folder. An extracted document is named by its
+    source (`x.pdf`). Never a path outside its root."""
+    if not coll.startswith(COLLECTION + "-"):
+        return None
+    name = coll[len(COLLECTION) + 1:]
+    block = next((b for b in _project_blocks() if b.get("name") == name), None)
+    docs_only = False
+    if rel.startswith("ki-map/"):
+        root, rest = os.path.join(KI, "map", name), rel[len("ki-map/"):]
+    elif rel.startswith("ki-in-code/"):
+        head, _, rest = rel[len("ki-in-code/"):].partition("/")
+        num = head.split("-", 1)[0]
+        code = (block or {}).get("code")
+        code = [code] if isinstance(code, str) else (code or [])
+        if not num.isdigit() or not 1 <= int(num) <= len(code):
+            return None
+        root, docs_only = code[int(num) - 1], True
+    else:
+        root, rest = (block or {}).get("docs"), rel
+    if not isinstance(root, str) or not os.path.isdir(root):
+        return None
+    base = os.path.realpath(root)
+    path = os.path.realpath(os.path.join(base, rest))
+    if not os.path.isfile(path):
+        key = f"{base}|{docs_only}"
+        if rest not in _HANDLES.get(key, {}):
+            _HANDLES[key] = _handles(base, docs_only)   # built once, again when a file is new
+        found = _HANDLES[key].get(rest)
+        path = os.path.realpath(found) if found else ""
+    if not path.startswith(base + os.sep) or not os.path.isfile(path):
+        return None
+    return path
+
+
+_EXTRACT_CACHE: dict[str, tuple[float, str]] = {}
+
+
+def _read_doc(path: str, limit: int = 200_000) -> str | None:
+    """The text of a doc file at answer time. A PDF or office file is extracted again (bin/extract, the
+    parser the build used), and the text is kept in memory per file and mtime; the index stores none."""
+    if path.lower().endswith((".pdf", ".docx", ".odt", ".rtf", ".epub")):
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            return None
+        hit = _EXTRACT_CACHE.get(path)
+        if hit and hit[0] == mtime:
+            return hit[1][:limit]
+        try:
+            out = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "extract"), path], capture_output=True,
+                                 text=True, timeout=60).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if len(_EXTRACT_CACHE) > 64:
+            _EXTRACT_CACHE.clear()
+        _EXTRACT_CACHE[path] = (mtime, out)
+        return out[:limit] or None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read(limit)
+    except OSError:
+        return None
+
+
+DOC_SNIPPET_LINES, DOC_LINE_MAX = 2, 200
+
+
+def _doc_paths(out: str, q: str) -> str:
+    """Under each doc hit: the file to open and the lines that hold most of the question's words. The
+    index holds no text, so without this a hit was a title the agent had to find on disk itself."""
+    import code_search  # noqa: PLC0415
+    qw = set(code_search.query_words(q))
+    lines = []
+    for line in out.splitlines():
+        lines.append(line)
+        m = _DOC_HIT.match(line.strip())
+        if not m:
+            continue
+        path = _doc_file(m.group(1), m.group(2))
+        if not path:
+            continue
+        lines.append(f"File: {path}")
+        text = _read_doc(path)
+        if not text or not qw:
+            continue
+        rows = text.splitlines()
+        skip = 0
+        if rows and rows[0].strip() == "---":     # the provenance header of an extracted file
+            skip = next((i + 1 for i in range(1, len(rows)) if rows[i].strip() == "---"), 0)
+        extracted = not path.lower().endswith(".md")
+        best = []
+        for n, t in enumerate(rows[skip:], skip + 1):
+            k = len(qw & set(code_search.words(t)))
+            if k:
+                best.append((-k, n, t.strip()))
+        for _, n, t in sorted(sorted(best)[:DOC_SNIPPET_LINES], key=lambda x: x[1]):
+            mark = "~" if extracted else f"{n}:"     # an extracted text has no line numbers of the file
+            lines.append(f"  {mark} {t[:DOC_LINE_MAX]}{'…' if len(t) > DOC_LINE_MAX else ''}")
+    return "\n".join(lines)
+
+
+def _doc_texts(q: str, allowed: set[str] | None) -> list[str]:
+    """The text of the best docs for `q`, in rank order, read from disk (the server keeps no doc text):
+    docs folder, project map, documents in the code folders. The docs search already checked the
+    caller may see each hit."""
+    if DOC_BRIDGE <= 0:
+        return []
+    try:
+        found = search_docs({"q": q, "limit": DOC_BRIDGE}, allowed, paths=False)
+    except ToolError:
+        return []
+    texts = []
+    for line in found.splitlines():
+        m = _DOC_HIT.match(line.strip())
+        path = _doc_file(m.group(1), m.group(2)) if m else None
+        text = _read_doc(path) if path else None
+        if text:
+            texts.append(text)
+    return texts
+
+
+CONTRACT_CONTROLLERS, CONTRACT_PER_CONTROLLER = 3, 8
+
+
+def _contracts_by_meaning(q: str, allowed: set[str] | None, view) -> str | None:
+    """contracts_search when no route holds every word: agents ask in people's words ("roadworthy
+    certificate") and routes use code names (`inspection-certificates`). The controllers that best match
+    the words, by name and by the names the best docs use (bin/code_search.py), stand in for the words;
+    their routes are shown with a note. None when no controller matches."""
+    import code_search  # noqa: PLC0415
+    idx = pg_backend._cached("code_search", code_search.build_index)
+    scope = None if _full(allowed) else set(allowed)
+    seeds = code_search.doc_seeds(idx, _doc_texts(q, allowed), scope)
+    names: list[str] = []
+    for _, r in code_search.rank(idx, q, scope, seeds):
+        label = r["label"].strip().removesuffix(".php")
+        if r["type"] in ("controller", "class", "file") and label.endswith("Controller") and label not in names:
+            names.append(label)
+            if len(names) >= CONTRACT_CONTROLLERS:
+                break
+    parts = []
+    for n in names:
+        out = _index(contracts.contracts_search, n, None, CONTRACT_PER_CONTROLLER, None, view)
+        if out != contracts.NO_MATCH:
+            parts.append(f"### {n}\n{out}")
+    if not parts:
+        return None
+    return (f"(no route holds every word of '{q}'; the routes of the controllers that best match these "
+            "words by name and by the project docs:)\n\n" + "\n\n".join(parts))
+
+
+def _int_arg(args: dict, key: str, default: int) -> int:
+    try:
+        return int(args.get(key, default))
+    except (TypeError, ValueError):
+        raise ToolError(f"'{key}' must be a number") from None
+
+
+def _search_code_pg(args: dict, allowed: set[str] | None) -> str:
+    """search_code in Postgres mode: symbols ranked by the question's words (bin/code_search.py), not
+    graphify's walk from every word. A session scope that finds nothing widens to everything allowed."""
+    import code_search  # noqa: PLC0415
+    projects, label, auto = scope_projects(args, allowed)
+    idx = pg_backend._cached("code_search", code_search.build_index)
+    names = sorted({r["project"] for r in idx["rows"]})
+    roots = code_roots(names)
+    docs = _doc_texts(args["q"], allowed)
+    with _Job(GRAPH_JOBS, "graph"), pg_backend.conn() as db:
+        build = pg_backend.graph_build()
+        more = {"docs": docs, "functions": _int_arg(args, "functions", code_search.FUNCTIONS),
+                "budget": 4 * max(300, min(int(args.get("budget") or PG_CODE_BUDGET), CODE_BUDGET_MAX))}
+        out = code_search.search(db, build, idx, args["q"], projects, roots, **more)
+        if out is None and auto:
+            wide = None if _full(allowed) else set(allowed)
+            out = code_search.search(db, build, idx, args["q"], wide, roots, **more)
+            label = "all" if wide is None else ", ".join(sorted(wide))
+    return f"[projects: {label}]\n\n" + (out or "(no symbol matches these words: try other words, "
+                                          "or code_grep for exact text)")
 
 
 def _explain(args: dict, allowed: set[str] | None) -> str:
@@ -1842,7 +2133,12 @@ def search(args: dict, allowed: set[str] | None = None) -> str:
         # each half runs in a copy of this context: a run_code program's slot deadline goes along
         docs = pool.submit(contextvars.copy_context().run, search_docs, args, allowed)
         code = pool.submit(contextvars.copy_context().run, search_code, args, allowed)
-        return f"=== docs ===\n{docs.result()}\n\n=== code ===\n{code.result()}"
+        d, c = docs.result(), code.result()
+        if any(line.startswith(docs_grade.REFUSED_MARK) for line in d.splitlines()[:4]):
+            # no document answers it: the code half comes first, so a weak docs half is not read as
+            # "nothing found" (an A/B run with Haiku went to Grep after such answers, 2026-12-02)
+            return f"=== code ===\n{c}\n\n=== docs (no document answers this well; nearest hits) ===\n{d}"
+        return f"=== docs ===\n{d}\n\n=== code ===\n{c}"
 
 
 def graph_for(allowed: set[str] | None) -> str:
@@ -1881,12 +2177,17 @@ def docs_get(path: str, allowed: set[str] | None = None) -> str:
             out = f"(error: {e})"
     else:
         out = run(["qmd", "get", path], cwd=KI, timeout=TIMEOUT_DOCS)
-    if allowed is None:
-        return out
     # qmd resolves ids and partial paths fuzzily, so check the resolved path in the answer's first
     # line, not the argument. Same answer for "missing" and "not allowed": no existence leak.
-    if not access.doc_allowed(out.lstrip().split("\n", 1)[0], allowed):
+    if allowed is not None and not access.doc_allowed(out.lstrip().split("\n", 1)[0], allowed):
         return "(document not found in your projects)"
+    if "the server keeps no document text" in out:
+        # no text in the index: read the file where it lives (docs folder, project map, code folder)
+        m = _DOC_HIT.match(out.lstrip().split()[0] + ":1")
+        path = _doc_file(m.group(1), m.group(2)) if m else None
+        text = _read_doc(path, MAX_OUT) if path else None
+        if text:
+            return f"{out.lstrip().split()[0]}\nFile: {path}\n---\n\n{text}"[:MAX_OUT]
     return out
 
 
@@ -1945,7 +2246,9 @@ def _call_tool(name: str, args: dict, allowed: set[str] | None = None, caller: s
     `allowed` = the projects the caller may see; None = everything (local use). `caller` names who
     asks (the shared server's user): a cursor is only valid for the caller and the projects that made it."""
     args = dict(args or {})
-    if name in TOOLS_BY_NAME and not addons.tool_on(name):
+    if name in TOOLS_BY_NAME and not tool_on(name):
+        if name not in addons.TOOLS:
+            raise ToolError(f"unknown tool: {name} (the code is not on this server)")
         raise ToolError(f"unknown tool: {name} (the '{addons.TOOLS[name]}' add-on is off: ki addon install "
                         f"{addons.TOOLS[name]})")
     validate(name, args, require=not args.get("cursor"))  # a cursor stands for the original arguments
@@ -2314,8 +2617,14 @@ def _dispatch(name: str, args: dict, allowed: set[str] | None) -> str:
         return graph_call(["graphify", "affected", args["symbol"]], args, allowed, args["symbol"])
     if name == "docs_get":
         return docs_get(args["path"], allowed)
+    if name == "code_read":
+        return code_read(args, allowed)
     if name == "contracts_search":
-        return _index(contracts.contracts_search, args["query"], None, 100_000, None, _contract_view(allowed))
+        view = _contract_view(allowed)
+        out = _index(contracts.contracts_search, args["query"], None, 100_000, None, view)
+        if out == contracts.NO_MATCH and pg_backend.on():
+            return _contracts_by_meaning(args["query"], allowed, view) or out
+        return out
     if name == "connections":
         return _index(contracts.connections, args.get("service", ""), None, _contract_view(allowed))
     if name == "problems":

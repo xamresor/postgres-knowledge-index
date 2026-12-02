@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""`PreToolUse` hook that makes the `ki` Code Knowledge Base the first search tool of a session.
+"""Hook that makes the `ki` Code Knowledge Base the first search tool of a session.
 
-Copy this into `.claude/hooks/` and wire it in `.claude/settings.json` with the matcher
-`Grep|Glob|Agent|Task` (see docs/install.md, "Make ki the first search tool").
+Copy this into `.claude/hooks/` and wire it in `.claude/settings.json` for `PostToolUse` (soft mode, the
+default) and `PreToolUse` (hard mode) with the matcher `Grep|Glob|Agent|Task` (see docs/install.md,
+"Make ki the first search tool"). One script serves both events; each mode acts on its own event only.
 
 Why it exists: a rule in CLAUDE.md and a reminder are advice, and an agent that judges a search
-"trivial" goes to Grep anyway. This hook refuses a search (a Grep or Glob sweep, a search sub-agent)
-until the session calls a `ki` tool once. After that call, also a failed one, it refuses nothing.
+"trivial" goes to Grep anyway. While the session has not called a `ki` tool:
+  * soft (default): the search runs, and its result carries a note that names the ki tool to use. An
+    agent often sends ki and Grep in one turn; a refusal then cost a wasted call (29 in 54 runs of the
+    2026-12-01 bench), a note costs nothing.
+  * hard (`KI_GUARD=hard`): the search is refused until the first ki call.
+After one ki call, also a failed one, it does nothing.
 
 It lets through, always:
   * a call that is not a search: Grep in one known file, Glob without a wildcard, an agent that is not
@@ -23,7 +28,7 @@ writes the names of the deferred tools into the transcript at the start of every
 Not covered: `grep`, `rg` and `find` through the Bash tool.
 
 Environment:
-  KI_GUARD=off          switch the guard off
+  KI_GUARD=soft|hard|off  soft (default): a note after the search; hard: refuse the search; off: nothing
   KI_GUARD_SERVER=name  the name of the MCP server (default `ki`, tools `mcp__ki__*`; the old name `kb`,
                         tools `mcp__kb__*`, counts too, unless a name is given)
   KI_GUARD_PATHS=a:b    guard only sessions that run under one of these folders (default: everywhere)
@@ -138,8 +143,25 @@ def guarded(cwd: str) -> bool:
                for p in paths)
 
 
+def mode() -> str:
+    """soft (default), hard, or off."""
+    m = _env("GUARD").lower()
+    if m in ("off", "0", "false", "no"):
+        return "off"
+    if m in ("hard", "on", "deny", "1", "true", "yes"):
+        return "hard"
+    return "soft"
+
+
+NOTE = (f"Note from the ki guard: this session has not asked the `{SERVER}` Code Knowledge Base yet. For the next "
+        "search pick the ki tool by the question: graph_affected for who calls X or what breaks, contracts_search "
+        "for an endpoint (plain words work), graph_explain for a symbol, search for how something works. Its "
+        "answers give file:line with the code line, so they need no grep to confirm.")
+
+
 def refuses(payload: dict) -> bool:
-    if _env("GUARD").lower() in ("off", "0", "false", "no"):
+    """Is this a search that the guard acts on (the session has not used ki yet)?"""
+    if mode() == "off":
         return False
     if payload.get("agent_id"):
         return False
@@ -161,12 +183,17 @@ def main() -> int:
         refuse = isinstance(payload, dict) and refuses(payload)
     except Exception:
         return 0
-    if refuse:
+    if not refuse:
+        return 0
+    event = str(payload.get("hook_event_name") or "PreToolUse")
+    if mode() == "hard" and event == "PreToolUse":
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
             "permissionDecisionReason": REASON,
         }}))
+    elif mode() == "soft" and event == "PostToolUse":
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": NOTE}}))
     return 0
 
 

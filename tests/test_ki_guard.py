@@ -46,7 +46,8 @@ class GuardTest(unittest.TestCase):
                   **extra) -> dict | None:
         payload = {"hook_event_name": "PreToolUse", "cwd": self.cwd, "transcript_path": transcript,
                    "tool_name": tool, "tool_input": tool_input, **extra}
-        full_env = {"PATH": os.environ.get("PATH", ""), "HOME": self.home, **(env or {})}
+        # the checks below are of the hard mode (a refusal before the search); the soft one has its own tests
+        full_env = {"PATH": os.environ.get("PATH", ""), "HOME": self.home, "KI_GUARD": "hard", **(env or {})}
         out = subprocess.run([sys.executable, GUARD], input=json.dumps(payload), capture_output=True, text=True,
                              env=full_env, check=True).stdout
         return json.loads(out) if out.strip() else None
@@ -125,6 +126,26 @@ class GuardTest(unittest.TestCase):
         self.assertIsNone(self.run_guard("Grep", {"pattern": "Order"}, None))
         out = subprocess.run([sys.executable, GUARD], input="not json", capture_output=True, text=True)
         self.assertEqual((out.returncode, out.stdout), (0, ""))
+
+    def test_soft_by_default_a_note_after_the_search_and_no_refusal(self):
+        t = self.transcript(DEFERRED)
+        soft = {"KI_GUARD": ""}
+        self.assertIsNone(self.run_guard("Grep", {"pattern": "Order"}, t, env=soft))          # before: let through
+        after = self.run_guard("Grep", {"pattern": "Order"}, t, env=soft, hook_event_name="PostToolUse")
+        out = after["hookSpecificOutput"]
+        self.assertEqual(out["hookEventName"], "PostToolUse")
+        self.assertIn("graph_affected", out["additionalContext"])
+        self.assertNotIn("permissionDecision", out)
+
+    def test_soft_says_nothing_once_ki_was_called(self):
+        t = self.transcript(DEFERRED, {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "mcp__ki__search", "input": {"q": "orders"}}]}})
+        self.assertIsNone(self.run_guard("Grep", {"pattern": "Order"}, t, env={"KI_GUARD": ""},
+                                         hook_event_name="PostToolUse"))
+
+    def test_hard_mode_adds_no_note_after_the_search(self):
+        t = self.transcript(DEFERRED)
+        self.assertIsNone(self.run_guard("Grep", {"pattern": "Order"}, t, hook_event_name="PostToolUse"))
 
 
 if __name__ == "__main__":

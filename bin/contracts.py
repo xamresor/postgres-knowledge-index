@@ -230,6 +230,19 @@ def _write_atomic(obj, dst: str) -> None:
 
 
 # --------------------------------------------------------------------------- contracts
+WILD_MAX = 4   # the same limit as bin/link_http.py
+
+
+def _reaches(call: str, uri: str) -> bool:
+    """A call URL with `{}` segments reaches this route: same segments, `{}` on either side matching
+    any one, after a prefix of base segments (`api`, `v1`) the frontend leaves out."""
+    c, u = call.split("/"), uri.split("/")
+    extra = len(u) - len(c)
+    if extra < 0 or not all(re.fullmatch(r"api|v\d+", x) for x in u[:extra]):
+        return False
+    return all(a == b or a == "{}" or b == "{}" for a, b in zip(c, u[extra:]))
+
+
 def build_contracts(g: dict, routes: dict[str, list[dict]]) -> list[dict]:
     """One entry per route of every route table, with the frontend call sites taken from the
     `http_request` edges of graph `g`. `routes` maps a project name to its `route:list` rows."""
@@ -250,18 +263,25 @@ def build_contracts(g: dict, routes: dict[str, list[dict]]) -> list[dict]:
         for r in rows:
             for v in str(r.get("method") or "").split("|"):
                 by_verb.setdefault(v.upper(), []).append(norm_uri(str(r.get("uri") or "")))
-    target: dict[tuple[str, str], str] = {}
+    target: dict[tuple[str, str], list[str]] = {}
     for verb, call in callers:
         uris = by_verb.get(verb, [])
         if call in uris:
-            target[(verb, call)] = call
+            target[(verb, call)] = [call]
         else:
             cands = sorted((u for u in uris if call and u.endswith("/" + call)), key=len)
             if cands:
-                target[(verb, call)] = cands[0]
+                target[(verb, call)] = cands[:1]
+            elif "{}" in call.split("/"):
+                # a variable segment in the call's URL (`customers/${id}/${kind}/deleted`): every route
+                # it can reach, as link_http.match_routes drew the edges
+                wild = sorted({u for u in uris if _reaches(call, u)})
+                if 0 < len(wild) <= WILD_MAX:
+                    target[(verb, call)] = wild
     attached: dict[tuple[str, str], set[tuple[str, str]]] = {}
-    for key, uri in target.items():
-        attached.setdefault((key[0], uri), set()).update(callers[key])
+    for key, uris_ in target.items():
+        for uri in uris_:
+            attached.setdefault((key[0], uri), set()).update(callers[key])
     out = []
     for project, rows in sorted(routes.items()):
         for r in rows:
@@ -289,6 +309,9 @@ def declared_callers(c: dict, conn: list[dict]) -> list[str]:
     return [f"{r['from']} — {r['doc']}" for r in conn
             if r["to"] == c["project"] and r.get("doc")
             and any(u == uri or uri_matches(u, uri, prefix=True) for u in r.get("routes", []))]
+
+
+NO_MATCH = "(no contracts match)"
 
 
 def contracts_search(q: str, path: str | None = None, limit: int = CONTRACTS_RESULTS,
@@ -331,7 +354,7 @@ def contracts_search(q: str, path: str | None = None, limit: int = CONTRACTS_RES
         if all(w.strip("/") in hay for w in words):
             hits.append(c)
     if not hits:
-        return "(no contracts match)"
+        return NO_MATCH
     hits.sort(key=lambda c: (-len(c["callers"]), c["uri"], c["method"]))
     parts = []
     for c in hits[:limit]:

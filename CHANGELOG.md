@@ -14,6 +14,39 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+### Added
+- **Code search of its own in Postgres mode.** `search` (code) ranks the symbols by the question's words in their
+  names and paths (rare words weigh more, classes before methods, symbols linked to other strong hits first) and
+  by the names the best docs use, instead of graphify's walk from every matching word. On 52 real agent questions
+  it found about three times more of the expected facts, in a shorter answer and 15 times faster.
+- `search` (code) shows the source of the best matching functions: `functions` (default 2, max 5, 0 = none). It
+  picks the method that ties the best hits together (the controller action that takes the form request and calls
+  the service), never a constructor or `rules()`. The answer stays within `budget` (default 1500 tokens in
+  Postgres mode): the connections are cut first.
+- **A map of the code for projects without docs.** Each build writes one page per domain from the graph
+  (`bin/project_map.py`, kept in `<data>/map/`): its HTTP routes and the frontend files that call them, its classes
+  by kind with file:line and methods, the tables it uses, and which domains it calls and is called by. The doc
+  search finds the pages by plain words. `KI_MAP=0` turns it off. Postgres mode.
+- **Documents inside the code folders are indexed**: a package README, a vendor's API spec as PDF next to its
+  client. Only document formats (Markdown, PDF, Word, ODT, RTF, reST, AsciiDoc). `KI_IN_CODE_DOCS=0` turns it off.
+- A doc hit names the file to open and the lines that hold most of the question's words. The index keeps no doc
+  text, so a hit used to be a title the agent had to find on disk; the server reads the lines at answer time.
+- **Reading the code through the server.** `code_read` (new) gives lines of one file of the projects the caller
+  may see, never `.env` or Laravel's generated caches. `code_grep` searches the code on the server's disk without the
+  `code-grep` add-on (the add-on still keeps a copy in Postgres for a server without checkouts). `docs_get` reads the
+  file from disk when the index keeps no text, a PDF or Word file extracted at answer time. Both tools load at once.
+  An agent with no checkout answered 30 questions about a six-repo codebase as well as an agent with the code and
+  grep (0.950 against 0.945) at 0.84 of the cost.
+- **More frontend calls are linked to their routes**: a versioned path kept in a variable, returned by an arrow,
+  handed to a component prop or chosen by `? :`; a variable segment in the middle of a path
+  (`customers/${id}/${kind}/deleted` reaches both routes, at most four); Android and other Retrofit clients
+  (`@GET("v1/...")`, `bin/lang/mobile.py`). On a real build 40% more call sites were linked.
+- `contracts_search` with people's words: when no route holds every word, it answers with the routes of the
+  controllers that best match the words (by name and by the docs) instead of an empty answer.
+- `bench/agent_ab.py`: the same questions to Claude Code with KI and without it, one verdict against a criterion
+  fixed before the run, and a list of problems. It reuses the runs without KI (`--plain-from`), stops after a
+  round when the verdict is clear, and takes arms with their own model (`ki@haiku`).
+
 ### Fixed
 - **About a quarter of the graph's edges pointed the wrong way.** `graphify merge-graphs` composes the project
   graphs as undirected networkx graphs and writes each edge in networkx's order: on a real build 3646 of 12881
@@ -26,6 +59,11 @@ The single source of truth for the current version is the `VERSION` file. It is 
   file node.
 
 ### Changed
+- **The guard hook is soft by default.** It no longer refuses a Grep before the first ki call: after the Grep it
+  tells the agent which ki tool answers that question. An agent calls ki and Grep in the same turn, so the hard
+  guard refused 29 of them in one A/B run, each a wasted turn. `KI_GUARD=hard` brings the refusal back,
+  `KI_GUARD=off` turns the guard off. The installer wires it after (soft) and before (hard) Grep.
+- The descriptions of the always-loaded tools are shorter (about a fifth less text on every turn of the agent).
 - **The CLAUDE.md rule picks the tool by the question.** The old rule ("also a search for one word") made agents
   use `code_grep` for everything: in an A/B run with Claude Code, 47 of 47 ki calls were `code_grep`, never the
   graph. `install.py` replaces the old rule. The guard hook's message, the reminder hook (new triggers: "who

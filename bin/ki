@@ -1023,6 +1023,7 @@ build_docs() {
     # A folder that holds only extracted files cannot be deleted (they are protected): rsync says so
     # on every build, and it is expected, so that line is dropped.
     { rsync -a --chmod=u+rwX --delete --prune-empty-dirs --safe-links "${EXTRACTED_PROTECT[@]}" \
+      --filter='P /ki-in-code/***' --filter='P /ki-map/***' \
       --exclude='node_modules/' --exclude='.git/' --exclude='vendor/' \
       --include='*/' --include='*.md' --exclude='*' \
       "$docs/" "$DOCS_STAGE/$name/" 2>/dev/null || true; } | { grep -v '^cannot delete non-empty directory: ' || true; }
@@ -1060,6 +1061,58 @@ build_docs() {
     echo "  [$name] staged $(find "$DOCS_STAGE/$name" -name '*.md' | wc -l) docs"
     staged=1
   done
+  # Documents that live inside the code folders (a package README, a vendor's API spec as PDF next to its
+  # client): staged under ki-in-code/<code folder>/, so the doc index sees them although they are not in the
+  # docs folder. Only document formats: a .txt, .csv or picture next to code is data, not a doc.
+  # KI_IN_CODE_DOCS=0 switches it off.
+  local c i dest n_in
+  if [ "${KI_IN_CODE_DOCS:-1}" != "0" ]; then
+    while IFS='|' read -r name code docs routes calls serves git branch gout; do
+      [ -n "$code" ] || continue
+      rm -rf "$DOCS_STAGE/$name/ki-in-code"
+      n_in=0; i=0
+      IFS=',' read -ra cs <<<"$code"
+      for c in "${cs[@]}"; do
+        i=$((i + 1))
+        [ -d "$c" ] || continue
+        # inside the docs folder already staged: skip it here
+        if [ -n "$docs" ] && { [[ "$docs" == "$c" ]] || [[ "$docs" == "$c"/* ]]; }; then continue; fi
+        dest="$DOCS_STAGE/$name/ki-in-code/$i-$(basename "$c")"
+        local list; list="$(mktemp)"
+        find "$c" \( -name node_modules -o -name vendor -o -name .git -o -name dist -o -name build \) -prune -o \
+          -type f \( -iname '*.md' -o -iname '*.pdf' -o -iname '*.docx' -o -iname '*.odt' -o -iname '*.rtf' \
+          -o -iname '*.rst' -o -iname '*.adoc' \) -print0 2>/dev/null >"$list" || true
+        if [ -s "$list" ]; then
+          mkdir -p "$dest"
+          local md other
+          md="$(mktemp)"; other="$(mktemp)"
+          "$PY" - "$list" "$c" "$md" "$other" <<'PYEOF'
+import sys
+names = [n for n in open(sys.argv[1], "rb").read().split(b"\0") if n]
+root = sys.argv[2].encode().rstrip(b"/") + b"/"
+md = [n[len(root):] for n in names if n.lower().endswith(b".md") and n.startswith(root)]
+other = [n for n in names if not n.lower().endswith(b".md")]
+open(sys.argv[3], "wb").write(b"\0".join(md))
+open(sys.argv[4], "wb").write(b"\0".join(other))
+PYEOF
+          if [ -s "$md" ]; then
+            rsync -a --chmod=u+rwX --safe-links --from0 --files-from="$md" "$c/" "$dest/" 2>/dev/null || true
+          fi
+          if [ -s "$other" ] && [ "${KI_EXTRACT:-1}" != "0" ]; then
+            { "$PY" "$KI/bin/extract" --into "$dest" --root "$c" --from0 <"$other" 2>&1 || true; } | sed 's/^/    /'
+          fi
+          rm -f "$md" "$other"
+          n_in=$((n_in + $(find "$dest" -name '*.md' | wc -l)))
+        fi
+        rm -f "$list"
+      done
+      if [ "$n_in" -gt 0 ]; then
+        [[ " ${keep[*]} " == *" $name "* ]] || keep+=("$name")
+        echo "  [$name] staged $n_in docs from the code folders"
+        staged=1
+      fi
+    done < <(read_projects)
+  fi
   # drop the staged docs of a project that left ki.projects.toml
   local d
   for d in "$DOCS_STAGE"/*/; do
@@ -1083,6 +1136,14 @@ build_docs() {
   if [ -n "${KI_DATABASE_URL:-}" ]; then
     local py="${KI_PG_PYTHON:-}"
     [ -n "$py" ] || { [ -x "$KI/.venv/bin/python" ] && py="$KI/.venv/bin/python"; } || py="$PY"
+    # A map of every project written from the published graph (bin/project_map.py): one page per domain with
+    # its routes, classes, tables and links to other domains, so a question in people's words finds the code
+    # also where nobody wrote docs. Derived from the code, so it may stay in the data folder. KI_MAP=0: off.
+    if [ "${KI_MAP:-1}" != "0" ]; then
+      local mapped
+      mapped="$("$py" "$KI/bin/project_map.py" "$KI_DATA/map" "$DOCS_STAGE" 2>&1)" || echo "  warning: the project map failed: $mapped" >&2
+      [ -z "$mapped" ] || { echo "$mapped" | sed 's/^/  /'; staged=1; }
+    fi
     [ "$staged" = 1 ] || echo "  (no docs configured)"
     if ! KI_COLLECTION="$COLLECTION" "$py" "$KI/bin/pg_docs.py" sync "$DOCS_STAGE" "$CONTRACT_STAGE"; then
       echo "error: the docs sync into Postgres failed — the database keeps the previous docs" >&2

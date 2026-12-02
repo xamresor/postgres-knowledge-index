@@ -24,9 +24,12 @@ import sys
 
 import graph
 import lang
-from lang import js_ts, php_laravel
+from lang import js_ts, mobile, php_laravel
 
 VERBS = js_ts.VERBS
+MOBILE = mobile.EXTENSIONS
+CALLERS = lang.FRONTEND + MOBILE
+iter_retrofit = mobile.iter_calls
 
 
 def iter_calls(lines: list[str]):
@@ -150,6 +153,39 @@ def match_route(routes, verb: str, path: str):
     return targets.pop() if len(targets) == 1 else None
 
 
+WILD_MAX = 4   # a call with a variable segment links to at most this many routes, else to none
+
+
+def _segments_match(call: list[str], uri: list[str]) -> bool:
+    """A `{}` of the call (a variable in its URL) stands for any one segment of the route, a `{}` of
+    the route (a parameter) for any one segment of the call."""
+    return len(call) == len(uri) and all(c == u or c == "{}" or u == "{}" for c, u in zip(call, uri))
+
+
+def match_routes(routes, verb: str, path: str) -> list:
+    """match_route, and for a call whose URL has a variable segment in the middle
+    (`v2/customers/${id}/${kind}/deleted`) every route it can reach: `customers/{}/users/deleted` and
+    `customers/{}/drivers/deleted`. The base prefix the frontend leaves out may be in front, as in
+    match_route. More than WILD_MAX targets is no match: the call is too vague to say."""
+    hit = match_route(routes, verb, path)
+    if hit:
+        return [hit]
+    if "{}" not in path.split("/"):
+        return []
+    call = path.split("/")
+    found = []
+    for (v, u), ap in routes.items():
+        if v != verb:
+            continue
+        segs = u.split("/")
+        extra = len(segs) - len(call)
+        if extra < 0 or not all(php_laravel.BASE_SEGMENT.match(x) for x in segs[:extra]):
+            continue
+        if _segments_match(call, segs[extra:]) and ap not in found:
+            found.append(ap)
+    return found if len(found) <= WILD_MAX else []
+
+
 def parse_args(argv: list[str]) -> tuple[str | None, list[str]]:
     """Split off `--from <repo>`; the rest are the positional arguments."""
     args = list(argv)
@@ -204,8 +240,8 @@ def main() -> int:
             if repo != caller_repo:
                 continue
         key = (repo, sf)
-        if sf.endswith(lang.FRONTEND):
-            if label.endswith(lang.FRONTEND):
+        if sf.endswith(CALLERS):
+            if label.endswith(CALLERS):
                 fe_files.setdefault(key, n["id"])
             if line is not None and label.endswith("()"):
                 fe_funcs.setdefault(key, []).append((line, n["id"]))
@@ -279,7 +315,7 @@ def main() -> int:
             dirs[:] = js_ts.prune(dirs)
             for fn in files:
                 backend = fn.endswith(".php")
-                if not (backend or fn.endswith(lang.FRONTEND)):
+                if not (backend or fn.endswith(CALLERS)):
                     continue
                 if backend and re.search(r"(^|/)tests?(/|$)", os.path.relpath(dp, root)):
                     continue  # a test calls its own API through the test client, not another service
@@ -292,38 +328,38 @@ def main() -> int:
                     continue
                 if backend:
                     calls = list(php_laravel.iter_backend_calls(text))
+                elif fn.endswith(MOBILE):
+                    calls = list(iter_retrofit(text.splitlines()))
                 else:
                     calls = list(iter_calls(text.splitlines()))
                 key = caller_key(rel, hints) if calls else None
                 for i, verb, raw in calls:
                     src_node = php_node_for(key, i) if backend else fe_node_for(key, i)
-                    ap = match_route(routes, verb, norm_path(raw))
-                    if not ap:
+                    aps = match_routes(routes, verb, norm_path(raw))
+                    tgts = [t for t in (api_node_for(*ap) for ap in aps) if t]
+                    if not (src_node and tgts):
                         unmatched += 1
                         continue
-                    tgt = api_node_for(*ap)
-                    if not (src_node and tgt):
-                        unmatched += 1
-                        continue
-                    sig = (src_node, tgt, verb, norm_path(raw))
-                    if sig in seen:
-                        continue
-                    seen.add(sig)
-                    matched += 1
-                    # INFERRED, not EXTRACTED: the route match is exact, but both endpoints
-                    # are resolved by file-suffix heuristics (see api_node_for/fe_node_for).
-                    edges.append({
-                        "relation": "http_request",
-                        "confidence": "INFERRED",
-                        "confidence_score": 0.9,
-                        "weight": 1.0,
-                        "http_method": verb.upper(),
-                        "http_uri": norm_path(raw),
-                        "source_file": rel,
-                        "source_location": f"L{i}",
-                        "source": src_node,
-                        "target": tgt,
-                    })
+                    for tgt in tgts:
+                        sig = (src_node, tgt, verb, norm_path(raw))
+                        if sig in seen:
+                            continue
+                        seen.add(sig)
+                        matched += 1
+                        # INFERRED, not EXTRACTED: the route match is exact (or a variable segment, see
+                        # match_routes), and both endpoints are resolved by file-suffix heuristics.
+                        edges.append({
+                            "relation": "http_request",
+                            "confidence": "INFERRED",
+                            "confidence_score": 0.9 if len(tgts) == 1 else 0.7,
+                            "weight": 1.0,
+                            "http_method": verb.upper(),
+                            "http_uri": norm_path(raw),
+                            "source_file": rel,
+                            "source_location": f"L{i}",
+                            "source": src_node,
+                            "target": tgt,
+                        })
 
     graph.links(g).extend(edges)
     graph.save(g, graph_path)

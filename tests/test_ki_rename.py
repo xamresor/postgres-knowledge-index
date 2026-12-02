@@ -105,7 +105,7 @@ class GuardAliasTest(unittest.TestCase):
                     {"type": "tool_use", "id": "1", "name": tool_name, "input": {}}]}}) + "\n")
             payload = {"cwd": cwd, "transcript_path": tr, "tool_name": "Grep", "tool_input": {"pattern": "x"}}
             out = subprocess.run([sys.executable, GUARD], input=json.dumps(payload), capture_output=True, text=True,
-                                 env=clean_env(HOME=d, PATH=os.environ["PATH"], **(env or {})), check=True).stdout
+                                 env=clean_env(HOME=d, PATH=os.environ["PATH"], **{**({} if "KB_GUARD" in (env or {}) else {"KI_GUARD": "hard"}), **(env or {})}), check=True).stdout
         return json.loads(out) if out.strip() else None
 
     def test_new_prefix_counts_as_used(self):

@@ -3,7 +3,7 @@
 
 Copy this into a consuming project's `.claude/hooks/` and wire it in
 `.claude/settings.json` (see docs/install.md, "Make ki the first search tool").
-Its partner `ki-guard.py` (`PreToolUse`) enforces what this hook only says.
+Its partner `ki-guard.py` (`PostToolUse`, or `PreToolUse` with KI_GUARD=hard) repeats it after a search.
 
 Why it exists: the `ki` skill only fires on the agent's own judgement, and the
 `ki` MCP tools may be *deferred* behind a tool-search index in projects with many

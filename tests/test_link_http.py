@@ -379,3 +379,60 @@ class LinkEdgesEndToEnd(unittest.TestCase):
             self.ROUTES,
             [node("bo::sync", "src/Sync.php"), node("bo::test", "src/tests/SyncTest.php")])
         self.assertEqual([(e["source"], e["target"]) for e in edges], [("bo::sync", "api::index")])
+
+
+class UrlBuiltInCode(unittest.TestCase):
+    """A versioned path kept in a variable, returned by an arrow, handed to a component, or one side of a
+    `? :`: a grep sees it, so the graph must too (completeness test 2026-12-02: 14 of 22 callers found)."""
+    def test_variable_ternary_arrow_and_prop(self):
+        src = ("const url = props.isEdit ? `v2/customers/${props.cid}` : `v2/customers`;\n"
+               "await $api(url, {method})\n"
+               "const addr = (id = null) => `v2/customers/${CID.value}/addresses${id === null ? '' : `/${id}`}`\n"
+               '<ContractsTable :endpoint="() => `v2/customers/${CID}/contracts`" />\n'
+               "const r = await $api(customerId ? `v2/customers/${customerId}/objects` : `v2/objects`, {\n")
+        got = {p for _, p in calls(src)}
+        self.assertTrue({"v2/customers/${props.cid}", "v2/customers", "v2/customers/${CID.value}/addresses",
+                         "v2/customers/${CID}/contracts", "v2/customers/${customerId}/objects",
+                         "v2/objects"} <= got, got)
+
+    def test_one_call_one_path(self):
+        self.assertEqual(calls("$api(`v2/objects`, {method: 'POST'})"), [("post", "v2/objects")])
+
+    def test_comments_and_unversioned_strings_are_not_calls(self):
+        self.assertEqual(calls("// see `v2/customers`\nconst k = 'customers/list'\n"), [])
+
+
+class VariableSegment(unittest.TestCase):
+    def setUp(self):
+        self.routes = {
+            ("get", "v2/customers/{}/users/deleted"): ("UserController.php", "deletedByCustomer"),
+            ("get", "v2/customers/{}/drivers/deleted"): ("DriverController.php", "deletedByCustomer"),
+            ("get", "api/v1/objects/{}"): ("ObjectController.php", "show"),
+        }
+
+    def test_a_variable_segment_reaches_every_route_it_can(self):
+        got = lh.match_routes(self.routes, "get", lh.norm_path("v2/customers/${id}/${kind}/deleted"))
+        self.assertEqual(sorted(got), [("DriverController.php", "deletedByCustomer"),
+                                       ("UserController.php", "deletedByCustomer")])
+
+    def test_base_prefix_still_left_out(self):
+        self.assertEqual(lh.match_routes(self.routes, "get", lh.norm_path("v1/objects/${id}")),
+                         [("ObjectController.php", "show")])
+
+    def test_too_vague_is_no_match(self):
+        routes = {("get", f"v2/x{n}/{{}}"): (f"C{n}.php", "m") for n in range(lh.WILD_MAX + 1)}
+        self.assertEqual(lh.match_routes(routes, "get", "{}/{}"), [])
+
+
+class Retrofit(unittest.TestCase):
+    def test_annotation_names_the_method_below(self):
+        src = ('interface Api {\n'
+               '    @GET("v1/report/orders/{object}")\n'
+               '    @Headers("Accept: application/json")\n'
+               '    suspend fun orders(@Path("object") id: Int): Sheet\n'
+               '    @POST(value = "v2/customers")\n'
+               '    fun create(@Body c: Customer): Call<Customer>\n'
+               '    @GET("https://maps.example.com/tile")\n'
+               '    fun tile(): Call<Tile>\n}\n')
+        self.assertEqual(list(lh.iter_retrofit(src.splitlines())),
+                         [(4, "get", "v1/report/orders/{object}"), (6, "post", "v2/customers")])

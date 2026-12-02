@@ -235,6 +235,9 @@ class GraphToolsOnce(_Tools):
             for allowed in ALLOWED:
                 with self.subTest(tool=tool, args=args, allowed=allowed):
                     want, got = self.both(tool, args, allowed)
+                    if _own_code_search(tool, args):
+                        _check_own_code_search(self, got, args, allowed, want)
+                        continue
                     self.assertEqual(got, want)
                     self.assertNotIn("graph worker error", got)
 
@@ -268,6 +271,28 @@ class GraphToolsOnce(_Tools):
         self.assertEqual(datadict.graph_tables(pg_backend.GRAPH), tables)
 
 
+def _own_code_search(tool, args) -> bool:
+    """search with domain code answers from bin/code_search.py in Postgres mode (ranked symbols), and
+    from graphify's walk in file mode: the two answers differ on purpose, so they are not compared."""
+    return tool == "search" and args.get("domain") == "code"
+
+
+def _check_own_code_search(test, got, args, allowed, want=None):
+    """The Postgres answer: ranked symbols, only from the projects the caller may see and asked for.
+    A project outside the caller's view is refused the same way in both modes."""
+    if allowed is not None and args.get("project") and args["project"] not in allowed:
+        test.assertEqual(got, want)
+        return
+    test.assertIn("Best matches for:", got)
+    test.assertNotIn("Traversal: BFS", got)
+    may = set(allowed) if allowed is not None else None
+    if args.get("project"):
+        may = {args["project"]} if may is None else may & {args["project"]}
+    if may is not None:
+        for project in re.findall(r"^- .*? \(\w+, ([\w-]+)\)", got, re.M):
+            test.assertIn(project, may)
+
+
 class GraphToolsWarm(_Tools):
     """With the warm worker (the servers): one worker process serves both backends in turn."""
     graph = fixture()
@@ -291,6 +316,9 @@ class GraphToolsWarm(_Tools):
             for allowed in ALLOWED:
                 with self.subTest(tool=tool, args=args, allowed=allowed):
                     want, got = self.both(tool, args, allowed)
+                    if _own_code_search(tool, args):
+                        _check_own_code_search(self, got, args, allowed, want)
+                        continue
                     self.assertEqual(got, want)
 
     def test_trust_tags(self):

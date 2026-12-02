@@ -117,7 +117,7 @@ Three parts set the priority. Do all three in the consuming project (or once in 
 
 | Part | File | What it does |
 |---|---|---|
-| Guard hook | [`skills/ki/install/ki-guard.py`](../skills/ki/install/ki-guard.py), `PreToolUse` | Refuses a Grep or Glob over the project and a search sub-agent until the session calls a `ki` tool once. |
+| Guard hook | [`skills/ki/install/ki-guard.py`](../skills/ki/install/ki-guard.py), `PostToolUse` + `PreToolUse` | Until the session calls a `ki` tool once, a Grep or Glob over the project and a search sub-agent come back with a note that names the `ki` tool to use (soft, the default). `KI_GUARD=hard` refuses them instead; `KI_GUARD=off` does nothing. Soft is the default because agents often send `ki` and Grep in one turn: a refusal then wastes a call (29 in 54 runs of the 2026-12-01 bench). |
 | Reminder hook | [`skills/ki/install/ki-reminder.py`](../skills/ki/install/ki-reminder.py), `UserPromptSubmit` | Adds a one-line reminder to a prompt that asks how code connects (EN + RU triggers; extend `TRIGGERS`). |
 | Rule | `CLAUDE.md` | Tells the agent, and through it the sub-agents, to start every search with `ki`. |
 
@@ -135,6 +135,11 @@ cp ki-claude-setup/hooks/ki-reminder.py ki-claude-setup/hooks/ki-guard.py /path/
       { "hooks": [ { "type": "command",
         "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/ki-reminder.py\" 2>/dev/null || true",
         "statusMessage": "Checking for ki-graph relevance" } ] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Grep|Glob|Agent|Task",
+        "hooks": [ { "type": "command",
+        "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/ki-guard.py\" 2>/dev/null || true" } ] }
     ],
     "PreToolUse": [
       { "matcher": "Grep|Glob|Agent|Task",
@@ -200,12 +205,12 @@ test -f .claude/hooks/ki-reminder.py && echo "hook script: present"
 jq -e '.hooks.UserPromptSubmit' .claude/settings.json >/dev/null && echo "hook wired: YES"
 echo '{"prompt":"how does auth work"}' | python3 .claude/hooks/ki-reminder.py | jq -e .hookSpecificOutput >/dev/null && echo "hook fires: YES"
 
-# 4. guard hook present, wired, and refuses a sweep in a session that never called ki
+# 4. guard hook present, wired, and adds its note to a sweep in a session that never called ki
 test -f .claude/hooks/ki-guard.py && echo "guard script: present"
-jq -e '.hooks.PreToolUse[] | select(.matcher | test("Grep"))' .claude/settings.json >/dev/null && echo "guard wired: YES"
+jq -e '.hooks.PostToolUse[] | select(.matcher | test("Grep"))' .claude/settings.json >/dev/null && echo "guard wired: YES"
 t=$(mktemp); echo '{"type":"attachment","attachment":{"type":"deferred_tools_delta","addedLines":["mcp__ki__search"]}}' > "$t"
-echo "{\"tool_name\":\"Grep\",\"tool_input\":{\"pattern\":\"x\"},\"cwd\":\"$PWD\",\"transcript_path\":\"$t\"}" \
-  | python3 .claude/hooks/ki-guard.py | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null && echo "guard refuses: YES"
+echo "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Grep\",\"tool_input\":{\"pattern\":\"x\"},\"cwd\":\"$PWD\",\"transcript_path\":\"$t\"}" \
+  | python3 .claude/hooks/ki-guard.py | jq -e '.hookSpecificOutput.additionalContext' >/dev/null && echo "guard notes: YES"
 grep -q '^## Code search' CLAUDE.md && echo "rule in CLAUDE.md: YES"
 ```
 

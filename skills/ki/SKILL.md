@@ -73,8 +73,8 @@ because it follows real edges (calls, eloquent, fk, sql, http_request) rather th
    an endpoint -> `contracts_search`; a symbol -> `graph_explain`; how it works -> `search`. Exact text (a field
    name, a config key, an error message) is grep work: `code_grep` when the `code-grep` add-on is on, else `grep`
    or `rg` in your own checkout. Do not use `code_grep` to find callers: the graph has the call sites. A project can
-   enforce it: the `ki-guard.py` hook refuses Grep, Glob and search sub-agents until the session calls
-   a `ki` tool once. A spawned `Explore`/general
+   push it: until the session calls a `ki` tool once, the `ki-guard.py` hook adds a note naming the `ki` tool
+   to Grep, Glob and search sub-agents (`KI_GUARD=hard` refuses them). A spawned `Explore`/general
    sub-agent defaults to text search and will *not* use these tools unless told. If you delegate a
    "how does X work" investigation, either run the graph query yourself first, or instruct the
    sub-agent explicitly to use the `ki` graph tools. Don't let a delegation silently downgrade the

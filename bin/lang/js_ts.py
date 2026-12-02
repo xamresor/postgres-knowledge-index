@@ -77,7 +77,7 @@ NEXT_ARG_RE = re.compile(r"^\s*(?:\(\)\s*=>\s*)?[`'\"](/?v\d+/[^`'\"]*)")
 NOT_A_CLIENT = frozenset({"api", "apiFetch", "apiUpload", "apiDownload", "fetch", "if", "for",
                           "while", "switch", "return", "t", "$t", "i18n", "console", "require",
                           "import", "includes", "startsWith", "endsWith", "indexOf", "replace",
-                          "split", "match", "test"})
+                          "split", "match", "test", "log", "warn", "error", "info", "debug"})
 METHOD_WINDOW = 3          # lines after the call to look for `method:`
 
 
@@ -90,6 +90,19 @@ def _looks_like_path(raw: str) -> bool:
 
 def iter_calls(lines: list[str]):
     """Yield (line number, verb, raw path) for every recognised API call site."""
+    taken: dict[int, set[str]] = {}
+    for i, verb, raw in _calls(lines):
+        taken.setdefault(i, set()).add(raw)
+        yield i, verb, raw
+    for i, line in enumerate(lines, 1):
+        for raw, end in _loose(line):
+            # a call pattern took it already (on this line, or the URL opened its call one line up)
+            if any(raw == r or r.startswith(raw) for r in taken.get(i, set()) | taken.get(i - 1, set())):
+                continue
+            yield i, _verb(line[end:], lines, i), raw
+
+
+def _calls(lines: list[str]):
     for i, line in enumerate(lines, 1):
         for verb, raw in CALL_RE.findall(line):
             yield i, verb.lower(), raw
@@ -114,6 +127,32 @@ def iter_calls(lines: list[str]):
         for name, raw, end in _versioned(line, lines, i):
             if name not in NOT_A_CLIENT:
                 yield i, _verb(line[end:], lines, i), raw
+
+
+#: A versioned API path in any string or template literal: kept in a variable first
+#: (`const url = edit ? `v2/customers/${id}` : `v2/customers``), returned by an arrow
+#: (`const url = id => `v2/x/${id}``), handed to a component (`:endpoint="() => `v2/x`"`), or one side
+#: of a `? :` inside the call. Only `v<digits>/…` counts, and bin/link_http.py links it only when it
+#: matches a real route, so a path that is not called (a comment, a log line) rarely becomes an edge.
+LOOSE_RE = re.compile(r"[`'\"](/?v\d+/[^`'\"\s]*)")
+
+
+def _loose(line: str):
+    """(path, end offset) of each versioned path literal on the line, the ones a call pattern above
+    already took included (link_http keeps one edge per call site, route and path)."""
+    if line.lstrip().startswith(("//", "*", "#")):
+        return
+    for m in LOOSE_RE.finditer(line):
+        before = re.search(r"([\w$.]+)\(\s*$", line[:m.start()])
+        if before and any(x in NOT_A_CLIENT for x in before.group(1).split(".")):
+            continue                     # t('v2/key'), console.log('v2/x'), s.includes('v1/y')
+        if line[m.end():m.end() + 2].startswith(("'.", '".', "`.")):
+            continue                     # 'v1/x'.startsWith(y): a string compared, not called
+        raw = m.group(1)
+        cut = raw.rfind("${")
+        if cut >= 0 and "}" not in raw[cut:]:   # a nested template cut the literal: `…/addresses${id ? …`
+            raw = raw[:cut]
+        yield raw, m.end()
 
 
 def _verb(rest: str, lines: list[str], i: int) -> str:

@@ -740,8 +740,10 @@ RULE = __RULE__
 OLD_RULE = __OLD_RULE__
 KB_RULE = __KB_RULE__
 ONE_WORD_RULE = __ONE_WORD_RULE__
-# event, matcher, script: the reminder on a prompt, the guard before a search.
-HOOKS = [("UserPromptSubmit", None, "ki-reminder.py"), ("PreToolUse", __MATCHER__, "ki-guard.py")]
+# event, matcher, script: the reminder on a prompt; the guard after a search (soft, the default: a note)
+# and before it (hard, KI_GUARD=hard: a refusal). One script, each mode acts on its own event.
+HOOKS = [("UserPromptSubmit", None, "ki-reminder.py"), ("PostToolUse", __MATCHER__, "ki-guard.py"),
+         ("PreToolUse", __MATCHER__, "ki-guard.py")]
 SERVER = "ki"
 LEGACY_SERVER = "kb"      # before the rename to ki; an old entry still counts as the server
 LEGACY_HOOKS = ("kb-reminder.py", "kb-guard.py")
@@ -936,10 +938,14 @@ def check(args):
         with tempfile.TemporaryDirectory() as tmp:       # a new session: an empty transcript
             transcript = os.path.join(tmp, "session.jsonl")
             open(transcript, "w").close()
-            payload = {"tool_name": "Grep", "tool_input": {"pattern": "x"}, "cwd": cwd, "transcript_path": transcript}
+            event = "PreToolUse" if os.environ.get("KI_GUARD", "").lower() in ("hard", "on", "deny") else "PostToolUse"
+            payload = {"tool_name": "Grep", "tool_input": {"pattern": "x"}, "cwd": cwd, "transcript_path": transcript,
+                       "hook_event_name": event}
             out = subprocess.run([sys.executable, guard], input=json.dumps(payload), capture_output=True,
                                  text=True).stdout
-        mark('"deny"' in out, "guard", "a Grep before any ki call is refused" if '"deny"' in out
+        acts = '"deny"' in out or '"additionalContext"' in out
+        mark(acts, "guard", ("a Grep before any ki call is refused" if '"deny"' in out
+                             else "a Grep before any ki call gets a note naming the ki tool") if acts
              else "a Grep before any ki call was let through: is the ki server configured?")
     else:
         mark(False, "guard", "hooks/ki-guard.py is missing")
@@ -1030,6 +1036,7 @@ def _claude_setup(base: str) -> str:
 
     hook = json.dumps({"hooks": {
         "UserPromptSubmit": [{"hooks": [command("ki-reminder.py")]}],
+        "PostToolUse": [{"matcher": GUARD_MATCHER, "hooks": [command("ki-guard.py")]}],
         "PreToolUse": [{"matcher": GUARD_MATCHER, "hooks": [command("ki-guard.py")]}]}}, indent=2)
     guideline = CLAUDE_MD_RULE
     return panel(
@@ -1063,9 +1070,10 @@ def _claude_setup(base: str) -> str:
         f"<pre>{esc(hook)}</pre>"
         "The skill fires only when the agent decides so. With many MCP servers Claude Code also hides the "
         "<code>ki</code> tools behind its tool search. <code>ki-reminder.py</code> adds a one-line reminder to "
-        "a prompt that asks how code connects. <code>ki-guard.py</code> sets the priority: it refuses a Grep "
-        "or Glob over the project and a search sub-agent until the session calls a <code>ki</code> tool once. "
-        "It refuses nothing when the file is known, inside a sub-agent, or when <code>ki</code> is not "
+        "a prompt that asks how code connects. <code>ki-guard.py</code> sets the priority: until the session calls "
+        "a <code>ki</code> tool once, a Grep or Glob over the project and a search sub-agent come back with a note "
+        "that names the <code>ki</code> tool to use (<code>KI_GUARD=hard</code> refuses them instead). "
+        "It does nothing when the file is known, inside a sub-agent, or when <code>ki</code> is not "
         "connected. <code>KI_GUARD=off</code> switches it off; <code>KI_GUARD_PATHS</code> limits it to the "
         "folders that the index covers.</li>"
         "<li><b>Add the rule to CLAUDE.md</b> of the repository (or to <code>~/.claude/CLAUDE.md</code>):"
