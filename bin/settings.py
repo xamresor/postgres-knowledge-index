@@ -59,6 +59,15 @@ REGISTRY: dict[str, Setting] = {s.key: s for s in (
             "user sees only the contracts that touch an allowed project; the other side shows as a bare "
             "endpoint (method and URI).",
             "KI_CONTRACTS", invalid="own"),
+    Setting("code_lines_per_day", ("off", "500", "1000", "2000", "5000", "20000"), "off",
+            "How many lines of source code one user may get per day through code_read, code_grep and the function "
+            "bodies of search (bin/code_guard.py). Over it those are refused until 00:00 UTC; the graph, the routes "
+            "and the docs still answer. off: no limit. A local server (one user, own checkout) is never limited.",
+            "KI_CODE_LINES_PER_DAY"),
+    Setting("code_files_alert_per_hour", ("off", "50", "100", "200", "500", "1000"), "200",
+            "Tell the admins when one user opens more different code files than this in one hour: a line in the "
+            "server log and in <data>/logs/code-alerts.log, shown on the Settings page. off: no alert.",
+            "KI_CODE_FILES_ALERT"),
 )}
 
 

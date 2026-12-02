@@ -35,6 +35,7 @@ Install: `ki addon install contrib/users`. The first admin, on the server:
 
   python3 contrib/users/plugin.py add ann --admin        add a user with every project, print the key
   python3 contrib/users/plugin.py add bob --projects api,web
+  python3 contrib/users/plugin.py add sam --projects api --no-source   answers about the code, never the code
   python3 contrib/users/plugin.py key bob                one more key for the user
   python3 contrib/users/plugin.py revoke bob             end every key of the user
   python3 contrib/users/plugin.py list
@@ -366,7 +367,7 @@ class Store:
                                               "created": self.now(), "last_used": None}
         return key
 
-    def add(self, name: str, projects, admin: bool = False, key: bool = True) -> str:
+    def add(self, name: str, projects, admin: bool = False, key: bool = True, source: bool = True) -> str:
         """A new user. With `key` the user gets a first token, and the key comes back: the only time it
         exists in clear text. Without it the user has nothing yet: a mail with a link comes next."""
         name = (name or "").strip()
@@ -378,6 +379,8 @@ class Store:
                 raise UserError("this user exists already")
             rec = {"projects": self._projects(projects), "admin": bool(admin), "disabled": False,
                    "created": self.now(), "last_used": None, "tokens": {}}
+            if not source:
+                rec["source"] = False   # answers about the code without the code (bin/code_guard.py)
             made = self._new_token(rec, "first key") if key else ""
             users[name.lower()] = rec
             self._save()
@@ -408,9 +411,15 @@ class Store:
             del tokens[token_id]
             self._save()
 
-    def update(self, name: str, projects=None, admin: bool | None = None, disabled: bool | None = None) -> None:
+    def update(self, name: str, projects=None, admin: bool | None = None, disabled: bool | None = None,
+               source: bool | None = None) -> None:
         with self._changing():
             rec = self._user(name)
+            if source is not None:
+                if source:
+                    rec.pop("source", None)
+                else:
+                    rec["source"] = False
             if projects is not None:
                 rec["projects"] = self._projects(projects)
             if admin is not None:
@@ -646,14 +655,16 @@ class Store:
                     # time stays in memory, so the next try comes after TOUCH_SECONDS again.
                     _warn_once(f"users: cannot save the \"last used\" time ({type(e).__name__}); "
                                "tokens keep working, but the users file is not written")
+            # `source: false`: answers about the code without the code itself (bin/code_guard.py)
+            extra = {} if rec.get("source", True) else {"source": False}
             if rec.get("projects") == "*":
-                return 200, {"user": {"name": name}, "projects": "*"}
+                return 200, {"user": {"name": name}, "projects": "*", **extra}
             allowed = [p for p in rec.get("projects") or [] if p in set(asked or [])]
             if not allowed and not rec.get("admin"):
                 return 403, {"message": "no project of this server"}
             # An admin with no project of this server gets an empty grant: ki-http lets it into the admin
             # pages (to fix the projects) and refuses it on MCP.
-            return 200, {"user": {"name": name}, "projects": allowed}
+            return 200, {"user": {"name": name}, "projects": allowed, **extra}
 
 
 _WARNED: set[str] = set()
@@ -765,6 +776,8 @@ def users_page(base: str, csrf: str, users: dict, projects: list[str], me: str, 
             f'<td>{project_boxes(projects, rec.get("projects"), fid, name)}</td>'
             f'<td class="c"><input type="checkbox" name="admin" form="{fid}"{" checked" if rec.get("admin") else ""} '
             f'aria-label="{esc(name)} is an admin"></td>'
+            f'<td class="c"><input type="checkbox" name="nosource" form="{fid}"{"" if rec.get("source", True) else " checked"} '
+            f'aria-label="{esc(name)} gets no source code"></td>'
             f'<td class="c"><input type="checkbox" name="disabled" form="{fid}"{" checked" if rec.get("disabled") else ""} '
             f'aria-label="{esc(name)} is disabled"></td>'
             f'<td class="tok">{state}</td><td class="act"><div class="btns">'
@@ -785,6 +798,7 @@ def users_page(base: str, csrf: str, users: dict, projects: list[str], me: str, 
                               f'<input id="ku-n" name="name" required></div>'
                               f'<div><label class="t">Projects</label>{project_boxes(projects, "*", "", "new user")}</div>'
                               f'<label class="chk"><input type="checkbox" name="admin"> admin</label>'
+                              f'<label class="chk"><input type="checkbox" name="nosource"> no source code</label>'
                               f'<button class="primary">{"Add and send the mail" if mail else "Add and show the key"}</button>'
                               f'</form>')
     users_panel = panel("Users", f'<p>The people who may use this knowledge base. A user name is the e-mail of the person. '
@@ -793,7 +807,8 @@ def users_page(base: str, csrf: str, users: dict, projects: list[str], me: str, 
                                  + f'Signed in, the person makes the own tokens on "My tokens". "all" gives every project, '
                                  f'also a project the server gets later. A change takes effect at once.</p>'
                                  f'<div style="overflow-x:auto"><table class="ku"><tr><th>User</th><th>Projects</th>'
-                                 f'<th class="c">Admin</th><th class="c">Disabled</th><th>Tokens</th><th></th></tr>'
+                                 f'<th class="c">Admin</th><th class="c" title="Answers about the code without the code itself: no code_read, '
+                                 f'no code_grep, no function bodies">No source code</th><th class="c">Disabled</th><th>Tokens</th><th></th></tr>'
                                  f'{rows or "<tr><td colspan=6>none</td></tr>"}</table></div>'
                                  f'<p class="muted">"New key" adds a key and keeps the other tokens; "Revoke all" ends '
                                  f'every token of the person.</p>')
@@ -1186,7 +1201,7 @@ def page(req: dict, core) -> tuple:
             if action == "add":
                 invite = can_mail(cfg) and bool(EMAIL.match(name))
                 made = s.add(name, projects_from_form(form, sorted(core.PROJECTS)), form.get("admin") == "on",
-                             key=not invite)
+                             key=not invite, source=form.get("nosource") != "on")
                 if invite:
                     try:
                         send_link(s, name, cfg.get("KI_PUBLIC_URL") or req["base"], cfg, invite=True)
@@ -1220,7 +1235,7 @@ def page(req: dict, core) -> tuple:
                                         "could not sign in any more.")
                     before = s.all().get(name.lower()) or {}
                     lost = _loses(before, projects, is_admin, disabled)
-                    s.update(name, projects, is_admin, disabled)
+                    s.update(name, projects, is_admin, disabled, source=form.get("nosource") != "on")
                     note = "Saved."
             elif action:
                 return 404, "KI admin", "<main><section>Not found.</section></main>"
@@ -1278,6 +1293,7 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("name")
     a.add_argument("--projects", default="*", help="`*` (default) or names split by commas")
     a.add_argument("--admin", action="store_true")
+    a.add_argument("--no-source", action="store_true", help="answers about the code without the code itself")
     for cmd, text in (("key", "issue one more key"), ("revoke", "end every key"), ("remove", "remove the user")):
         sub.add_parser(cmd, help=text).add_argument("name")
     sub.add_parser("list", help="the users, without keys")
@@ -1285,7 +1301,7 @@ def main(argv: list[str] | None = None) -> int:
     store = Store(args.file or default_path())
     try:
         if args.cmd == "add":
-            print(store.add(args.name, parse_projects(args.projects), args.admin))
+            print(store.add(args.name, parse_projects(args.projects), args.admin, source=not args.no_source))
         elif args.cmd == "key":
             print(store.issue(args.name))
         elif args.cmd == "revoke":
@@ -1295,7 +1311,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             for name, rec in sorted(store.all().items()):
                 projects = rec["projects"] if rec["projects"] == "*" else ",".join(rec["projects"])
-                flags = " ".join(f for f, on in (("admin", rec.get("admin")), ("disabled", rec.get("disabled")),
+                flags = " ".join(f for f, on in (("admin", rec.get("admin")), ("no-source", not rec.get("source", True)),
+                                                 ("disabled", rec.get("disabled")),
                                                  ("no-key", not rec.get("tokens"))) if on)
                 print(f"{name}\t{projects}\t{flags}")
     except UserError as e:

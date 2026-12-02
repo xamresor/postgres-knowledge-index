@@ -105,6 +105,12 @@ class DocFiles(unittest.TestCase):
         got = ki_core._doc_file("ki-api", "ki-in-code/1-app/Fuel/Acme/Documentation/VendorGate-API-v1-8-pdf.md")
         self.assertEqual(got, os.path.realpath(os.path.join(self.tmp, "app/Fuel/Acme/Documentation/VendorGate API v1.8.pdf")))
 
+    def test_code_folder_gives_documents_only(self):
+        with open(os.path.join(self.tmp, "app/Fuel/Client.php"), "w") as f:
+            f.write("<?php class Client {}\n")
+        self.assertIsNone(ki_core._doc_file("ki-api", "ki-in-code/1-app/Fuel/Client.php"))
+        self.assertIsNone(ki_core._doc_file("ki-api", "ki-in-code/1-app/Fuel/Client.php.md"))
+
     def test_map_page(self):
         self.assertEqual(ki_core._doc_file("ki-api", "ki-map/inspection.md"),
                          os.path.realpath(os.path.join(self.tmp, "data/map/api/inspection.md")))

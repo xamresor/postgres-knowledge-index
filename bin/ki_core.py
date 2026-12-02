@@ -710,6 +710,11 @@ def code_read(args: dict, allowed: set[str] | None) -> str:
             break
     if not found:
         return f"(no such file in the indexed code you may see: {want})"
+    import code_guard  # noqa: PLC0415
+    try:
+        code_guard.check("code_read")
+    except code_guard.Refused as e:
+        raise ToolError(str(e)) from None
     start = max(1, int(args.get("line") or 1))
     count = max(1, min(int(args.get("lines") or 80), READ_MAX))
     out, last = [], start - 1
@@ -723,7 +728,27 @@ def code_read(args: dict, allowed: set[str] | None) -> str:
             text = text.rstrip("\n")
             out.append(f"{n}| {text[:READ_LINE_MAX]}{'…' if len(text) > READ_LINE_MAX else ''}")
             last = n
+    code_guard.charge({found: max(0, last - start + 1)})
     return f"{found}:{start}-{last}\n" + "\n".join(out)
+
+
+_GREP_LINE = re.compile(r"^([\w.-]+:[^:\n]+):\d+:", re.M)
+
+
+def _code_grep_guarded(args: dict, allowed: set[str] | None) -> str:
+    """code_grep under bin/code_guard.py: refused without source access or over the quota, and every
+    line it prints counts for the caller."""
+    import code_guard  # noqa: PLC0415
+    try:
+        code_guard.check("code_grep")
+    except code_guard.Refused as e:
+        raise ToolError(str(e)) from None
+    out = code_grep(args, allowed)
+    files: dict[str, int] = {}
+    for m in _GREP_LINE.finditer(out):
+        files[m.group(1)] = files.get(m.group(1), 0) + 1
+    code_guard.charge(files)
+    return out
 
 
 def _code_grep_pg(args: dict, pattern: str, names: list[str], label: str) -> str:
@@ -1244,6 +1269,9 @@ def _local_code() -> bool:
 
 
 def tool_on(name: str) -> bool:
+    import code_guard  # noqa: PLC0415
+    if name in DISK_TOOLS and not code_guard.source_allowed():
+        return False    # a user with no source code: the tools that print it are not offered
     if name in DISK_TOOLS:
         return (name == "code_grep" and addons.on("code-grep")) or _local_code()
     return addons.tool_on(name)
@@ -1930,6 +1958,8 @@ def _doc_file(coll: str, rel: str) -> str | None:
         path = os.path.realpath(found) if found else ""
     if not path.startswith(base + os.sep) or not os.path.isfile(path):
         return None
+    if docs_only and not path.lower().endswith(DOC_FORMATS):
+        return None   # a code folder: only its documents, never a source file (bin/code_guard.py)
     return path
 
 
@@ -2068,15 +2098,38 @@ def _search_code_pg(args: dict, allowed: set[str] | None) -> str:
     docs = _doc_texts(args["q"], allowed)
     with _Job(GRAPH_JOBS, "graph"), pg_backend.conn() as db:
         build = pg_backend.graph_build()
-        more = {"docs": docs, "functions": _int_arg(args, "functions", code_search.FUNCTIONS),
+        import code_guard  # noqa: PLC0415
+        functions = _int_arg(args, "functions", code_search.FUNCTIONS)
+        try:
+            code_guard.check("search: function bodies")
+        except code_guard.Refused:
+            functions = 0      # no source access, or the quota used up: the symbols and the graph stay
+        more = {"docs": docs, "functions": functions,
                 "budget": 4 * max(300, min(int(args.get("budget") or PG_CODE_BUDGET), CODE_BUDGET_MAX))}
         out = code_search.search(db, build, idx, args["q"], projects, roots, **more)
         if out is None and auto:
             wide = None if _full(allowed) else set(allowed)
             out = code_search.search(db, build, idx, args["q"], wide, roots, **more)
             label = "all" if wide is None else ", ".join(sorted(wide))
+    if out:
+        code_guard.charge(_bodies(out))
     return f"[projects: {label}]\n\n" + (out or "(no symbol matches these words: try other words, "
                                           "or code_grep for exact text)")
+
+
+_BODY_HEAD = re.compile(r"^\S.*  (\S+):(\d+)-(\d+)$")
+
+
+def _bodies(out: str) -> dict[str, int]:
+    """The function bodies a code search answer printed: {file: lines}."""
+    files: dict[str, int] = {}
+    lines = out.splitlines()
+    for i, line in enumerate(lines[:-1]):
+        m = _BODY_HEAD.match(line)
+        if m and lines[i + 1] == "```":
+            n = next((j for j in range(i + 2, len(lines)) if lines[j] == "```"), len(lines)) - (i + 2)
+            files[m.group(1)] = files.get(m.group(1), 0) + n
+    return files
 
 
 def _explain(args: dict, allowed: set[str] | None) -> str:
@@ -2247,6 +2300,10 @@ def _call_tool(name: str, args: dict, allowed: set[str] | None = None, caller: s
     asks (the shared server's user): a cursor is only valid for the caller and the projects that made it."""
     args = dict(args or {})
     if name in TOOLS_BY_NAME and not tool_on(name):
+        import code_guard  # noqa: PLC0415
+        if name in DISK_TOOLS and not code_guard.source_allowed():
+            raise ToolError(f"{name}: your access to this server has no source code. Ask with search, "
+                            "graph_explain, graph_affected or contracts_search instead.")
         if name not in addons.TOOLS:
             raise ToolError(f"unknown tool: {name} (the code is not on this server)")
         raise ToolError(f"unknown tool: {name} (the '{addons.TOOLS[name]}' add-on is off: ki addon install "
@@ -2608,7 +2665,7 @@ def _dispatch(name: str, args: dict, allowed: set[str] | None) -> str:
     if name == "review_context":
         return review_context(args, allowed)
     if name == "code_grep":
-        return code_grep(args, allowed)
+        return _code_grep_guarded(args, allowed)
     if name == "repo_map":
         return repo_map(args, allowed)
     if name == "graph_explain":

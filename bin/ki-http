@@ -71,6 +71,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import admin  # noqa: E402
+import code_guard  # noqa: E402
 import ki_core  # noqa: E402
 import mcp_rpc  # noqa: E402
 from usage import Usage  # noqa: E402,F401  (shared by every server; ki_http.Usage stays importable)
@@ -245,9 +246,11 @@ def log(msg: str) -> None:
 # --------------------------------------------------------------------------- auth
 
 class Identity:
-    def __init__(self, user: dict, projects: list[str], every: bool = False):
+    def __init__(self, user: dict, projects: list[str], every: bool = False, source: bool = True):
         self.user = user
         self.every = every
+        # False: answers about the code without the code itself (bin/code_guard.py)
+        self.source = source
         # "*" (every project) is a grant of its own: only it may use the unfiltered graph (ki_core._full).
         self.projects = ki_core.AllProjects(projects) if every else set(projects)
 
@@ -449,7 +452,8 @@ class Authenticator:
             return AuthError(503, "auth service gave an unexpected answer")
         projects = [p for p in projects if p in known] if known else projects
         # No project left is kept as an identity: check() refuses it for MCP, the admin pages decide by role.
-        return Identity(user, projects, every)
+        # `source` is optional; only an explicit false takes the source code away.
+        return Identity(user, projects, every, source=data.get("source") is not False)
 
 
 # --------------------------------------------------------------------------- usage
@@ -497,10 +501,12 @@ def handle_message(msg, ident: Identity) -> dict | None:
     def usage(_args: dict) -> str:
         return USAGE.report(with_users=False, only_user=ident.name) if USAGE else "(usage counting is off)"
 
-    return mcp_rpc.handle_message(msg, call=call, instructions=lambda: ki_core.instructions(sorted(ident.projects)),
-                                  extra_tools=(USAGE_TOOL,), extra_calls={USAGE_TOOL["name"]: usage},
-                                  on_call=on_call, on_initialize=warm_docs,
-                                  log=lambda m: log(f"{m} user={ident.name}"))
+    # the whole message runs as this user: the tool list and every call (bin/code_guard.py)
+    with code_guard.caller(ident.name, ident.source):
+        return mcp_rpc.handle_message(msg, call=call, instructions=lambda: ki_core.instructions(sorted(ident.projects)),
+                                      extra_tools=(USAGE_TOOL,), extra_calls={USAGE_TOOL["name"]: usage},
+                                      on_call=on_call, on_initialize=warm_docs,
+                                      log=lambda m: log(f"{m} user={ident.name}"))
 
 
 def _trusted_proxy(addr: str) -> bool:

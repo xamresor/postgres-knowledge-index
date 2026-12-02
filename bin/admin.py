@@ -1235,8 +1235,18 @@ def settings_page(base: str, csrf: str, note: str = "", bad: bool = False) -> by
             + panel("Settings", '<table><tr><th>Setting</th><th>What it does</th><th>Value</th><th></th></tr>'
                     + "".join(srows) + '</table>', ("the table settings" if _pg() else "settings.json in the config "
                                                     "folder") + "; an env variable wins")
+            + _code_alerts_panel()
             + '</main>')
     return page("KI admin · settings", body, base, "Settings", csrf)
+
+
+def _code_alerts_panel() -> str:
+    """The last bulk-reading alerts of bin/code_guard.py (code_files_alert_per_hour), newest first."""
+    import code_guard
+    lines = list(reversed(code_guard.recent_alerts()))[:20]
+    body = ("<ul>" + "".join(f"<li><code>{esc(x)}</code></li>" for x in lines) + "</ul>" if lines else
+            '<p class="muted">No user read more code files in one hour than the alert threshold.</p>')
+    return panel("Code reading alerts", body, "code_files_alert_per_hour; also in logs/code-alerts.log")
 
 
 PAID_ADDONS = ("scip", "audit", "metrics", "datadict", "fast-routes", "co-change", "api-breaking", "review")

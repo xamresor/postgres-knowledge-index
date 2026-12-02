@@ -31,6 +31,15 @@ The single source of truth for the current version is the `VERSION` file. It is 
   client. Only document formats (Markdown, PDF, Word, ODT, RTF, reST, AsciiDoc). `KI_IN_CODE_DOCS=0` turns it off.
 - A doc hit names the file to open and the lines that hold most of the question's words. The index keeps no doc
   text, so a hit used to be a title the agent had to find on disk; the server reads the lines at answer time.
+- **How much source code a user takes out** (`bin/code_guard.py`), on a shared server:
+  - a user without source code (`--no-source`, the "No source code" box on the Users tab, `source: false` from a
+    permission webhook; `KI_NO_SOURCE=1` for a whole server) gets no `code_read`, no `code_grep` and no function
+    bodies; the graph, the routes, the map and the docs still answer. Measured on 40 questions: 0.81 of the
+    answers against 0.95-0.99 with the code;
+  - `code_lines_per_day` (Settings, off by default): lines of code one user may get per day;
+  - `code_files_alert_per_hour` (200 by default): an alert in the server log, `logs/code-alerts.log` and on the
+    Settings page when one user opens more different code files in an hour.
+  A local server is never limited.
 - **Reading the code through the server.** `code_read` (new) gives lines of one file of the projects the caller
   may see, never `.env` or Laravel's generated caches. `code_grep` searches the code on the server's disk without the
   `code-grep` add-on (the add-on still keeps a copy in Postgres for a server without checkouts). `docs_get` reads the
