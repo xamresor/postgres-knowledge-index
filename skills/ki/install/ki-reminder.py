@@ -40,6 +40,13 @@ TRIGGERS = [
     "trace the",
     "trace this",
     "what breaks if",
+    "who calls",
+    "call site",
+    "entry point",
+    "end to end",
+    "step by step",
+    "which files",
+    "where is",
     # Russian
     "как работает",
     "как устроен",
@@ -58,8 +65,9 @@ TRIGGERS = [
 REMINDER = (
     "This prompt looks like a cross-codebase connection/architecture/impact "
     "question. Reach for the `ki` Code Knowledge Base FIRST, before grep/Explore: "
-    "invoke the `ki` skill and use its MCP tools (contracts_search, search, "
-    "graph_explain, graph_affected, graph_path). They follow real "
+    "pick the ki MCP tool by the question: who calls X or what breaks -> graph_affected; "
+    "an endpoint or frontend call -> contracts_search; one symbol -> graph_explain; how it works -> "
+    "search; code_grep only for exact text, never to find callers. They follow real "
     "edges (calls, eloquent, fk, sql, cross-repo http_request frontend->controller) "
     "and are more precise than text search. If the ki tools are deferred behind a "
     "tool-search index, load their schemas first, then call them. If you delegate "

@@ -52,8 +52,9 @@ SEARCH_AGENTS = {"", "explore", "general-purpose", "plan"}
 
 REASON = (
     f"ki first: this session has not asked the `{SERVER}` Code Knowledge Base yet. Start the search with a "
-    f"{PREFIX}* tool: search for a question, contracts_search for an endpoint, graph_explain for a symbol, "
-    "code_grep for exact text when the server has it. If these tools are deferred, load them with the tool search first. After one "
+    f"{PREFIX}* tool that fits the question: graph_affected for who calls X or what breaks, contracts_search for an "
+    "endpoint, graph_explain for a symbol, search for how something works; code_grep only for exact text (a field "
+    "name, a config key), never to find callers. If these tools are deferred, load them with the tool search first. After one "
     "ki call, also a failed one, Grep, Glob and search sub-agents work again. If you already know the file, "
     "read it or grep that one file."
 )

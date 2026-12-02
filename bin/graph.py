@@ -153,6 +153,55 @@ def tag_repo(g: dict, repo: str) -> dict:
     return g
 
 
+def repo_tags(paths: list[str]) -> list[str]:
+    """One distinct tag per input, as graphify's `distinct_repo_tags`: the folder above `graphify-out`,
+    widened with its parent when two collide, then numbered."""
+    dirs = [os.path.dirname(os.path.dirname(os.path.abspath(p))) for p in paths]
+    tags = [os.path.basename(d) or "repo" for d in dirs]
+    if len(set(tags)) != len(tags):
+        tags = [f"{os.path.basename(os.path.dirname(d))}_{os.path.basename(d)}"
+                if os.path.basename(os.path.dirname(d)) and os.path.basename(d) else (os.path.basename(d) or "repo")
+                for d in dirs]
+    seen: dict[str, int] = {}
+    out = []
+    for t in tags:
+        seen[t] = seen.get(t, 0) + 1
+        out.append(t if seen[t] == 1 else f"{t}-{seen[t]}")
+    return out
+
+
+def merge(paths: list[str]) -> dict:
+    """Merge one-project graphs into the cross-repo graph, in place of `graphify merge-graphs`.
+
+    The same result shape (ids `<repo>::<id>`, `repo` and `local_id` on every node, one edge per node pair
+    as in an undirected simple graph), but every edge keeps the direction its project graph wrote: graphify
+    restores caller -> callee when it saves a project graph, and its merge-graphs lost it again (it composes
+    undirected networkx graphs and writes each edge in networkx's order)."""
+    out_nodes: list[dict] = []
+    out_links: list[dict] = []
+    seen_nodes: dict[str, dict] = {}
+    seen_pairs: set[frozenset] = set()
+    for path, tag in zip(paths, repo_tags(paths)):
+        g = load(path)
+        for n in nodes(g):
+            nid = f"{tag}::{n['id']}"
+            node = {**n, "id": nid, "repo": tag}
+            node.setdefault("local_id", n["id"])
+            if nid in seen_nodes:          # networkx keeps one node and updates its attributes
+                seen_nodes[nid].update(node)
+                continue
+            seen_nodes[nid] = node
+            out_nodes.append(node)
+        for e in links(g):
+            s, t = f"{tag}::{e['source']}", f"{tag}::{e['target']}"
+            pair = frozenset((s, t))
+            if pair in seen_pairs:
+                continue
+            seen_pairs.add(pair)
+            out_links.append({**e, "source": s, "target": t})
+    return {"directed": False, "multigraph": False, "graph": {}, "nodes": out_nodes, "links": out_links}
+
+
 # --- I/O ----------------------------------------------------------------------------------------
 def read_json(path: str) -> Any:
     """Read any JSON file (routes tables, label maps) with the handle closed deterministically."""
@@ -215,5 +264,7 @@ if __name__ == "__main__":
     import sys
     if len(sys.argv) == 5 and sys.argv[1] == "tag-repo":   # graph.py tag-repo <in> <out> <repo>
         save(tag_repo(load(sys.argv[2]), sys.argv[4]), sys.argv[3])
+    elif len(sys.argv) >= 5 and sys.argv[1] == "merge":   # graph.py merge <out> <in1> <in2> ...
+        save(merge(sys.argv[3:]), sys.argv[2])
     else:
-        sys.exit("usage: graph.py tag-repo <in.json> <out.json> <repo>")
+        sys.exit("usage: graph.py tag-repo <in.json> <out.json> <repo> | graph.py merge <out.json> <in1.json> <in2.json> ...")

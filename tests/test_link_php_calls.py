@@ -61,5 +61,73 @@ class TypedCalls(unittest.TestCase):
         self.assertTrue(all(e["confidence"] == "INFERRED" for e in g["links"]))
 
 
+PAGE = """<?php
+namespace App\\Filament\\Pages;
+
+class CreateLicense
+{
+    protected function handle(array $data): Model
+    {
+        $service = app(LicenseService::class);
+        $other = new \\App\\Services\\Mailer();
+        $key = $service->issue($data);
+        $other->send($key);
+        resolve(LicenseService::class)->verify($key);
+        return collect($data)->each(function (Rental $rental) {
+            $rental->amount();
+        });
+    }
+}
+"""
+
+CONSOLE = """<?php
+use App\\Services\\LicenseService;
+
+Schedule::call(function () {
+    app(LicenseService::class)->expire();
+})->hourly();
+"""
+
+
+class ContainerCalls(unittest.TestCase):
+    """A service taken from the container (`app(X::class)`, `resolve(X::class)`, `new X`) is a typed
+    variable too. Missed before: a Filament page that issues license keys through `app(...)` was not a
+    caller of the key service, and a scheduled closure in routes/console.php was not a caller of anything."""
+
+    def _graph(self, d):
+        for rel, text in (("app/Filament/Pages/CreateLicense.php", PAGE), ("routes/console.php", CONSOLE)):
+            p = os.path.join(d, "api", rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as f:
+                f.write(text)
+        return {"nodes": [n("c", "CreateLicense", "class", "app/Filament/Pages/CreateLicense.php", 4),
+                          n("c.handle", ".handle()", "method", "app/Filament/Pages/CreateLicense.php", 6),
+                          n("con", "console.php", "file", "routes/console.php", 1),
+                          n("s", "LicenseService", "service", "app/Services/LicenseService.php", 5),
+                          n("s.issue", ".issue()", "method", "app/Services/LicenseService.php", 9),
+                          n("s.verify", ".verify()", "method", "app/Services/LicenseService.php", 20),
+                          n("s.expire", ".expire()", "method", "app/Services/LicenseService.php", 30),
+                          n("m", "Mailer", "service", "app/Services/Mailer.php", 5),
+                          n("m.send", ".send()", "method", "app/Services/Mailer.php", 9),
+                          n("r", "Rental", "model", "app/Models/Rental.php", 5),
+                          n("r.amount", ".amount()", "method", "app/Models/Rental.php", 9)],
+                "links": []}
+
+    def test_container_new_and_closure_parameters(self):
+        with tempfile.TemporaryDirectory() as d:
+            g = self._graph(d)
+            link_php_calls.link(g, d)
+        edges = {(e["source"], e["target"]) for e in g["links"]}
+        for want in (("c.handle", "s.issue"), ("c.handle", "m.send"), ("c.handle", "s.verify"),
+                     ("c.handle", "r.amount")):
+            self.assertIn(want, edges)
+
+    def test_top_level_code_calls_from_its_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            g = self._graph(d)
+            link_php_calls.link(g, d)
+        self.assertIn(("con", "s.expire"), {(e["source"], e["target"]) for e in g["links"]})
+
+
 if __name__ == "__main__":
     unittest.main()

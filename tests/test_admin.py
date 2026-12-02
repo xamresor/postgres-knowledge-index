@@ -206,6 +206,25 @@ class Admin(unittest.TestCase):
                 self.assertEqual(f.read(), mine)
             self.assertIn("compare it by hand", out)
 
+    def test_howto_installer_replaces_the_one_word_rule(self):
+        # The rule of 2026-11-26 said "also a search for one word": in an A/B run (2026-11-30) agents then
+        # called code_grep 47 times out of 47 and never the graph. The new rule picks the tool by question.
+        import io, os as _os, subprocess as _sp, sys as _sys, tempfile as _tf, zipfile as _zf
+        data, _ = admin.howto_file("ki-claude-setup.zip")
+        with _zf.ZipFile(io.BytesIO(data)) as z, _tf.TemporaryDirectory() as tmp:
+            z.extractall(_os.path.join(tmp, "bundle"))
+            repo = _os.path.join(tmp, "repo")
+            _os.makedirs(repo)
+            with open(_os.path.join(repo, "CLAUDE.md"), "w") as f:
+                f.write("# Rules\n\n" + admin.CLAUDE_MD_ONE_WORD_RULE + "\n")
+            _sp.run([_sys.executable, _os.path.join(tmp, "bundle", "install.py"), "--project", repo],
+                    check=True, capture_output=True)
+            with open(_os.path.join(repo, "CLAUDE.md")) as f:
+                text = f.read()
+        self.assertEqual(text, "# Rules\n\n" + admin.CLAUDE_MD_RULE + "\n")
+        self.assertNotIn("one word", admin.CLAUDE_MD_RULE)
+        self.assertIn("graph_affected", admin.CLAUDE_MD_RULE)
+
     def test_howto_files_are_a_fixed_list(self):
         c = self.client()
         self.sign_in(c, self.base)

@@ -36,9 +36,7 @@ class CodeGrep(unittest.TestCase):
         return ki_core.call_tool("code_grep", args, allowed)
 
     def test_a_path_glob_works_with_and_without_ripgrep(self):
-        for rg in ("/usr/bin/rg", None):
-            if rg and not shutil.which("rg"):
-                continue
+        for rg in (shutil.which("rg"), None):
             with mock.patch.object(ki_core.shutil, "which", lambda name, _r=rg: _r):
                 out = self.grep(pattern="SOS|sos_alarm", glob="src/stores/*")
                 self.assertIn("web:src/stores/SOSAlarm.js:1:", out, rg)

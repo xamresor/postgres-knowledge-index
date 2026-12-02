@@ -125,9 +125,10 @@ check: call the `version` tool and show the person the answer.
    Without it, `codex exec` refuses every ki call when the approval policy is `never`.
 3. Copy the skill from the setup bundle: `ki-claude-setup/skills/ki` to `~/.codex/skills/ki`.
 4. Add the rule to `AGENTS.md` (the repository's, or `~/.codex/AGENTS.md` for every project):
-   > Code search starts with ki: use the `ki` skill and its MCP tools (`search`
-   > for a question, `contracts_search` for an endpoint; `code_grep` for exact text only if the `code-grep` add-on is
-   > on) before `grep`, `rg` or `find` on code you do not know. Exact text in your own checkout: `grep` or `rg`.
+   > Code search starts with ki: before `grep`, `rg` or `find` on code you do not know, ask the `ki` MCP tools
+   > that fit the question: `graph_affected` for who calls X or what breaks, `contracts_search` for an endpoint,
+   > `graph_explain` for a symbol, `search` for how something works. Exact text (a field name, a config key, an
+   > error message) is grep work: `code_grep` if the `code-grep` add-on is on, else `grep` or `rg`.
 
    The guard hook from step 5 does not cover Codex, because Codex searches through the shell. The rule is the
    only thing that holds it.

@@ -69,7 +69,10 @@ because it follows real edges (calls, eloquent, fk, sql, http_request) rather th
    syntax, `inf` matched by name and can be wrong (check it in the file), `der` derived by KI
    (`in_domain` only groups a symbol with its domain). Example: `--> InvoiceService [references] scip app/Http/OrderController.php:L12`.
 5. **Reach for the graph BEFORE grep — and before delegating.** Every search where you do not know
-   the file yet starts here, also a search for one word (`code_grep` takes exact text, but only when the `code-grep` add-on is on; it is off by default, then use `grep` or `rg` in your own checkout for exact text). A project can
+   the file yet starts here, with the tool that fits the question: who calls X or what breaks -> `graph_affected`;
+   an endpoint -> `contracts_search`; a symbol -> `graph_explain`; how it works -> `search`. Exact text (a field
+   name, a config key, an error message) is grep work: `code_grep` when the `code-grep` add-on is on, else `grep`
+   or `rg` in your own checkout. Do not use `code_grep` to find callers: the graph has the call sites. A project can
    enforce it: the `ki-guard.py` hook refuses Grep, Glob and search sub-agents until the session calls
    a `ki` tool once. A spawned `Explore`/general
    sub-agent defaults to text search and will *not* use these tools unless told. If you delegate a

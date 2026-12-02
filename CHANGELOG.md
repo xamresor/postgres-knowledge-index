@@ -14,7 +14,25 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+### Fixed
+- **About a quarter of the graph's edges pointed the wrong way.** `graphify merge-graphs` composes the project
+  graphs as undirected networkx graphs and writes each edge in networkx's order: on a real build 3646 of 12881
+  edges came out reversed (callee -> caller), so `graph_affected` listed the callees of a method instead of its
+  callers, and a TypeScript type had "no affected nodes". The build merges with `bin/graph.py merge` now: the same
+  nodes, edges and ids, each edge in the direction its project graph wrote. Rebuild the graph to get it.
+- PHP calls through the service container are linked: `$s = app(X::class)`, `resolve(X::class)`,
+  `app()->make(X::class)`, `new X(...)`, and `app(X::class)->m()` directly. A closure's typed parameters count for
+  the function it sits in, and code outside functions (a `Schedule::call` in `routes/console.php`) calls from its
+  file node.
+
 ### Changed
+- **The CLAUDE.md rule picks the tool by the question.** The old rule ("also a search for one word") made agents
+  use `code_grep` for everything: in an A/B run with Claude Code, 47 of 47 ki calls were `code_grep`, never the
+  graph. `install.py` replaces the old rule. The guard hook's message, the reminder hook (new triggers: "who
+  calls", "call site", "end to end", ...), the `ki` skill and `code_grep`'s description say the same.
+- `ki-mcp` (the local stdio server) ends an answer with the real folder of each code folder of the projects it
+  names, e.g. `[files on this machine: renget-api: app/ = /src/rentget/apps/api/app/]`. An agent had guessed the
+  folder from the project name and failed seven reads in a row. `KI_LOCAL_PATHS=off` turns it off.
 - Copyright of the core and the add-ons is held by the author, Romans Sereda. SIA Mariman sells commercial
   licences under an exclusive licence from him. CLA version 1.2 names Romans Sereda as the Maintainer again
   (1.1 named SIA Mariman; no one had signed 1.0 or 1.1).

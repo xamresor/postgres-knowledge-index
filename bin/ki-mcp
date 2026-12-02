@@ -27,6 +27,10 @@ import warm
 PROTO = "2024-11-05"
 
 
+# graph answers whose `path:Lnnn` get the source line under them (ki_core.with_source_lines)
+SOURCE_TOOLS = {"graph_affected", "graph_explain", "graph_path", "graph_routes", "contracts_search"}
+
+
 def send(msg: dict) -> None:
     sys.stdout.write(json.dumps(msg) + "\n")
     sys.stdout.flush()
@@ -94,6 +98,11 @@ def handle(req: dict) -> dict | None:
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "params must be an object"}}
         try:
             text, err = ki_core.call_tool(p.get("name", ""), p.get("arguments", {}) or {}), False
+            # this server runs where the code is: say where the answer's files live (KI_LOCAL_PATHS=off: not)
+            if os.environ.get("KI_LOCAL_PATHS", "on") != "off":
+                if p.get("name") in SOURCE_TOOLS:
+                    text = ki_core.with_source_lines(text)
+                text += ki_core.local_paths_note(text)
         except ki_core.ToolError as e:
             # A bad call is the caller's bug: report it as tool output (an agent can read and
             # retry) rather than as a protocol error it cannot see; isError marks it as such.

@@ -530,6 +530,72 @@ def code_roots(names) -> dict[str, list[tuple[str | None, str]]]:
     return {n: [(None, os.path.join(KI, "repos", n))] for n in names if os.path.isdir(os.path.join(KI, "repos", n))}
 
 
+def local_paths_note(text: str) -> str:
+    """For a server that runs on the machine of the code (ki-mcp): the real folder of each code folder of
+    the projects an answer names. An answer says `renget-api:app/X.php` or `[projects: renget-api]` with
+    `app/X.php`; an agent that guessed the folder from the project name failed its reads (A/B run
+    2026-11-30). Empty when the answer names no project or the folders are unknown."""
+    named = [n for n in sorted(PROJECTS) if re.search(r"(?<![\w-])" + re.escape(n) + r"(?![\w-])", text)]
+    if not named:
+        return ""
+    try:
+        roots = code_roots(named)
+    except Exception:  # noqa: BLE001 — a note, never a reason to fail the answer
+        return ""
+    parts = [f"{n}: " + ", ".join(f"{b}/ = {f.rstrip('/')}/" for b, f in roots[n] if b)
+             for n in named if any(b for b, _ in roots.get(n, []))]
+    return ("\n\n[files on this machine: " + "; ".join(parts) + "]") if parts else ""
+
+
+SOURCE_LINES_MAX = 30       # source lines added to one answer
+SOURCE_LINE_CHARS = 160
+_SITE = re.compile(r"(?:(?<![\w/.-])([A-Za-z0-9][\w.-]*)[ :])?((?:[\w@.-]+/)*[\w@.-]+\.\w+):L(\d+)\b")
+
+
+def with_source_lines(text: str) -> str:
+    """For a server that runs on the machine of the code (ki-mcp): under each `path:Lnnn` of a graph answer,
+    the source line itself, read from disk now (the index keeps no text). An agent opened the files after
+    nearly every answer to see the call (A/B run 2026-11-30). A path that does not resolve stays as it was."""
+    named = [n for n in sorted(PROJECTS) if re.search(r"(?<![\w-])" + re.escape(n) + r"(?![\w-])", text)]
+    if not named:
+        return text
+    try:
+        roots = code_roots(named)
+    except Exception:  # noqa: BLE001 — an extra, never a reason to fail the answer
+        return text
+    cache: dict[str, list[str] | None] = {}
+
+    def source(project_hint: str | None, rel: str, line: int) -> str | None:
+        head, _, rest = rel.partition("/")
+        for proj in ([project_hint] if project_hint in roots else named):
+            for base, folder in roots.get(proj, []):
+                if base and base == head and rest:
+                    path = os.path.join(folder, rest)
+                    if path not in cache:
+                        try:
+                            with open(path, encoding="utf-8", errors="replace") as fh:
+                                cache[path] = fh.read().splitlines()
+                        except OSError:
+                            cache[path] = None
+                    lines = cache[path]
+                    if lines and 0 < line <= len(lines):
+                        return lines[line - 1].strip()[:SOURCE_LINE_CHARS]
+        return None
+
+    out, added = [], 0
+    for row in text.split("\n"):
+        out.append(row)
+        if added >= SOURCE_LINES_MAX:
+            continue
+        m = _SITE.search(row)
+        if m:
+            src = source(m.group(1), m.group(2), int(m.group(3)))
+            if src:
+                out.append("    | " + src)
+                added += 1
+    return "\n".join(out)
+
+
 def code_grep(args: dict, allowed: set[str] | None) -> str:
     """Exact text search over the indexed code, read where it lives (bin/project_files.py keeps the same
     files as the build), for what the graph does not hold: config keys, SQL, error messages, strings,
@@ -867,7 +933,7 @@ def instructions(projects: list[str] | None = None) -> str:
         "how A reaches B -> graph_routes (several ways, with the routes they cross) or graph_path (one shortest); "
         + _plugin_instructions() +
         "a diff or a pull request to review -> review_context (pass the git diff); "
-        + ("an exact string, config key, SQL or error text -> code_grep; " if addons.on("code-grep") else "") +
+        + ("an exact string, field name, config key, SQL or error text -> code_grep (not for callers: graph_affected); " if addons.on("code-grep") else "") +
         "a free question -> search (domain docs, code or both). "
         "Trust tag after each edge: scip checked by a compiler index, ext from the syntax, inf matched by "
         "name and can be wrong, der derived by KI. in_domain only groups a symbol with its "
@@ -956,7 +1022,8 @@ TOOLS = [
     {"name": "code_grep",
      "description": "Exact text search over the indexed code with a regular expression: config keys, SQL, "
                     "error messages, string literals, comments, anything the graph does not hold. "
-                    "Answers project:path:line: text. For symbols and how they connect use graph_explain.",
+                    "Answers project:path:line: text. Not for who calls a method or what breaks: graph_affected "
+                    "answers that with the call sites, also through typed variables and across repos.",
      "inputSchema": {"type": "object", "properties": {
          "pattern": {"type": "string", "description": "regular expression (ripgrep/ERE syntax)"},
          "glob": {"type": "string", "description": "only files matching this, e.g. '*.php' or 'config/**'"},
@@ -1099,9 +1166,16 @@ for _t in TOOLS:
 TOOLS_BY_NAME = {t["name"]: t for t in TOOLS}
 
 
+# Claude Code shows a tool with this mark from the start instead of behind its tool search, which cost a
+# turn in most runs of an A/B test (2026-11-30). Only the tools that answer most questions: each one marked
+# is in the context of every turn.
+ALWAYS_LOAD = ("graph_affected", "contracts_search", "graph_explain", "search")
+
+
 def tools() -> list[dict]:
     """The tools this server publishes: the core ones and those of the add-ons that are on."""
-    return [t for t in TOOLS if addons.tool_on(t["name"])]
+    return [({**t, "_meta": {**(t.get("_meta") or {}), "anthropic/alwaysLoad": True}}
+             if t["name"] in ALWAYS_LOAD else t) for t in TOOLS if addons.tool_on(t["name"])]
 
 _JSON_TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool,
                "object": dict, "array": list}

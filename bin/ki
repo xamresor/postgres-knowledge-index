@@ -792,7 +792,9 @@ build_graph() {
     if [ -f "$OUT/$m" ]; then cp -p "$OUT/$m" "$work/$m"; fi
   done
   if [ "${#merge_inputs[@]}" -ge 2 ]; then
-    graphify merge-graphs "${merge_inputs[@]}" --out "$g" >/dev/null
+    # Not `graphify merge-graphs`: it composes undirected graphs and wrote about a quarter of the edges
+    # callee -> caller (graph_affected then listed callees). bin/graph.py merge keeps each edge's direction.
+    "$PY" "$KI/bin/graph.py" merge "$g" "${merge_inputs[@]}"
   else
     # a single-project KI is legitimate — merge-graphs needs >=2, so adopt the one graph and tag it the
     # way merge-graphs does (`repo`, ids `<repo>::<id>`): the linkers look nodes up by (repo, file).

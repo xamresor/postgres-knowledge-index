@@ -149,9 +149,14 @@ cp ki-claude-setup/hooks/ki-reminder.py ki-claude-setup/hooks/ki-guard.py /path/
 
 ```markdown
 ## Code search
-Start every search of the code with the `ki` skill and its MCP tools, also a search for one word. Go to Grep, Glob or a search sub-agent first only when you already know the file.
-When you delegate a search to a sub-agent, tell it to use the `ki` tools.
-The index is as old as its last build: check a claim against the file before you rely on it.
+Ask the `ki` MCP tools before Grep, Glob or a search sub-agent, unless you already know the file. Pick the tool by the question:
+- who calls X, what breaks if X changes -> `graph_affected` (the call sites, also across repos)
+- an endpoint, a frontend call, which controller serves a URL -> `contracts_search`
+- one symbol and its neighbours -> `graph_explain`; how A reaches B -> `graph_routes`
+- how something works, where the docs say it -> `search`
+Exact text (a field name, a config key, an error message) is a job for grep: `code_grep` or Grep.
+When you delegate a search to a sub-agent, tell it the same.
+The index is as old as its last build: read the lines it names before you change them, but do not repeat its search with grep.
 ```
 
 The rule has no "for a non-trivial question" clause on purpose. An agent that may judge a search as

@@ -99,3 +99,47 @@ class TagRepo(unittest.TestCase):
         self.assertEqual(out["nodes"][0]["id"], "shop::a_b")
         self.assertEqual(out["nodes"][0]["repo"], "shop")
         self.assertEqual((out["links"][0]["source"], out["links"][0]["target"]), ("shop::a_b", "shop::a_b"))
+
+
+class Merge(unittest.TestCase):
+    """bin/graph.py merge replaces `graphify merge-graphs`, which loads each graph as an undirected
+    networkx Graph and writes every edge in whatever order networkx keeps it: on a real build 1358 of
+    2519 AST `calls` edges came out callee -> caller, and graph_affected listed the callees."""
+
+    def _write(self, d, name, g):
+        p = os.path.join(d, name, "graphify-out", "graph.json")
+        os.makedirs(os.path.dirname(p))
+        graph.write_json(g, p)
+        return p
+
+    def test_the_caller_stays_the_source(self):
+        # issue() calls hasSecret(), but hasSecret() comes first in the file and in the node list
+        api = {"directed": False, "multigraph": False, "graph": {},
+               "nodes": [{"id": "s_hassecret", "label": ".hasSecret()"}, {"id": "s_issue", "label": ".issue()"}],
+               "links": [{"source": "s_issue", "target": "s_hassecret", "relation": "calls"}]}
+        web = {"nodes": [{"id": "w_a", "label": "a()"}, {"id": "w_b", "label": "b()"}],
+               "links": [{"source": "w_b", "target": "w_a", "relation": "calls"}]}
+        with tempfile.TemporaryDirectory() as d:
+            out = graph.merge([self._write(d, "api", api), self._write(d, "web", web)])
+        pairs = {(e["source"], e["target"]) for e in out["links"]}
+        self.assertEqual(pairs, {("api::s_issue", "api::s_hassecret"), ("web::w_b", "web::w_a")})
+
+    def test_shape_matches_merge_graphs(self):
+        g = {"nodes": [{"id": "x", "label": "X", "repo": "old"}], "links": [], "hyperedges": [],
+             "built_at_commit": "abc"}
+        with tempfile.TemporaryDirectory() as d:
+            out = graph.merge([self._write(d, "api", g), self._write(d, "web", g)])
+        self.assertEqual(set(out), {"directed", "multigraph", "graph", "nodes", "links"})
+        self.assertFalse(out["directed"])
+        self.assertEqual([(n["id"], n["repo"], n["local_id"]) for n in out["nodes"]],
+                         [("api::x", "api", "x"), ("web::x", "web", "x")])
+
+    def test_one_edge_per_pair_like_an_undirected_graph(self):
+        # graphify's graphs are simple and undirected: a pair keeps one edge, the first one written
+        g = {"nodes": [{"id": "a"}, {"id": "b"}],
+             "links": [{"source": "a", "target": "b", "relation": "calls"},
+                       {"source": "b", "target": "a", "relation": "references"}]}
+        with tempfile.TemporaryDirectory() as d:
+            out = graph.merge([self._write(d, "api", g), self._write(d, "web", {"nodes": [], "links": []})])
+        self.assertEqual([(e["source"], e["target"], e["relation"]) for e in out["links"]],
+                         [("api::a", "api::b", "calls")])

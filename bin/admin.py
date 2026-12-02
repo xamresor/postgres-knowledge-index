@@ -681,10 +681,23 @@ HOWTO_BUNDLE_FILES = {
 GUARD_MATCHER = "Grep|Glob|Agent|Task"
 
 CLAUDE_MD_RULE = ("## Code search\n"
-                  "Start every search of the code with the `ki` skill and its MCP tools, also a search for one "
-                  "word. Go to Grep, Glob or a search sub-agent first only when you already know the file.\n"
-                  "When you delegate a search to a sub-agent, tell it to use the `ki` tools.\n"
-                  "The index is as old as its last build: check a claim against the file before you rely on it.")
+                  "Ask the `ki` MCP tools before Grep, Glob or a search sub-agent, unless you already know the "
+                  "file. Pick the tool by the question:\n"
+                  "- who calls X, what breaks if X changes -> `graph_affected` (the call sites, also across repos)\n"
+                  "- an endpoint, a frontend call, which controller serves a URL -> `contracts_search`\n"
+                  "- one symbol and its neighbours -> `graph_explain`; how A reaches B -> `graph_routes`\n"
+                  "- how something works, where the docs say it -> `search`\n"
+                  "Exact text (a field name, a config key, an error message) is a job for grep: `code_grep` or Grep.\n"
+                  "When you delegate a search to a sub-agent, tell it the same.\n"
+                  "The index is as old as its last build: read the lines it names before you change them, but do not "
+                  "repeat its search with grep.")
+# The rule of 2026-11-26. "Also a search for one word" made agents call code_grep for everything and never
+# the graph (A/B run 2026-11-30, 47 of 47 calls): install.py replaces it with the rule above.
+CLAUDE_MD_ONE_WORD_RULE = ("## Code search\n"
+                           "Start every search of the code with the `ki` skill and its MCP tools, also a search for one "
+                           "word. Go to Grep, Glob or a search sub-agent first only when you already know the file.\n"
+                           "When you delegate a search to a sub-agent, tell it to use the `ki` tools.\n"
+                           "The index is as old as its last build: check a claim against the file before you rely on it.")
 # The rule as it read before kb was renamed to ki: install.py replaces it with the new one.
 CLAUDE_MD_KB_RULE = ("## Code search\n"
                      "Start every search of the code with the `kb` skill and its MCP tools, also a search for one "
@@ -726,6 +739,7 @@ FILES = ["skills/ki/SKILL.md", "skills/doc-organization/SKILL.md", "hooks/ki-rem
 RULE = __RULE__
 OLD_RULE = __OLD_RULE__
 KB_RULE = __KB_RULE__
+ONE_WORD_RULE = __ONE_WORD_RULE__
 # event, matcher, script: the reminder on a prompt, the guard before a search.
 HOOKS = [("UserPromptSubmit", None, "ki-reminder.py"), ("PreToolUse", __MATCHER__, "ki-guard.py")]
 SERVER = "ki"
@@ -840,9 +854,9 @@ def install(args):
             text = f.read()
     if RULE in text:
         print("kept    ", claude_md, "(the rule is there)")
-    elif OLD_RULE in text or KB_RULE in text:
+    elif OLD_RULE in text or KB_RULE in text or ONE_WORD_RULE in text:
         with open(claude_md, "w", encoding="utf-8") as f:
-            f.write(text.replace(OLD_RULE, RULE).replace(KB_RULE, RULE))
+            f.write(text.replace(OLD_RULE, RULE).replace(KB_RULE, RULE).replace(ONE_WORD_RULE, RULE))
         print("updated ", claude_md, "(the rule of an older installer is replaced)")
     elif RULE.splitlines()[0] in text or OLD_RULE.splitlines()[0] in text:
         print("kept    ", claude_md, "(it has its own text under the heading of the rule: compare it by hand)")
@@ -980,6 +994,7 @@ def howto_bundle() -> bytes | None:
             z.writestr(arc, found[0])
         z.writestr("install.py", (INSTALL_PY.replace("__OLD_RULE__", json.dumps(CLAUDE_MD_OLD_RULE))
                                   .replace("__KB_RULE__", json.dumps(CLAUDE_MD_KB_RULE))
+                                  .replace("__ONE_WORD_RULE__", json.dumps(CLAUDE_MD_ONE_WORD_RULE))
                                   .replace("__RULE__", json.dumps(CLAUDE_MD_RULE))
                                   .replace("__MATCHER__", json.dumps(GUARD_MATCHER))))
     return buf.getvalue()

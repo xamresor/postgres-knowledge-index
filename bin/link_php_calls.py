@@ -14,6 +14,11 @@ The rule is local and cheap, no type inference:
     `$this->payouts` in the whole class;
   * `$rental->chargeNowAmount(` and `$this->payouts->book(` then become `calls` edges from the
     enclosing method to the method of that class (or interface) when the graph has it.
+  * a variable taken from the container or built in place types it too: `$s = app(X::class)`,
+    `resolve(X::class)`, `app()->make(X::class)`, `new X(...)`; and `app(X::class)->m(` is a call of X::m;
+  * a closure's typed parameters (`function (Rental $r)`, `fn (Rental $r) =>`) count for the function the
+    closure sits in, the place an agent reads as the caller;
+  * code outside any function (routes/console.php, a Schedule::call closure) calls from its file node.
 Edges are INFERRED (the type is the declared one; a subclass or a reassigned variable is not seen).
 
 Usage: link_php_calls.py <graph.json> <sources.json | stage dir>   (bin/project_files.py)
@@ -32,6 +37,10 @@ PROP_RE = re.compile(r"\b(?:private|protected|public)\s+(?:readonly\s+)?" + TYPE
 VAR_CALL_RE = re.compile(r"\$(\w+)\s*(?:\?->|->)\s*(\w+)\s*\(")
 PROP_CALL_RE = re.compile(r"\$this\s*->\s*(\w+)\s*(?:\?->|->)\s*(\w+)\s*\(")
 FUNC_RE = re.compile(r"\bfunction\s+&?(\w+)\s*\(")
+CLOSURE_RE = re.compile(r"\b(?:function|fn)\s*&?\s*\(")
+_MADE = r"(?:(?:app|resolve)\(\s*" + TYPE + r"::class\s*\)|app\(\)\s*->\s*make\(\s*" + TYPE + r"::class\s*\))"
+ASSIGN_RE = re.compile(r"\$(\w+)\s*=\s*(?:" + _MADE + r"|new\s+" + TYPE + r"\s*\()")
+DIRECT_RE = re.compile(_MADE + r"\s*(?:\?->|->)\s*(\w+)\s*\(")
 SCALARS = {"int", "float", "string", "bool", "array", "callable", "iterable", "object", "mixed", "void",
            "self", "static", "null", "false", "true", "never", "Closure"}
 CONTAINERS = {"class", "model", "controller", "interface", "trait", "service", "request", "resource", "enum"}
@@ -93,34 +102,62 @@ def link(g: dict, repos_dir) -> int:
                 return hit
         return None
 
+    # the file node of each PHP file (label = the file name, line 1): the caller of code outside functions
+    file_nodes: dict[tuple[str, str], str] = {}
+    for n in nodes:
+        f, repo = n.get("source_file") or "", n.get("repo") or ""
+        if f.endswith(".php") and str(n.get("label") or "") == f.rsplit("/", 1)[-1] \
+                and str(n.get("source_location") or "") in ("L1", ""):
+            file_nodes.setdefault((repo, f), n["id"])
+
+    def typed(t: str) -> str | None:
+        s = _short(t) if t else ""
+        return s if s and s not in SCALARS else None
+
     added = 0
-    for (repo, f), starts in per_file.items():
+    for (repo, f) in sorted(set(per_file) | set(file_nodes)):
+        starts = sorted(per_file.get((repo, f), []))
         text = tree.read(repo, f)
         if text is None:
             continue
-        starts.sort()
         props = {name: _short(t) for t, name in PROP_RE.findall(text) if _short(t) not in SCALARS}
-        # every function of the file: its parameter types and the span of its body
-        funcs = []
+        # every function of the file: its parameter types and the span of its body; the code before the
+        # first function belongs to the file (a routes file has no function at all)
+        funcs = [(0, {}, True)]
         for m in FUNC_RE.finditer(text):
             sig = _signature(text, m.end() - 1)
             params = {name: _short(t) for t, name in PARAM_RE.findall(sig) if _short(t) not in SCALARS}
             props.update({name: _short(t) for t, name in PROP_RE.findall(sig) if _short(t) not in SCALARS})
-            funcs.append((m.start(), params))
-        for idx, (pos, params) in enumerate(funcs):
+            funcs.append((m.start(), params, False))
+        for idx, (pos, params, top) in enumerate(funcs):
             end = funcs[idx + 1][0] if idx + 1 < len(funcs) else len(text)
             body = text[pos:end]
+            if not body.strip():
+                continue
             line0 = _line_of(text, pos)
             owner = None
-            for ln, nid in starts:              # the graph's method node for this function
-                if ln <= line0 + 1:
-                    owner = nid
+            if top:
+                owner = file_nodes.get((repo, f))
+            else:
+                for ln, nid in starts:              # the graph's method node for this function
+                    if ln <= line0 + 1:
+                        owner = nid
             if owner is None:
                 continue
-            calls = [(params.get(v), meth, mm.start()) for mm in VAR_CALL_RE.finditer(body)
+            local = dict(params)
+            for cm in CLOSURE_RE.finditer(body):    # closure parameters: `function (Rental $r)`, `fn (X $x)`
+                sig = _signature(body, cm.end() - 1)
+                local.update({name: _short(t) for t, name in PARAM_RE.findall(sig) if _short(t) not in SCALARS})
+            for v, t_app, t_make, t_new in ASSIGN_RE.findall(body):   # `$s = app(X::class)`, `new X(`
+                t = typed(t_app or t_make or t_new)
+                if t:
+                    local[v] = t
+            calls = [(local.get(v), meth, mm.start()) for mm in VAR_CALL_RE.finditer(body)
                      for v, meth in [mm.groups()] if v != "this"]
             calls += [(props.get(p), meth, mm.start()) for mm in PROP_CALL_RE.finditer(body)
                       for p, meth in [mm.groups()]]
+            calls += [(typed(t_app or t_make), meth, mm.start()) for mm in DIRECT_RE.finditer(body)
+                      for t_app, t_make, meth in [mm.groups()]]
             for type_name, meth, off in calls:
                 if not type_name:
                     continue
