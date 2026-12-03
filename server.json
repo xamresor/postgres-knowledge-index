@@ -1,0 +1,41 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.xamresor/postgres-knowledge-index",
+  "title": "Knowledge Index (KI)",
+  "description": "Code search for AI agents across repos: call graph, frontend-to-API routes, docs. Self-hosted.",
+  "version": "0.17.0",
+  "websiteUrl": "https://knowledge-index.sereda.lv",
+  "repository": {
+    "url": "https://github.com/xamresor/postgres-knowledge-index",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/xamresor/postgres-knowledge-index:0.17.0",
+      "transport": {
+        "type": "streamable-http",
+        "url": "http://localhost:8899/mcp"
+      },
+      "environmentVariables": [
+        {
+          "name": "KI_DATABASE_URL",
+          "description": "Postgres 17 with pgvector, e.g. postgresql://ki:<password>@db:5432/ki. The full stack is docker/compose.postgres.yml.",
+          "isRequired": true,
+          "isSecret": true
+        },
+        {
+          "name": "KI_EMBED_URL",
+          "description": "OpenAI-compatible embedding endpoint, e.g. http://embed:11435/v1 (the embed service in docker/compose.postgres.yml).",
+          "isRequired": true
+        },
+        {
+          "name": "KI_API_TOKEN",
+          "description": "Bearer token the MCP clients send to this server.",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

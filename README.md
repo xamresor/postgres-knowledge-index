@@ -5,6 +5,8 @@
 
 **Documentation: [knowledge-index.sereda.lv](https://knowledge-index.sereda.lv)**: getting started, every setting, the shared server.
 
+Listed in the [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.xamresor/postgres-knowledge-index), on [Glama](https://glama.ai/mcp/servers/xamresor/postgres-knowledge-index) and on [LobeHub](https://lobehub.com/mcp/xamresor-postgres-knowledge-index).
+
 **One search over several related code projects and their docs, for AI agents.** In a few minutes it builds a
 map of the projects (for example a Laravel API and its Vue or React frontends) and answers what depends on
 what, which screen calls which route, how to get from A to B across repositories, and what a pull request

@@ -14,7 +14,11 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+## [0.17.0] — 2026-12-03
+
 ### Added
+- **Catalog listings.** `server.json` for the official MCP Registry, `glama.json` for Glama, and the image label
+  `io.modelcontextprotocol.server.name` the registry checks to tie the image to this repository.
 - **Code search of its own in Postgres mode.** `search` (code) ranks the symbols by the question's words in their
   names and paths (rare words weigh more, classes before methods, symbols linked to other strong hits first) and
   by the names the best docs use, instead of graphify's walk from every matching word. On 52 real agent questions

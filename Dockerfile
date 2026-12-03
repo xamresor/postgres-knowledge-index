@@ -52,7 +52,8 @@ FROM python:3.13.18-slim-bookworm
 LABEL org.opencontainers.image.title="knowledge-index" \
       org.opencontainers.image.description="Shared Knowledge Index server: ki-http, graphify, qmd" \
       org.opencontainers.image.source="https://github.com/xamresor/postgres-knowledge-index" \
-      org.opencontainers.image.licenses="AGPL-3.0-or-later"
+      org.opencontainers.image.licenses="AGPL-3.0-or-later" \
+      io.modelcontextprotocol.server.name="io.github.xamresor/postgres-knowledge-index"
 # rsync puts the docs into the temporary folder the doc index reads, git lets ki-refresh read the HEADs of the read-only checkouts,
 # ripgrep makes code_grep fast. EXTRA_PACKAGES adds Debian packages, e.g. the docs extractors:
 #   docker build --build-arg EXTRA_PACKAGES="poppler-utils pandoc tesseract-ocr" .
