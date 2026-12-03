@@ -1,4 +1,4 @@
-.PHONY: install check build graph docs update label status open vendor demo demo-build qmd-backend serve test test-all smoke mutation help
+.PHONY: install check build graph docs update label status open vendor demo demo-build qmd-backend serve test test-all smoke mutation release-catalogs help
 .DEFAULT_GOAL := help
 
 install: ## First-run setup: check requirements, create config, print the MCP snippet
@@ -57,6 +57,19 @@ smoke:  ## The new user's path against a real image: compose up, demo build, MCP
 
 mutation: ## Break the link_http matcher on purpose; every mutant must fail the tests
 	@python3 bench/mutation.py
+
+release-catalogs: ## After a release tag: LobeHub listing from lhm.plugin.json, then wait until the MCP Registry (CI) has VERSION
+	@v="$$(tr -d '[:space:]' < VERSION)"; \
+	echo "LobeHub: lhm.plugin.json, version $$v"; \
+	npx -y @lobehub/market-cli plugin update || { echo "LobeHub failed: sign in with 'npx -y @lobehub/market-cli login', then run this again"; exit 1; }; \
+	echo "MCP Registry: waiting for $$v (the CI job 'registry' publishes it after the image, up to 15 min)"; \
+	for i in $$(seq 1 30); do \
+	  if curl -fsS "https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.xamresor/postgres-knowledge-index" \
+	     | python3 -c 'import json,sys; v=sys.argv[1]; d=json.load(sys.stdin); sys.exit(0 if any(s["server"].get("version")==v for s in d.get("servers",[])) else 1)' "$$v"; then \
+	    echo "MCP Registry: $$v is listed"; exit 0; fi; \
+	  sleep 30; \
+	done; \
+	echo "MCP Registry: $$v is not listed after 15 min: look at the job 'registry' in GitHub Actions (workflow Image, the tag v$$v)"; exit 1
 
 help:
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed -E 's/:.*## /\t/' | sort
