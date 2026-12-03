@@ -14,6 +14,8 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+## [0.18.0] — 2026-12-03
+
 ### Added
 - **Routes read from the source, without running the app.** `routes` may name the folder of a Go or Python
   app: the route calls are read from the code (`bin/code-routes`). Go: chi, gin, echo, gorilla/mux, net/http

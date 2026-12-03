@@ -3,7 +3,7 @@
   "name": "io.github.xamresor/postgres-knowledge-index",
   "title": "Knowledge Index (KI)",
   "description": "Code search for AI agents across repos: call graph, frontend-to-API routes, docs. Self-hosted.",
-  "version": "0.17.0",
+  "version": "0.18.0",
   "websiteUrl": "https://knowledge-index.sereda.lv",
   "repository": {
     "url": "https://github.com/xamresor/postgres-knowledge-index",
@@ -12,7 +12,7 @@
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/xamresor/postgres-knowledge-index:0.17.0",
+      "identifier": "ghcr.io/xamresor/postgres-knowledge-index:0.18.0",
       "transport": {
         "type": "streamable-http",
         "url": "http://localhost:8899/mcp"
