@@ -1,0 +1,7 @@
+{
+  "identifier": "xamresor-postgres-knowledge-index",
+  "name": "Knowledge Index (Postgres)",
+  "version": "0.18.0",
+  "description": "Code search for AI agents over several repositories: call graph, frontend-to-API routes, docs search. Answers about code, even for agents without access to the code. Postgres + pgvector, on-prem.",
+  "homepage": "https://knowledge-index.sereda.lv"
+}

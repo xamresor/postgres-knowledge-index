@@ -17,6 +17,8 @@ The single source of truth for the current version is the `VERSION` file. It is 
 ### Added
 - A release tag publishes `server.json` to the MCP Registry from CI (job `registry` in `image.yml`, after the
   image). It signs in by GitHub OIDC, so no registry token is kept or renewed by hand.
+- `lhm.plugin.json`, the LobeHub listing (`npx -y @lobehub/market-cli plugin update` after a release). A test
+  checks that it and `server.json` name the version in `VERSION`.
 
 ## [0.18.0] — 2026-12-03
 

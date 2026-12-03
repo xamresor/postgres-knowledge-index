@@ -385,6 +385,16 @@ class Workflows(unittest.TestCase):
         self.assertRegex(job, r'PUBLISHER_SHA256: [0-9a-f]{64}\n')
         self.assertNotIn("secrets.", job)
 
+    def test_the_catalog_manifests_name_the_version_of_this_checkout(self):
+        """A release bumps VERSION, server.json (MCP Registry, also the image tag) and lhm.plugin.json (LobeHub,
+        published by hand: `npx -y @lobehub/market-cli plugin update`) together."""
+        import json
+        version = read("VERSION").strip()
+        server = json.loads(read("server.json"))
+        self.assertEqual(server["version"], version)
+        self.assertTrue(server["packages"][0]["identifier"].endswith(":" + version))
+        self.assertEqual(json.loads(read("lhm.plugin.json"))["version"], version)
+
     def test_every_action_is_pinned_by_commit(self):
         for name in ("image.yml", "tests.yml"):
             for ref in re.findall(r"uses:\s*(\S+)", read(f".github/workflows/{name}")):
