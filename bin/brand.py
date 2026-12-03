@@ -1,4 +1,4 @@
-"""The KI icon (design/icon/README.md), for the pages the server renders itself."""
+"""The KI icon (the same mark as web/favicon.svg and docs/public/favicon.svg), for the pages the server renders itself."""
 from __future__ import annotations
 
 from urllib.parse import quote

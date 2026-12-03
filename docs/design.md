@@ -405,4 +405,4 @@ Not aspirations — these are the properties the code already has, kept explicit
 The indexed projects are **never modified**. Their code is read where it lives; graphify gets a filtered copy that is removed when it ends. The index
 lives in Postgres, and the build cache and logs in the `ki-data` volume.
 
-See `CLAUDE.md` for the agent query workflow.
+The agent query workflow: the `ki` skill (`skills/ki/SKILL.md`).

@@ -99,3 +99,7 @@ sandbox/node_modules/
 .mcp.json
 # The code map a build writes into the data folder (bin/project_map.py)
 /map/
+
+# Local agent instructions and design working files of the maintainer: not part of the product
+/CLAUDE.md
+/design/

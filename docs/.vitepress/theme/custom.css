@@ -1,4 +1,4 @@
-/* Thread Atlas: the look of the Knowledge Index docs site. Spec: design/thread-atlas/codex-spec.md. */
+/* Thread Atlas: the look of the Knowledge Index docs site. */
 :root {
   color-scheme: light;
 
@@ -643,7 +643,7 @@ a.atlas-secondary:hover { border-color: var(--vp-c-brand-1); }
 }
 
 
-/* ---- closer to the approved mockups (Thread Atlas, 2026-11-28; the mockup pictures are not kept in git) ---- */
+/* ---- closer to the approved mockups (Thread Atlas, 2026-11-28) ---- */
 :root {
   --atlas-hub-glow: rgb(214 51 138 / 22%);
   --atlas-node-glow: rgb(139 63 217 / 12%);

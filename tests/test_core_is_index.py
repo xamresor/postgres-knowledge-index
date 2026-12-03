@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The core is an index, nothing more (CLAUDE.md, hard rule of 2026-11-28).
+"""The core is an index, nothing more (CONTRIBUTING.md, hard rule of 2026-11-28).
 
 Publish the demo fixture (graph, routes, contracts, docs, code) into Postgres with NO add-ons, read every
 text, jsonb and array column of every table in the schema, and check that no line of 30 or more

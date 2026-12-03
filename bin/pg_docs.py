@@ -75,7 +75,7 @@ def enabled() -> bool:
 
 def keep_text() -> bool:
     """The add-on `docs-text` is on: the server keeps the document text (and word positions) for
-    snippets, `docs_get` and phrase search. Off (the default) the index holds no text (CLAUDE.md, hard rule)."""
+    snippets, `docs_get` and phrase search. Off (the default) the index holds no text (CONTRIBUTING.md, hard rule)."""
     import addons
     return addons.on("docs-text")
 
