@@ -94,3 +94,8 @@ sandbox/node_modules/
 
 # The owner's laptop services (not part of the product)
 /deploy-local/
+
+# Local agent setup of this checkout (the qmd MCP server), not part of the product
+.mcp.json
+# The code map a build writes into the data folder (bin/project_map.py)
+/map/

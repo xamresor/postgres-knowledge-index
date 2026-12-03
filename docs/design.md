@@ -357,7 +357,7 @@ Not aspirations — these are the properties the code already has, kept explicit
   table holds revenue per customer", not only "where is this table in the code". Check before
   building more: 20 questions about data, before and after; keep it only if the answers get better.
   Done 2026-11-23: the add-on `datadict` ([data dictionary](data-dictionary.md)). 20-question check the
-  same day on the SmartMonitor API graph (29 tables in the dictionary, `--domain code`): recall@5 of
+  same day on the graph of an internal Laravel API (29 tables in the dictionary, `--domain code`): recall@5 of
   tables 0.125 off, 0.95 on (a model name counted as its table). The same person wrote the questions
   and the dictionary, and about half of the synonyms repeat words of the questions: an upper bound.
   Recheck with a dictionary and questions from different people.
