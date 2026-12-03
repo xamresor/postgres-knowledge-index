@@ -14,6 +14,10 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+### Added
+- A release tag publishes `server.json` to the MCP Registry from CI (job `registry` in `image.yml`, after the
+  image). It signs in by GitHub OIDC, so no registry token is kept or renewed by hand.
+
 ## [0.18.0] — 2026-12-03
 
 ### Added

@@ -1,6 +1,7 @@
 # Builds the Docker image and pushes it to ghcr.io/xamresor/postgres-knowledge-index.
 #   a push to main  -> :<short sha> and :latest
-#   a tag v1.2.3    -> :<short sha> and :1.2.3 (the tag must equal VERSION)
+#   a tag v1.2.3    -> :<short sha> and :1.2.3 (the tag must equal VERSION), then server.json goes to the
+#                      MCP Registry (job `registry`, signed in by GitHub OIDC: no token to keep)
 # Then `make smoke` can check the published image (docs/docker.md). The unit suite runs in tests.yml.
 # Actions are pinned by commit; the comment names the release.
 name: Image
@@ -58,3 +59,37 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # The MCP Registry keeps one entry per version and does not read the repository: each release publishes
+  # server.json. The registry checks the image label io.modelcontextprotocol.server.name, so this runs after
+  # the image is pushed. mcp-publisher is pinned by version and checked against the release's checksum.
+  registry:
+    needs: image
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write       # GitHub OIDC sign-in to the registry
+    env:
+      PUBLISHER_VERSION: "1.8.21"
+      PUBLISHER_SHA256: ca2e5b24e8fc2718be4bb58ab086b39b7d60c79840c24b2057bc3f36d6ab2a59
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: server.json names this version and its image
+        run: |
+          want="$(tr -d '[:space:]' < VERSION)"
+          jq -e --arg v "$want" '.version == $v and (.packages[0].identifier | endswith(":" + $v))' server.json \
+            || { echo "::error::server.json does not name version $want and image tag :$want"; exit 1; }
+
+      - name: Install mcp-publisher
+        run: |
+          f=mcp-publisher_linux_amd64.tar.gz
+          curl -fsSL -o "$f" "https://github.com/modelcontextprotocol/registry/releases/download/v${PUBLISHER_VERSION}/$f"
+          echo "${PUBLISHER_SHA256}  $f" | sha256sum -c -
+          tar xzf "$f" mcp-publisher
+
+      - name: Publish to the MCP Registry
+        run: |
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish

@@ -373,6 +373,18 @@ class Workflows(unittest.TestCase):
         self.assertIn("type=raw,value=latest,enable={{is_default_branch}}", wf)
         self.assertIn("type=semver,pattern={{version}}", wf)
 
+    def test_a_release_tag_publishes_server_json_to_the_mcp_registry(self):
+        """Each version is its own registry entry: the tag publishes it, after the image the registry checks."""
+        wf = read(".github/workflows/image.yml")
+        job = wf[wf.index("\n  registry:\n"):]
+        self.assertIn("needs: image", job)
+        self.assertIn("if: startsWith(github.ref, 'refs/tags/v')", job)
+        self.assertIn("id-token: write", job)
+        self.assertIn("mcp-publisher login github-oidc", job)
+        self.assertIn("sha256sum -c -", job)
+        self.assertRegex(job, r'PUBLISHER_SHA256: [0-9a-f]{64}\n')
+        self.assertNotIn("secrets.", job)
+
     def test_every_action_is_pinned_by_commit(self):
         for name in ("image.yml", "tests.yml"):
             for ref in re.findall(r"uses:\s*(\S+)", read(f".github/workflows/{name}")):
