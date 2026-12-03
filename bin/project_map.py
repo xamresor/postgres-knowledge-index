@@ -34,8 +34,8 @@ LIST_MAX = 25            # items per list before "... and N more"
 KIND_ORDER = [("controller", "Controllers"), ("service", "Services"), ("model", "Models"),
               ("repository", "Repositories"), ("request", "Form requests"), ("resource", "API resources"),
               ("enum", "Enums"), ("interface", "Interfaces"), ("class", "Other classes"),
-              ("template", "Frontend components and modules")]
-CLASS_KINDS = {k for k, _ in KIND_ORDER}
+              ("template", "Frontend components and modules"), ("function", "Functions")]
+CLASS_KINDS = {k for k, _ in KIND_ORDER} - {"function"}
 LINK_RELS = ("calls", "indirect_call", "http_request", "eloquent", "sql", "references")
 NOISE = {"php", "vue", "construct", "handle", "controller", "request", "index", "store", "boot", "register"}
 SKIP_LABELS = {"__construct", "handle", "boot", "register", "rules", "authorize", "toArray", "middleware"}
@@ -46,9 +46,17 @@ def _slug(text: str) -> str:
 
 
 def _short(action: str) -> tuple[str, str]:
-    """'App\\X\\Controllers\\FooController@store' -> ('FooController', 'store')."""
+    """'App\\X\\Controllers\\FooController@store' -> ('FooController', 'store');
+    a handler read from Go or Python source, 'pkg/path:Func' -> ('', 'Func')."""
+    if "@" not in action and ":" in action:
+        return "", action.rpartition(":")[2]
     cls, _, method = action.partition("@")
     return cls.rsplit("\\", 1)[-1], method
+
+
+def _hint(action: str) -> str:
+    """The file or package folder a 'pkg/path:Func' handler names ('' for a Laravel action)."""
+    return action.rpartition(":")[0] if "@" not in action and ":" in action else ""
 
 
 def _clip(items: list[str], n: int = LIST_MAX) -> list[str]:
@@ -122,9 +130,21 @@ def pages(g: dict) -> dict[str, list[tuple[str, str]]]:
     for n in nodes.values():
         if n["type"] in CLASS_KINDS:
             by_class[(n["project"], n["label"].strip().removesuffix(".php"))].append(n["id"])
+    by_func: dict[tuple[str, str], list[dict]] = collections.defaultdict(list)   # (project, function) -> nodes
+    for n in nodes.values():
+        if n["type"] == "function":
+            by_func[(n["project"], n["label"].strip().removesuffix("()"))].append(n)
     routes: dict[str, list[dict]] = collections.defaultdict(list)
     for r in g["contracts"]:
-        cls, _ = _short(r.get("action") or "")
+        action = r.get("action") or ""
+        cls, fn = _short(action)
+        if not cls:      # a function handler: the one of that name in the file or package it names
+            hint = _hint(action)
+            cands = [n for n in by_func.get((r.get("project"), fn), [])
+                     if not hint or hint.endswith(n["src"]) or (os.path.dirname(n["src"]) and hint.endswith(os.path.dirname(n["src"])))]
+            if len(cands) == 1 and cands[0]["id"] in dom:
+                routes[dom[cands[0]["id"]]].append(r)
+            continue
         for cid in by_class.get((r.get("project"), cls), []):
             if cid in dom:
                 routes[dom[cid]].append(r)
@@ -163,7 +183,8 @@ def pages(g: dict) -> dict[str, list[tuple[str, str]]]:
             for r in rs:
                 cls, m = _short(r.get("action") or "")
                 callers = ", ".join(f"{c.get('repo')} {c.get('at')}" for c in (r.get("callers") or [])[:3])
-                items.append(f"- {r.get('method')} {r.get('uri')} -> {cls}@{m}" + (f"; called from {callers}" if callers else ""))
+                target = f"{cls}@{m}" if cls else f"{m}()"
+                items.append(f"- {r.get('method')} {r.get('uri')} -> {target}" + (f"; called from {callers}" if callers else ""))
             lines += _clip(items) + [""]
         for kind, head in KIND_ORDER:
             ks = sorted((n for n in named if n["type"] == kind), key=lambda n: n["label"])

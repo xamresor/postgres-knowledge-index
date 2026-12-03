@@ -614,7 +614,7 @@ def code_grep(args: dict, allowed: set[str] | None) -> str:
     if not roots:
         return f"[projects: {label}]\n\n(no indexed code for these projects)"
     limit = max(1, min(int(args.get("limit") or 50), GREP_MAX))
-    glob = str(args.get("glob") or "")
+    glob = _grep_glob(args)
     rg = shutil.which("rg")
     if rg:
         # --sort path: the same lines in the same order on every call, so `page` is stable
@@ -665,7 +665,21 @@ def code_grep(args: dict, allowed: set[str] | None) -> str:
     if not lines:
         return f"[projects: {label}]\n\n(no matches)"
     more = f"\n\n(stopped at {limit} lines: raise 'limit' or narrow the pattern)" if len(lines) >= limit else ""
-    return f"[projects: {label}]\n\n" + "\n".join(lines) + more
+    return f"[projects: {label}]\n\n" + "\n".join(_GREP_INDENT.sub(r"\1 ", x) for x in lines) + more
+
+
+#: The indentation after `project:path:line:`. Cut: in C# or Java a matched line often starts with 12-20
+#: spaces, which made the answer about twice as long as the code it shows.
+_GREP_INDENT = re.compile(r"^([^:\n]+:[^:\n]+:\d+:)\s+")
+
+
+def _grep_glob(args: dict) -> str:
+    """`glob`, or `path` (a folder, as agents pass it to Grep) as the glob `<folder>/**`."""
+    glob = str(args.get("glob") or "")
+    path = str(args.get("path") or "").strip().strip("/")
+    if path and not glob:
+        glob = path if any(c in path for c in "*?[") else f"{path}/**"
+    return glob
 
 
 READ_MAX, READ_LINE_MAX = 400, 400
@@ -760,7 +774,7 @@ def _code_grep_pg(args: dict, pattern: str, names: list[str], label: str) -> str
     if not roots:
         return f"[projects: {label}]\n\n(no indexed code for these projects)"
     limit = max(1, min(int(args.get("limit") or 50), GREP_MAX))
-    glob = str(args.get("glob") or "")
+    glob = _grep_glob(args)
     lines: list[str] = []
     for name in roots:
         try:
@@ -777,7 +791,7 @@ def _code_grep_pg(args: dict, pattern: str, names: list[str], label: str) -> str
     if not lines:
         return f"[projects: {label}]\n\n(no matches)"
     more = f"\n\n(stopped at {limit} lines: raise 'limit' or narrow the pattern)" if len(lines) >= limit else ""
-    return f"[projects: {label}]\n\n" + "\n".join(lines) + more
+    return f"[projects: {label}]\n\n" + "\n".join(_GREP_INDENT.sub(r"\1 ", x) for x in lines) + more
 
 
 def _grep_hidden(path: str) -> bool:
@@ -1111,6 +1125,7 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "pattern": {"type": "string", "description": "regular expression (ripgrep/ERE syntax)"},
          "glob": {"type": "string", "description": "only files matching this, e.g. '*.php' or 'config/**'"},
+         "path": {"type": "string", "description": "only this folder, e.g. 'src/Controllers' (same as glob 'src/Controllers/**')"},
          "ignore_case": {"type": "boolean"},
          "limit": {"type": "integer", "description": f"lines to return (default 50, max {GREP_MAX})"},
          "project": {"type": "string", "description": "limit to these project(s): a name, several "

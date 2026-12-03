@@ -14,6 +14,29 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+### Added
+- **Routes read from the source, without running the app.** `routes` may name the folder of a Go or Python
+  app: the route calls are read from the code (`bin/code-routes`). Go: chi, gin, echo, gorilla/mux, net/http
+  patterns and routers built the same way (Gitea's), with groups, mounted route functions and helpers that take
+  the router. Python: Django `path`/`re_path`/`include` and helpers with verb keywords, DRF routers, FastAPI,
+  Flask and aiohttp decorators with their prefixes. A Laravel app is read from `routes/*.php` when
+  `KI_ROUTES=static` is set or `php artisan route:list` fails. Each route names its handler function, so a
+  frontend call links to the Go or Python function that serves it. On Gitea: 1506 routes; on Zulip: 620.
+  Java and Kotlin (Spring, JAX-RS), C# (ASP.NET Core attributes, inherited `[Route]`, minimal API) and Rust
+  (actix-web, axum) are read the same way.
+- Frontend calls through a generated SDK (`getXApi(api).op()`) link to the route by its operation name.
+- `code_grep` takes `path` (a folder, as agents pass it to Grep) and cuts the indentation after `file:line:`.
+- Frontend calls: a function named after its verb (`GET(`${appSubUrl}/x`)`, `POST(url)`), a client that takes
+  one options object (`channel.post({url: "/json/x"})`, `$.ajax({type: "POST", url})`), a verb written before
+  the path (`request('POST', endpoint('/api/v1/x'))`), and `/api/v1/...` paths.
+- Go and Python functions are nodes of type `function`: the code search ranks them and shows their source, and
+  the map of the code lists them and the routes they serve. Before, they were plain symbols, left out of both.
+  The domain of Go, Rust and C++ code is its folder, of Python its module, of C#, Java and Kotlin its class file.
+
+### Fixed
+- The build said "0 source files" for a project in a language other than PHP, JavaScript or Python, though
+  graphify had parsed it. It now counts every staged file and names the three most common extensions.
+
 ## [0.17.0] — 2026-12-03
 
 ### Added

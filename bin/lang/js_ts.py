@@ -70,9 +70,27 @@ METHOD_RE = re.compile(r"\bmethod\s*:\s*['\"](" + "|".join(VERBS) + r")['\"]", r
 #:   usePaginatedList(() => `v2/customers/${id}/drivers`, {…})     exportTable(`v2/…/export`, {…})
 #: The path may start the next line after `name(`. Only `v<digits>/…` counts: a bare string is too
 #: often not a URL. The verb comes from a nearby `method:`, else GET.
-VERSIONED_RE = re.compile(r"(?<![\w.$<])([A-Za-z_]\w*)(?:<.*?>)?\(\s*(?:\(\)\s*=>\s*)?[`'\"](/?v\d+/[^`'\"]*)")
+VERSIONED_RE = re.compile(r"(?<![\w.$<])([A-Za-z_]\w*)(?:<.*?>)?\(\s*(?:\(\)\s*=>\s*)?[`'\"](/?(?:api/)?v\d+/[^`'\"]*)")
 OPEN_CALL_RE = re.compile(r"(?<![\w.$<])([A-Za-z_]\w*)(?:<.*?>)?\(\s*$")
-NEXT_ARG_RE = re.compile(r"^\s*(?:\(\)\s*=>\s*)?[`'\"](/?v\d+/[^`'\"]*)")
+NEXT_ARG_RE = re.compile(r"^\s*(?:\(\)\s*=>\s*)?[`'\"](/?(?:api/)?v\d+/[^`'\"]*)")
+#: A function named after its verb: `GET(`${appSubUrl}/x`)`, `POST(url, {data})` (Gitea's modules/fetch).
+#: Upper case only: `get('x')` is too often a map or a store.
+VERB_FN_RE = re.compile(r"(?<![\w.$])(GET|POST|PUT|PATCH|DELETE)(?:<.*?>)?\(\s*[`'\"]([^`'\"]+)")
+#: A client that takes one options object with the URL inside: `channel.post({url: "/json/x", …})`
+#: (Zulip), `$.ajax({type: "POST", url: "/x"})`. The verb is the method name (`del` is delete), else the
+#: `type:` or `method:` of the object; the URL may sit a few lines down, as Prettier writes it.
+OBJ_CALL_RE = re.compile(r"(?<![\w$])(?:[\w$]+\.)?(get|post|put|patch|del|delete|ajax)\(\s*\{")
+OBJ_URL_RE = re.compile(r"\burl\s*:\s*[`'\"]([^`'\"]+)")
+OBJ_TYPE_RE = re.compile(r"\b(?:type|method)\s*:\s*['\"](" + "|".join(VERBS) + r")['\"]", re.IGNORECASE)
+OBJ_WINDOW = 4             # lines after `x.post({` to look for its `url:`
+#: A verb enum member right before the path: `this.#wrapper(HttpType.Post, "/post", form)` (lemmy-js-client).
+VERB_ARG_RE = re.compile(r"\b[A-Za-z_]\w*\.(Get|Post|Put|Patch|Delete|GET|POST|PUT|PATCH|DELETE)\s*,\s*[`'\"](/[^`'\"]*)")
+#: A client generated from the API's OpenAPI spec: `getItemsApi(api).getItems({...})` (@jellyfin/sdk and
+#: other openapi-generator clients). The method is the operation id, which names the server's handler; the
+#: call is yielded as `op:<operation>@<tag>` and bin/link_http.py looks the handler up by that name.
+VERB_ARG_OPEN_RE = re.compile(r"\b[A-Za-z_]\w*\.(Get|Post|Put|Patch|Delete|GET|POST|PUT|PATCH|DELETE)\s*,\s*$")
+SDK_RE = re.compile(r"\bget([A-Z]\w*)Api\(\s*[\w.]*\s*\)\s*\.\s*([a-z]\w*)\s*\(")
+OP_PREFIX = "op:"
 #: Names the patterns above already cover, and language words that take a string.
 NOT_A_CLIENT = frozenset({"api", "apiFetch", "apiUpload", "apiDownload", "fetch", "if", "for",
                           "while", "switch", "return", "t", "$t", "i18n", "console", "require",
@@ -99,7 +117,7 @@ def iter_calls(lines: list[str]):
             # a call pattern took it already (on this line, or the URL opened its call one line up)
             if any(raw == r or r.startswith(raw) for r in taken.get(i, set()) | taken.get(i - 1, set())):
                 continue
-            yield i, _verb(line[end:], lines, i), raw
+            yield i, _verb_before(line[:end - len(raw) - 1]) or _verb(line[end:], lines, i), raw
 
 
 def _calls(lines: list[str]):
@@ -109,6 +127,20 @@ def _calls(lines: list[str]):
         for verb, raw in CLIENT_RE.findall(line):
             if _looks_like_path(raw):
                 yield i, verb.lower(), raw
+        for verb, raw in VERB_FN_RE.findall(line):
+            if _looks_like_path(raw):
+                yield i, verb.lower(), raw
+        for verb, raw in VERB_ARG_RE.findall(line):
+            yield i, verb.lower(), raw
+        opened_verb = VERB_ARG_OPEN_RE.search(line)
+        if opened_verb and i < len(lines):          # the path on the next line, as Prettier writes it
+            nxt_path = URL_ARG_RE.match(lines[i])
+            if nxt_path and nxt_path.group(1).startswith("/"):
+                yield i + 1, opened_verb.group(1).lower(), nxt_path.group(1)
+        for tag, op in SDK_RE.findall(line):
+            yield i, "*", f"{OP_PREFIX}{op}@{tag}"
+        for match in OBJ_CALL_RE.finditer(line):
+            yield from _object_call(match, lines, i)
         for match in WRAPPER_RE.finditer(line):
             name, raw = match.group(1), match.group(2)
             # A bare `fetch()` counts only when the URL is a base-URL template (`${…}/…`);
@@ -126,7 +158,36 @@ def _calls(lines: list[str]):
                 yield i, _verb(lines[i][nxt.end():], lines, i + 1), nxt.group(1)
         for name, raw, end in _versioned(line, lines, i):
             if name not in NOT_A_CLIENT:
-                yield i, _verb(line[end:], lines, i), raw
+                start = line.find(raw)
+                before = " ".join(lines[max(0, i - 3):i - 1] + [line[:max(0, start - 1)]])   # the verb may sit a line up
+                yield i, _verb_before(before) or _verb(line[end:], lines, i), raw
+
+
+def _object_call(match, lines: list[str], i: int):
+    """(url line, verb, path) of `x.post({url: "/x"})`: the `url:` on the call's line or the next few,
+    before the object closes or another call starts."""
+    name = match.group(1).lower()
+    rest = lines[i - 1][match.end():]
+    window = [(i, rest)] + [(i + k, lines[i - 1 + k]) for k in range(1, OBJ_WINDOW + 1) if i - 1 + k < len(lines)]
+    text = ""
+    for n, part in window:
+        if n > i and OBJ_CALL_RE.search(part):
+            break
+        text += part + "\n"
+        u = OBJ_URL_RE.search(part)
+        if u:
+            raw = u.group(1)
+            if not _looks_like_path(raw):
+                return
+            if name == "ajax":
+                t = OBJ_TYPE_RE.search("\n".join(p for _, p in window))
+                verb = t.group(1).lower() if t else "get"
+            else:
+                verb = "delete" if name == "del" else name
+            yield n, verb, raw
+            return
+        if "})" in part:
+            return
 
 
 #: A versioned API path in any string or template literal: kept in a variable first
@@ -134,7 +195,7 @@ def _calls(lines: list[str]):
 #: (`const url = id => `v2/x/${id}``), handed to a component (`:endpoint="() => `v2/x`"`), or one side
 #: of a `? :` inside the call. Only `v<digits>/…` counts, and bin/link_http.py links it only when it
 #: matches a real route, so a path that is not called (a comment, a log line) rarely becomes an edge.
-LOOSE_RE = re.compile(r"[`'\"](/?v\d+/[^`'\"\s]*)")
+LOOSE_RE = re.compile(r"[`'\"](/?(?:api/)?v\d+/[^`'\"\s]*)")
 
 
 def _loose(line: str):
@@ -165,6 +226,15 @@ def _verb(rest: str, lines: list[str], i: int) -> str:
         window.append(nxt)
     m = METHOD_RE.search("\n".join(window))
     return m.group(1).lower() if m else "get"
+
+
+#: The verb written before the path on its line: `request('POST', endpoint('/api/v1/emails'))`.
+VERB_BEFORE_RE = re.compile(r"[`'\"](" + "|".join(VERBS) + r")[`'\"]\s*,[^,'\"`]*$", re.IGNORECASE)
+
+
+def _verb_before(prefix: str) -> str | None:
+    m = VERB_BEFORE_RE.search(prefix)
+    return m.group(1).lower() if m else None
 
 
 def _versioned(line: str, lines: list[str], i: int):

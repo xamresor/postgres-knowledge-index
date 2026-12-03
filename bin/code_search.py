@@ -33,7 +33,7 @@ through everything happens happen work works flow code system app application us
 NAME_W, PATH_W, PREFIX_W = 1.0, 0.45, 0.7
 TYPE_W = {"class": 1.15, "controller": 1.15, "service": 1.15, "model": 1.15, "request": 1.1, "command": 1.15,
           "job": 1.15, "event": 1.15, "listener": 1.15, "notification": 1.15, "resource": 1.05, "enum": 1.1,
-          "interface": 1.05, "repository": 1.1, "policy": 1.1, "method": 1.0, "template": 1.0,
+          "interface": 1.05, "repository": 1.1, "policy": 1.1, "method": 1.0, "function": 1.1, "template": 1.0,
           "db_table": 0.9, "file": 0.5}
 SKIP_TYPES = {"domain", "doc", "rationale", "symbol"}
 NEIGHBOUR_RELS = ("calls", "indirect_call", "http_request", "references", "eloquent", "sql", "fk",

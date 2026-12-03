@@ -65,6 +65,18 @@ class CodeGrep(unittest.TestCase):
         self.assertIn("stopped at 1 lines", self.grep(pattern="BILLING", limit=1))
         self.assertIn("(no matches)", self.grep(pattern="NOTHING_LIKE_THIS"))
 
+    def test_indentation_is_cut_and_path_names_a_folder(self):
+        # Seen on a C# project: deep indentation made each answer twice as long; agents pass `path`
+        p = os.path.join(self.tmp.name, "repos", "web", "src", "deep", "Deep.cs")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write("namespace X {\n                    var token = BILLING_DEEP;\n}\n")
+        for rg in (shutil.which("rg"), None):
+            with mock.patch.object(ki_core.shutil, "which", lambda name, _r=rg: _r):
+                out = self.grep(pattern="BILLING_DEEP", path="src/deep")
+                self.assertIn("web:src/deep/Deep.cs:2: var token = BILLING_DEEP;", out, rg)
+                self.assertIn("(no matches)", self.grep(pattern="BILLING_DEEP", path="src/stores"))
+
     def test_bad_pattern_and_option_injection(self):
         with self.assertRaises(ki_core.ToolError):
             self.grep(pattern="(unclosed")

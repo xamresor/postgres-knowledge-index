@@ -37,6 +37,8 @@ def node_type(n: dict) -> str:
         return "file"
     if _is_code_file_label(lab, sf):
         return "file"
+    if lab.endswith("()") and sf and not sf.endswith(lang.PHP + lang.FRONTEND):
+        return "function"     # a Go or Python function: the unit of code there, as a class is in PHP
     return php_laravel.class_type(lab, sf) or "symbol"
 
 
@@ -66,6 +68,11 @@ def layer_bucket(sf: str, repo: str) -> str:
     return f"{repo}:core"
 
 
+DIR_DOMAIN = (".go", ".rs", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp")
+#: One class per file, named after it (C#, Java, Kotlin): the file's domain is its class's entity, as in PHP.
+CLASS_FILES = (".cs", ".java", ".kt")
+
+
 def raw_domain(n: dict) -> str:
     sf = (n.get("source_file") or "").lstrip("/")
     p = sf.split("/")
@@ -74,12 +81,18 @@ def raw_domain(n: dict) -> str:
         return p[1]
     if len(p) > 2 and p[0] == "app" and p[1] == "Components":
         return p[2]
+    # Go, Rust, C++ and Python group code by package and module, not by class: the domain is the folder
+    # (`services/pull`, `crates/api`) or the Python module (`views/users`), its last two parts
+    if sf.endswith(DIR_DOMAIN) and len(p) > 1:     # Go, Rust, C and C++: the folder is the module
+        return "/".join(p[:-1][-2:])
+    if sf.endswith(".py"):
+        return "/".join([*p[:-1], os.path.splitext(p[-1])[0]][-2:])
     # entity from the class name (Order, Customer, Product, ...)
     lab = n["label"]
     base = None
     if php_laravel.BARE_CLASS.match(lab):
         base = entity(lab)
-    elif lab.endswith(lang.PHP + js_ts.TEMPLATES + js_ts.SCRIPTS):
+    elif lab.endswith(lang.PHP + js_ts.TEMPLATES + js_ts.SCRIPTS + CLASS_FILES):
         base = entity(os.path.splitext(lab)[0])
     elif lab.startswith(".") and "_" in n.get("id", ""):
         cls = n["id"].split("::")[-1].rsplit("_", 1)[0].split("_")[-1]

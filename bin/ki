@@ -378,7 +378,9 @@ stage_and_build() {
     echo "  [$name] error: reading $code_csv failed: $(tail -1 <<<"$err") — kept the previous graph of this project" >&2
     rm -rf -- "$tmp"; BUILD_ERRORS+=" $name"; return 0
   fi
-  echo "  [$name] $(find "$tmp" -type f \( -name '*.php' -o -name '*.js' -o -name '*.vue' -o -name '*.ts' -o -name '*.tsx' -o -name '*.py' -o -name '*.kt' \) | wc -l) source files"
+  # The staged files by extension, the three most common: a project in a language graphify does not parse
+  # shows up here as files with no code among them.
+  echo "  [$name] $files files ($(find "$tmp" -type f -name '*.*' | sed 's/.*\.//' | sort | uniq -c | sort -rn | head -3 | awk '{printf "%s%s %s", (NR>1?", ":""), $1, $2}'))"
   mkdir -p "$data_out" "$out"
   # No signature while graphify runs: a run that dies here must not leave one that matches.
   rm -f "$sig"
@@ -693,8 +695,18 @@ build_graph() {
       # Both ways must give a JSON list: a PHP notice on stdout must not replace the last good table.
       # A ready table must be a regular file of at most 64 MB: a pipe or a device would hang the build
       # while it holds the build lock, and a huge file would fill the disk.
+      # KI_ROUTES=static: never run the indexed app (code you must not run, a server without PHP): the route
+      # files are read instead (bin/code-routes). When artisan fails, the same reading is the fallback. A
+      # folder without `artisan` (a Go or Python app) is always read from its source.
+      local static=""
+      if [ -z "$rfile" ] && { [ "${KI_ROUTES:-}" = "static" ] || [ ! -f "$routes/artisan" ]; }; then
+        how="reading the routes from the source"; static=1
+      fi
       if { { [ -n "$rfile" ] && read_route_table "$rfile" "$KI_DATA/routes.$name.json.new"; } \
-             || { [ -z "$rfile" ] && without_tokens -C "$routes" LOG_CHANNEL=null php artisan route:list --json >"$KI_DATA/routes.$name.json.new" 2>/dev/null; }; } \
+             || { [ -z "$rfile" ] && [ -z "$static" ] && without_tokens -C "$routes" LOG_CHANNEL=null php artisan route:list --json >"$KI_DATA/routes.$name.json.new" 2>/dev/null \
+                  && "$PY" -c 'import json,sys; assert isinstance(json.load(open(sys.argv[1])), list)' "$KI_DATA/routes.$name.json.new" 2>/dev/null; } \
+             || { [ -z "$rfile" ] && [ -d "$routes" ] && "$PY" "$KI/bin/code-routes" "$routes" >"$KI_DATA/routes.$name.json.new" 2>/dev/null \
+                  && { [ -n "$static" ] || echo "  [$name] php artisan route:list failed: the route files were read instead" >&2; }; }; } \
          && "$PY" -c 'import json,sys; assert isinstance(json.load(open(sys.argv[1])), list)' "$KI_DATA/routes.$name.json.new" 2>/dev/null; then
         mv -f "$KI_DATA/routes.$name.json.new" "$KI_DATA/routes.$name.json"
       else

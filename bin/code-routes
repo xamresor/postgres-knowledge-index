@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Print the route table of an app read from its source, without running it: the JSON list
+`php artisan route:list --json` gives.
+
+    code-routes <app folder>
+
+Laravel (a routes/ folder of PHP files): bin/lang/laravel_routes.py. Go (.go files): bin/lang/go_routes.py.
+Python (Django, DRF, FastAPI, Flask): bin/lang/py_routes.py. Java and Kotlin (Spring, JAX-RS):
+bin/lang/java_routes.py. C# (ASP.NET Core): bin/lang/dotnet_routes.py. Rust (actix-web, axum):
+bin/lang/rust_routes.py. A folder with more than one kind gives the rows of each. Exit 1 when no route was found.
+"""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lang import dotnet_routes, go_routes, java_routes, laravel_routes, py_routes, rust_routes  # noqa: E402
+
+
+KINDS = {".go": "go", ".py": "python", ".java": "java", ".kt": "java", ".cs": "dotnet", ".rs": "rust"}
+READERS = {"laravel": laravel_routes, "go": go_routes, "python": py_routes, "java": java_routes,
+           "dotnet": dotnet_routes, "rust": rust_routes}
+
+
+def kinds(app: str) -> set[str]:
+    found = set()
+    if os.path.isdir(os.path.join(app, "routes")) and any(f.endswith(".php") for f in os.listdir(os.path.join(app, "routes"))):
+        found.add("laravel")
+    for dp, dirs, fns in os.walk(app):
+        dirs[:] = [d for d in dirs if d not in ("node_modules", "vendor", ".git", "target", "bin", "obj")
+                   and not d.startswith(".")]
+        for fn in fns:
+            kind = KINDS.get(os.path.splitext(fn)[1])
+            if kind:
+                found.add(kind)
+        if set(KINDS.values()) <= found:
+            break
+    return found
+
+
+def main() -> int:
+    if len(sys.argv) != 2 or not os.path.isdir(sys.argv[1]):
+        sys.exit(__doc__.strip())
+    app, rows = sys.argv[1], []
+    k = kinds(app)
+    for kind in sorted(k):
+        rows += READERS[kind].static_routes(app)
+    json.dump(rows, sys.stdout)
+    return 0 if rows else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

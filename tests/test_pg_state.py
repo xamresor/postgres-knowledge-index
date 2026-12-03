@@ -296,7 +296,7 @@ class SettingsStore(InSchema, unittest.TestCase):
             pg_state.bump(db, "settings")
         settings._cache.clear()
         self.assertEqual(settings.get("contracts"), "own")
-        self.assertEqual([r["key"] for r in settings.rows()], ["contracts"])
+        self.assertEqual([r["key"] for r in settings.rows()], list(settings.REGISTRY))   # "nonsense" is not one
 
     def test_a_down_database_keeps_the_last_values_or_closes(self):
         settings.set_value("contracts", "all")

@@ -436,3 +436,13 @@ class Retrofit(unittest.TestCase):
                '    fun tile(): Call<Tile>\n}\n')
         self.assertEqual(list(lh.iter_retrofit(src.splitlines())),
                          [(4, "get", "v1/report/orders/{object}"), (6, "post", "v2/customers")])
+
+
+class VerbBeforeThePath(unittest.TestCase):
+    """A client that takes the verb first: `request('POST', endpoint('/api/v1/emails'))` (React apps)."""
+    def test_verb_on_the_line_or_a_line_up_and_api_prefix(self):
+        self.assertEqual(calls("request('POST', endpoint('/api/v1/emails'), data)"), [("post", "/api/v1/emails")])
+        self.assertEqual(calls("request(\n  'DELETE',\n  endpoint('/api/v1/clients/:id', { id })\n)"),
+                         [("delete", "/api/v1/clients/:id")])
+        self.assertEqual(calls("request('GET', endpoint('/api/v1/a'));\nrequest('POST', endpoint('/api/v1/b'))"),
+                         [("get", "/api/v1/a"), ("post", "/api/v1/b")])

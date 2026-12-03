@@ -536,6 +536,8 @@ def build_problems(docs: dict[str, str], calls: dict[str, tuple[str, list[str]]]
                     if text is None:
                         continue
                     for i, verb, raw in js_ts.iter_calls(text.splitlines()):
+                        if raw.startswith(js_ts.OP_PREFIX):
+                            continue      # a generated client's operation: no URL to check here
                         uri = norm_uri(raw)
                         # A call that starts with a variable (`${base}/...`) names no route; a
                         # literal ending in `/` is glued to a variable (`'v1/items/' + id`).

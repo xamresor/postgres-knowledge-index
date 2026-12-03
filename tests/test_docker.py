@@ -238,6 +238,8 @@ class RouteTableFromAFile(unittest.TestCase):
             os.makedirs(p)
         with open(os.path.join(self.src, "a.py"), "w") as f:
             f.write("x = 1\n")
+        with open(os.path.join(self.src, "artisan"), "w") as f:     # a Laravel app: artisan runs there
+            f.write("<?php\n")
         for name, body in (("graphify", FAKE_GRAPHIFY), ("php", FAKE_PHP)):
             path = os.path.join(fake, name)
             with open(path, "w") as f:

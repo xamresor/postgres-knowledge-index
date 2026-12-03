@@ -411,7 +411,7 @@ class BuildInputs(unittest.TestCase):
             f.write("z = 1\n")
         self.config(f"[[project]]\nname = 'one'   # comment\ncode = [\n  '{odd}',\n]\n")
         p = self.ok(self.ki())
-        self.assertIn("[one] 1 source files", p.stdout)
+        self.assertIn("[one] 1 files (1 py)", p.stdout)
 
     def test_broken_config_fails_loudly(self):
         self.config('[[project]]\nname = "one\n')

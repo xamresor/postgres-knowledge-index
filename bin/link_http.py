@@ -118,17 +118,34 @@ def handler_parts(action: str) -> tuple[str, str, str] | None:
 
 
 def load_routes(path: str) -> dict[tuple[str, str], tuple]:
+    """(verb, path) -> handler; also ("op", handler name lower case) -> [handlers] for a client generated from
+    the spec (js_ts.SDK_RE), which names the operation, not the URL."""
     routes: dict[tuple[str, str], tuple] = {}
     for r in graph.read_json(path):  # a route table is a list, not a graph
         action = r.get("action") or ""
-        ap = handler_parts(action) if r.get("source") == "openapi" else action_parts(action)
+        # OpenAPI rows and rows read from Go or Python source name a function, not a Laravel controller
+        ap = handler_parts(action) if r.get("source") in ("openapi", "code") else action_parts(action)
         if not ap:
             continue
         for verb in (r.get("method") or "").split("|"):
             verb = verb.strip().lower()
             if verb in VERBS:
                 routes[(verb, norm_path(r["uri"]))] = ap
+        if ap[0] == "" and ap[1]:
+            ops = routes.setdefault(("op", ap[1].lower()), [])
+            if ap not in ops:
+                ops.append(ap)
     return routes
+
+
+def match_operation(routes, raw: str) -> list:
+    """The handler of `op:<operation>@<tag>`: the one handler of that name; of several, the ones whose
+    file or package names the tag (`getItemsApi` -> ItemsController)."""
+    op, _, tag = raw[len(js_ts.OP_PREFIX):].partition("@")
+    cands = routes.get(("op", op.lower()), [])
+    if len(cands) > 1 and tag:
+        cands = [c for c in cands if tag.lower() in c[2].lower()]
+    return cands[:1] if len(cands) == 1 else []
 
 
 def match_route(routes, verb: str, path: str):
@@ -213,6 +230,7 @@ def main() -> int:
     api_by_base: dict[str, list[str]] = {}
     api_method: dict[tuple[str, str], str] = {}
     api_funcs: dict[str, list[tuple[str, str]]] = {}   # function name -> [(file, node id)]
+    api_types: dict[str, list[tuple[str, str]]] = {}   # class name -> [(file, node id)]: a class-based view
     # Caller side, keyed by (repo, source_file): a call site is looked up in its own repo only.
     fe_funcs: dict[tuple[str, str], list[tuple[int, str]]] = {}
     fe_files: dict[tuple[str, str], str] = {}
@@ -235,6 +253,8 @@ def main() -> int:
             elif "." not in label and sf not in api_class:
                 api_class[sf] = n["id"]
                 api_by_base.setdefault(os.path.basename(sf), []).append(sf)
+            if label and not label.endswith("()") and "." not in label and "/" not in label:
+                api_types.setdefault(label, []).append((sf, n["id"]))
             # A project whose own frontend calls its own routes (serves = itself): its nodes are
             # call sites too, so they also go into the caller maps below.
             if repo != caller_repo:
@@ -255,11 +275,18 @@ def main() -> int:
         by_base.setdefault(os.path.basename(sf), set()).add(key)
 
     def api_node_for(ns_path: str, method: str | None, hint: str = ""):
-        if not ns_path:  # a handler named by an OpenAPI spec: one function of that name, else none
-            cands = api_funcs.get(method or "", [])
-            if hint:
-                cands = [c for c in cands if tail_match(hint.lstrip("./"), c[0])]
-            return cands[0][1] if len(cands) == 1 else None
+        if not ns_path:  # a handler named by name (OpenAPI, Go, Python): one function of that name, else none
+            def in_hint(cands):
+                # the hint is the handler's file, or its package folder (a Go import path)
+                h = hint.lstrip("./")
+                return [c for c in cands if tail_match(h, c[0]) or tail_match(h, os.path.dirname(c[0]))]
+            for table in (api_funcs, api_types):    # a function first, else a class-based view
+                cands = table.get(method or "", [])
+                if hint:
+                    cands = in_hint(cands)
+                if cands:
+                    return cands[0][1] if len(cands) == 1 else None
+            return None
         cls_file = controller_file(ns_path, api_by_base.get(os.path.basename(ns_path), []))
         if not cls_file:
             return None
@@ -335,7 +362,14 @@ def main() -> int:
                 key = caller_key(rel, hints) if calls else None
                 for i, verb, raw in calls:
                     src_node = php_node_for(key, i) if backend else fe_node_for(key, i)
-                    aps = match_routes(routes, verb, norm_path(raw))
+                    if raw.startswith(js_ts.OP_PREFIX):
+                        aps = match_operation(routes, raw)
+                        # the edge carries the route's verb and uri, as a call by URL would
+                        hit = next(((v, u) for (v, u), ap in routes.items() if aps and ap == aps[0] and v != "op"), None)
+                        if hit:
+                            verb, raw = hit
+                    else:
+                        aps = match_routes(routes, verb, norm_path(raw))
                     tgts = [t for t in (api_node_for(*ap) for ap in aps) if t]
                     if not (src_node and tgts):
                         unmatched += 1

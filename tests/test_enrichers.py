@@ -176,7 +176,9 @@ class PhpClassificationTest(unittest.TestCase):
             ("run.sh", "bin/run.sh", "file"),
             ("server.mjs", "bin/server.mjs", "file"),
             ("helpers.py", "", "file"),               # a label with a code extension and no source file
-            ("check()", "linkedin_mcp_server/update_check.py", "symbol"),
+            ("check()", "linkedin_mcp_server/update_check.py", "function"),   # a Python or Go function
+            ("Get()", "routers/api/v1/repo/repo.go", "function"),
+            ("fetchUsers()", "src/api/users.ts", "symbol"),          # frontend functions stay as they were
             ("UpdateChecker", "linkedin_mcp_server/update_check.py", "class"),
             ("README.md", "README.md", "symbol"),     # not code: docs get their own type elsewhere
             ("config.update_check.py", "x/other.py", "symbol"),
