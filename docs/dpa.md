@@ -80,7 +80,7 @@ law applies.
 | Categories of data | user names and e-mails, the questions in call logs, names and e-mails in code, docs and git history | the same, and the indexed repositories |
 | Special categories | none expected | none expected |
 | Duration | the support case, plus 30 days | the trial, plus 30 days |
-| Where | the Controller's systems; anything received is kept in the EU | a server of the Processor in the EU (see Annex 3) |
+| Where | the Controller's systems; anything received is kept in the EU | a server of the Processor in the EU (provider named in Annex 3 before the trial starts) |
 
 ### Annex 2: security measures
 
@@ -94,11 +94,7 @@ law applies.
 
 ### Annex 3: sub-processors
 
-TODO(owner): confirm before use.
-
-| Sub-processor | What for | Where |
-|---|---|---|
-| Hetzner Online GmbH | server of a hosted demo or trial | Helsinki, Finland (EU) |
-| Amazon Web Services (SES) | e-mail of the users add-on of a hosted instance, if used | Frankfurt, Germany (EU) |
+None at present. SIA Mariman does not run a hosted demo or trial now, so case 2 has no server yet. Before a
+hosted instance starts, its server provider is added here under the notice rule of section 5.
 
 For support access to the Controller's own systems, no sub-processor is used.

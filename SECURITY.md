@@ -23,9 +23,7 @@ Please do not open a public issue for a vulnerability.
 1. **GitHub private vulnerability reporting.** Open the repository's
    [Security tab](https://github.com/xamresor/postgres-knowledge-index/security) and choose
    "Report a vulnerability". Only the maintainers see the report.
-   <!-- TODO(owner): switch on "Private vulnerability reporting" in the repository settings
-        (Settings -> Code security). On 2026-12-03 it was off, so this button does not show yet. -->
-2. **E-mail.** TODO(owner): a security contact address will be added here. Until then, use option 1.
+2. **E-mail.** romans.sereda@gmail.com, with "KI security" in the subject.
 
 Please include:
 
