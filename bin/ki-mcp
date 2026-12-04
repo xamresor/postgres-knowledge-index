@@ -40,6 +40,8 @@ def main() -> None:
     import pg
     pg.stop_without_driver("ki-mcp")   # KI_DATABASE_URL without psycopg: stop, never serve the files
     warm.enable()  # long-lived graphify and qmd: no cold start per call (bin/warm.py)
+    import plugins
+    plugins.STDIO_PROTOCOL = True   # stdout is the MCP channel: no plugin prints there (audit SIEM stdout sink)
     from usage import Usage  # count local calls for the admin pages (ki-api /admin)
     ki_core.LOCAL_USAGE = Usage(os.path.join(ki_core.KI, "logs", "usage-local.json"))
     serve(sys.stdin)

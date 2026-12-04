@@ -1,0 +1,207 @@
+# Knowledge Index (KI) on Kubernetes. docs/kubernetes.md explains every part; docs/backup.md the backup.
+#
+# What runs:
+#   server   a Deployment of the MCP server (ki-http: sign-in per person; or ki-api: one shared token).
+#            Its state is in Postgres, its data folder is an emptyDir. One replica by default; more need
+#            ingress.sticky (docs/kubernetes.md, "Several replicas").
+#   build    a CronJob that runs ki-refresh (rebuild when a repository has a new commit). It owns the
+#            build cache on a PersistentVolumeClaim; one build at a time.
+#   embed    an optional Deployment of the embedding server (bin/embed_server.mjs). Or point
+#            embeddings.url at an OpenAI-compatible endpoint of your own.
+# Postgres with pgvector is not part of the chart: give its URL (database.*).
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: ghcr.io/xamresor/postgres-knowledge-index
+  tag: ""                # empty = the chart's appVersion (a release tag of the image, e.g. 0.18.0)
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# --- Postgres (external, with the pgvector extension) -----------------------------------------------------
+database:
+  # The connection string, postgresql://user:password@host:5432/db. The chart puts it into its own Secret.
+  # Leave it empty and set existingSecret to take it from a Secret you manage (CloudNativePG makes one:
+  # <cluster>-app, key `uri`; see deploy/helm/examples/values-cloudnativepg.yaml).
+  url: ""
+  existingSecret: ""
+  existingSecretKey: uri
+  # KI_PG_SCHEMA: the schema the KI keeps its tables in. Empty = `ki`.
+  schema: ""
+
+# --- Embeddings for the docs search ----------------------------------------------------------------------
+embeddings:
+  # An OpenAI-compatible endpoint (KI_EMBED_URL). Empty and embed.enabled = the chart's embed Service.
+  url: ""
+  # KI_DOCS_MODE: `light` (vectors and keywords), `bm25` (keywords only: no embedding server needed).
+  docsMode: light
+
+embed:
+  enabled: true
+  replicas: 1
+  # The model (about 330 MB) is downloaded at the first start. With persistence off it is downloaded again
+  # whenever a pod starts.
+  persistence:
+    enabled: true
+    size: 2Gi
+    storageClass: ""
+    accessModes: [ReadWriteOnce]
+    existingClaim: ""
+  resources:
+    requests: {cpu: 500m, memory: 1Gi}
+    limits: {memory: 3Gi}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# --- The MCP server ---------------------------------------------------------------------------------------
+server:
+  # http = ki-http (sign-in per person: the users plugin, your webhooks or SSO; docs/server.md)
+  # api  = ki-api  (one shared bearer token, secrets.apiToken; docs/docker.md)
+  mode: http
+  # 1 by default. Paging cursors and the browser sign-in live in the memory of one replica, and the Service
+  # alone spreads requests over all of them. For 2 or more, turn the ingress on with ingress.sticky (or set
+  # service.sessionAffinity: ClientIP when there is no ingress); docs/kubernetes.md, "Several replicas".
+  replicas: 1
+  port: 8790
+  # Add-ons that are on (KI_ADDONS, comma-separated), for the server and the build. Set here, the Settings page
+  # shows them read-only: the list lives in this file, not in a click. Empty = the list in Postgres (Settings
+  # page, `ki addon on`).
+  addons: "users"
+  # Plugins from the image, linked into <data>/plugins at each start (the data folder is an emptyDir).
+  plugins:
+    - /opt/ki/contrib/users
+  # KI_PUBLIC_URL: the address people and agents use, e.g. https://ki.example.com
+  publicUrl: ""
+  # KI_ADMINS: comma-separated user names that get the admin pages (besides the admins of the users plugin).
+  admins: ""
+  # KI_PERMISSION_URL / KI_LOGIN_URL: your own webhooks (docs/access-protocol.md). Empty with the users
+  # plugin = the server answers them itself.
+  permissionUrl: ""
+  loginUrl: ""
+  # KI_TRUSTED_PROXIES: the networks of your ingress controller pods, so the sign-in limits count the
+  # address of the person and not of the proxy. Usually the pod CIDR of the cluster, e.g. 10.244.0.0/16.
+  trustedProxies: ""
+  # Plain environment variables for the server (docs/configuration.md), e.g. KI_CONTRACTS: own
+  env: {}
+  # More env from your own Secrets or ConfigMaps: [{secretRef: {name: my-sso}}]
+  envFrom: []
+  resources:
+    requests: {cpu: 250m, memory: 768Mi}
+    limits: {memory: 2Gi}
+  # The data folder of a replica. Nothing in it must survive a restart: the state is in Postgres.
+  dataSizeLimit: 2Gi
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+  probes:
+    startup: {periodSeconds: 5, failureThreshold: 60}
+    liveness: {periodSeconds: 20, timeoutSeconds: 5, failureThreshold: 3}
+    readiness: {periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 3}
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+
+# --- Secrets of the server --------------------------------------------------------------------------------
+# Either the chart makes one Secret from these values, or you name your own (existingSecret). Its keys are
+# the names of environment variables and all of them reach the server: KI_API_TOKEN, KI_OAUTH_SEAL_KEY,
+# KI_HOOK_HEADERS, KI_LICENSE, KI_SMTP_PASSWORD, ... A key that holds the database URL is not needed here
+# when database.existingSecret is set.
+secrets:
+  existingSecret: ""
+  apiToken: ""           # KI_API_TOKEN (server.mode=api)
+  oauthSealKey: ""       # KI_OAUTH_SEAL_KEY: set once, keep it (docs/backup.md); a change ends every sign-in
+  hookHeaders: ""        # KI_HOOK_HEADERS: a JSON object of headers for your webhooks
+  license: ""            # KI_LICENSE: the key of the paid add-ons
+  extra: {}              # any other KEY: value, e.g. KI_SMTP_PASSWORD
+
+# --- The build (ki-refresh / ki update) -------------------------------------------------------------------
+build:
+  enabled: true
+  # Every 5 minutes: ki-refresh builds only when a repository has a new commit or the config changed.
+  schedule: "*/5 * * * *"
+  timeZone: ""           # e.g. Europe/Riga (Kubernetes 1.27+)
+  # ki-refresh = build on change; ["ki", "update"] = build every time.
+  command: ["ki-refresh"]
+  # A build that runs longer than this is stopped (seconds).
+  activeDeadlineSeconds: 21600
+  suspend: false
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  # Tokens for [[source]] and `git` projects (KI_GITHUB_TOKEN, KI_GITLAB_TOKEN, ...). Only the build gets
+  # them. existingSecret: a Secret whose keys are those names.
+  existingSecret: ""
+  secretEnv: {}
+  env: {}
+  envFrom: []
+  # Volumes with code checkouts, e.g. a PVC with your repositories at /code (paths in ki.projects.toml).
+  # Projects from a code host ([[source]], git = "...") need none: the build fetches them.
+  extraVolumes: []
+  extraVolumeMounts: []
+  resources:
+    requests: {cpu: "1", memory: 2Gi}
+    limits: {memory: 4Gi}
+  # The build cache: per-project graphs, git mirrors, build logs. Rebuildable (docs/backup.md).
+  persistence:
+    size: 20Gi
+    storageClass: ""
+    accessModes: [ReadWriteOnce]
+    existingClaim: ""
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# --- Configuration files (/etc/knowledge-index) -----------------------------------------------------------
+config:
+  # ki.projects.toml: the projects. Paths are as the build pod sees them (docs/configuration.md).
+  projects: |
+    # Every repository of an organisation (the build needs KI_GITHUB_TOKEN in build.secretEnv):
+    # [[source]]
+    # host = "github"
+    # org  = "your-org"
+  # ki.hubs.txt and aliases.toml, optional.
+  hubs: ""
+  aliases: ""
+  # Use a ConfigMap of your own instead (keys: ki.projects.toml, and optionally ki.hubs.txt, aliases.toml).
+  existingConfigMap: ""
+
+# --- Network ----------------------------------------------------------------------------------------------
+service:
+  type: ClusterIP
+  port: 80
+  # ClientIP sends one client address to one replica (for traffic that does not come through the ingress).
+  sessionAffinity: None
+
+ingress:
+  enabled: false
+  className: ""
+  hosts:
+    - host: ki.example.com
+      paths: [{path: /, pathType: Prefix}]
+  tls: []
+  # The pages, the browser sign-in and the paging cursors keep a little state in the memory of one replica
+  # (docs/kubernetes.md, "Several replicas"). `authorization` adds the ingress-nginx annotation that sends
+  # each bearer token to one replica, and every request without a token (pages, sign-in) to one replica.
+  # Set it to "" for another controller and configure the same there.
+  sticky: authorization
+  annotations: {}
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile: {type: RuntimeDefault}
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: {drop: [ALL]}

@@ -1,0 +1,145 @@
+{{- if .Values.build.enabled }}
+{{- if not .Values.build.persistence.existingClaim }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "ki.fullname" . }}-build
+  labels:
+    {{- include "ki.labels" . | nindent 4 }}
+    app.kubernetes.io/component: build
+  annotations:
+    # The build cache outlives `helm uninstall`; delete it by hand when you remove the KI for good.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    {{- toYaml .Values.build.persistence.accessModes | nindent 4 }}
+  {{- with .Values.build.persistence.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.build.persistence.size }}
+---
+{{- end }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "ki.fullname" . }}-build
+  labels:
+    {{- include "ki.labels" . | nindent 4 }}
+    app.kubernetes.io/component: build
+spec:
+  schedule: {{ .Values.build.schedule | quote }}
+  {{- with .Values.build.timeZone }}
+  timeZone: {{ . | quote }}
+  {{- end }}
+  # One build at a time: the next tick waits for the running build (the flock in the build cache holds
+  # the same rule inside the volume).
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  suspend: {{ .Values.build.suspend }}
+  successfulJobsHistoryLimit: {{ .Values.build.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ .Values.build.failedJobsHistoryLimit }}
+  jobTemplate:
+    metadata:
+      labels:
+        {{- include "ki.selector" . | nindent 8 }}
+        app.kubernetes.io/component: build
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: {{ .Values.build.activeDeadlineSeconds }}
+      template:
+        metadata:
+          labels:
+            {{- include "ki.selector" . | nindent 12 }}
+            app.kubernetes.io/component: build
+          annotations:
+            checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ include "ki.serviceAccountName" . }}
+          automountServiceAccountToken: false
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- toYaml .Values.podSecurityContext | nindent 12 }}
+          containers:
+            - name: build
+              image: {{ include "ki.image" . }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              # Migrate first (a build may run before any server started), then build. Exit 75 means
+              # "another build holds the lock": not a failure of this tick.
+              command:
+                - sh
+                - -c
+                - |
+                  python3 /opt/ki/scripts/pg.py migrate || exit $?
+                  "$@"; rc=$?
+                  [ "$rc" -eq 75 ] && { echo "another build runs: this tick does nothing"; exit 0; }
+                  exit "$rc"
+                - sh
+                {{- range .Values.build.command }}
+                - {{ . | quote }}
+                {{- end }}
+              env:
+                {{- include "ki.commonEnv" . | nindent 16 }}
+                # The license of the paid add-ons, when the server's Secret has one: a build runs them too.
+                - name: KI_LICENSE
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "ki.secretName" . }}
+                      key: KI_LICENSE
+                      optional: true
+                {{- range $k, $v := .Values.build.env }}
+                - name: {{ $k }}
+                  value: {{ $v | quote }}
+                {{- end }}
+              {{- if or .Values.build.existingSecret .Values.build.secretEnv .Values.build.envFrom }}
+              envFrom:
+                {{- if .Values.build.existingSecret }}
+                - secretRef:
+                    name: {{ .Values.build.existingSecret }}
+                {{- else if .Values.build.secretEnv }}
+                - secretRef:
+                    name: {{ include "ki.fullname" . }}-build
+                {{- end }}
+                {{- with .Values.build.envFrom }}
+                {{- toYaml . | nindent 16 }}
+                {{- end }}
+              {{- end }}
+              securityContext:
+                {{- toYaml .Values.securityContext | nindent 16 }}
+              resources:
+                {{- toYaml .Values.build.resources | nindent 16 }}
+              volumeMounts:
+                {{- include "ki.scratchMounts" . | nindent 16 }}
+                {{- with .Values.build.extraVolumeMounts }}
+                {{- toYaml . | nindent 16 }}
+                {{- end }}
+          volumes:
+            - name: data
+              persistentVolumeClaim:
+                claimName: {{ default (printf "%s-build" (include "ki.fullname" .)) .Values.build.persistence.existingClaim }}
+            - name: tmp
+              emptyDir: {}
+            - name: home
+              emptyDir: {}
+            {{- include "ki.configVolume" . | nindent 12 }}
+            {{- with .Values.build.extraVolumes }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.build.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.build.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.build.affinity }}
+          affinity:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}

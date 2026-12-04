@@ -5,7 +5,9 @@ The short path is [Getting started](getting-started.md); an agent can do all of 
 live, and how to wire Knowledge Index (KI) into the agent of each project.
 
 The product is a Docker stack: Postgres with pgvector, an embedding server and KI. Docker with Docker
-Compose is the only requirement. There is no other install path. (An earlier file-based prototype for one
+Compose is the only requirement. On a Kubernetes cluster, the Helm chart runs the same image with several
+server replicas and a build CronJob, against a Postgres you run ([Kubernetes](kubernetes.md)). What to back up
+and how to restore it: [Backup and restore](backup.md). (An earlier file-based prototype for one
 developer lives in its own repository: [github.com/xamresor/knowledge-index](https://github.com/xamresor/knowledge-index).)
 
 ## What the stack holds

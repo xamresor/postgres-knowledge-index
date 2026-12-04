@@ -15,12 +15,117 @@ The single source of truth for the current version is the `VERSION` file. It is 
 ## [Unreleased]
 
 ### Added
+- Access from the git host, off by default (`KI_HOST_ACCESS=on`). For every project synced from a `[[source]]`,
+  `bin/host_access.py` asks GitHub, GitLab, Bitbucket Cloud and Data Center, or Gitea who may read the
+  repository (collaborators and teams, inherited members, repository and project permissions), and keeps the
+  answer in `<data>/host-access.json` (Postgres: `state_kv`). A KI user matches a host identity by the e-mail
+  the host verified, or by host logins an admin sets (`github:octocat`; Users tab, or
+  `contrib/users/plugin.py add|logins ... --github octocat`). `github:`, `gitlab:` and `bitbucket:` name
+  github.com, gitlab.com and bitbucket.org only; a self-hosted instance or a Gitea needs `<host>:<login>`
+  (`--host`). A host with a port, or a host named like a provider, goes in square brackets:
+  `[git.example.com:8443]:ann`, `[gitlab]:ann`; an ambiguous form is refused with a hint. Bitbucket Cloud matches the account id or UUID, never the nickname; a Gitea team counts only with
+  code read access. `KI_HOST_ACCESS_MODE`: `union` (hand grants plus host grants, the default) or `host-only`
+  (a synced project needs both; a synced project with no host answer yet stays closed). Postgres replicas take
+  turns through a database lock. It runs after `ki sync`, on the
+  `ki-refresh` tick every `KI_HOST_ACCESS_INTERVAL` seconds, with `ki host-access` and with "Sync now" on the
+  Users tab. Short rate limits are waited out (`Retry-After`, `X-RateLimit-Reset`). A failing host keeps its last
+  good answer for `KI_HOST_ACCESS_STALE_HOURS`, then its host grants end and the Users tab shows it in red.
+  Changes go to the audit hook (`on_event`), compared by host, every login and e-mail. A person the SSO group map refuses gets no host grants.
+  Docs: [server.md](docs/server.md#access-from-the-git-host).
+- Retention of records that name a person: the setting `retention_days` (`KI_RETENTION_DAYS`, the Settings page;
+  default 90, `0` = forever) deletes old tool calls, audit events, code reading alerts and used OAuth refresh tokens
+  at the start and once an hour, in both backends. `retention_args_days` (`KI_RETENTION_ARGS_DAYS`) blanks the
+  arguments earlier and keeps the counts. The Settings page says what is kept and for how long (`bin/privacy.py`).
+- `ki privacy export --user <name>` prints what the server stores about one person as JSON, and
+  `ki privacy erase --user <name>` deletes it everywhere (GDPR); `--account` also removes the users-plugin account
+  (a failure exits 1, and so does data it could not read or remove; the other stages still run and the counts show
+  only what was deleted). An export that cannot read a store, a file or the accounts names it and exits 1. In file mode erase refuses while ki-http
+  runs on the data folder (`--force` overrides).
+  `ki privacy prune` applies the retention at once.
+- `audit` add-on: a SIEM export. Each audit event and tool call goes out as one JSON line to syslog (RFC 5424 over
+  UDP, TCP or TLS), an HTTP endpoint (POST batches with an `Authorization` header; Splunk HEC and Elastic `_bulk`
+  formats) or stdout (`KI_AUDIT_SINKS`). A bounded queue per sink drops and counts when the receiver is slow or
+  down, so a tool call never waits; the counters are on the Audit tab and on `/metrics`. The HTTP sink follows
+  no redirect (the token stays with the configured URL); Elastic items refused with 429 or 5xx are sent again. Field schema:
+  `docs/privacy-retention.md`.
+- Plugin hooks `on_call(store, call)` (each counted tool call) and `metrics()` (more lines for `/metrics`).
+- **Paid add-on `triage`** (`addons/triage/`, BSL 1.1), for people and agents without the code. `triage_error`
+  takes a stack trace, an error text, a Sentry event or a Sentry issue id, and answers with the methods the frames
+  ran in, the HTTP routes and controllers that lead there, the frontend code that calls them, the domain, the
+  files that change together with them (with `co-change` on) and their owners (CODEOWNERS). It reads PHP,
+  Python, JS/TS, Java/Kotlin, C#, Go, Rust and Ruby traces. `triage_ticket` takes a ticket text or a Jira key and
+  ranks the endpoints, controllers, tables and frontend screens it likely touches, with the words that matched.
+  Both use the caller's projects only and print no code without source access. Install with
+  `ki addon install <package>/addons/triage`. A fetched Sentry or Jira issue is shown only when its project maps
+  to one of the caller's projects (`KI_TRIAGE_PROJECTS`, e.g. `sentry:acme/shop-web=web,api; jira:SHOP=api`; Sentry projects are named with their organization, or a bare slug with `KI_SENTRY_ORG`); an
+  issue of another project answers like a missing one, and without the map only callers who see every project
+  may fetch. Pasted text works for everyone. `KI_SENTRY_URL` and `KI_JIRA_URL` must be https (http only on
+  loopback), redirects that change scheme, host or port are refused, and one lookup has one 15 s budget in all.
+  A handler with a namespace matches only its own class, in every handler form (`@`, `#`, `::`,
+  `module.Class.method`); a long Python traceback keeps its innermost 400 frames.
+  New variables: `KI_SENTRY_URL`, `KI_SENTRY_TOKEN`, `KI_JIRA_URL`, `KI_JIRA_TOKEN`, `KI_TRIAGE_PROJECTS`, `KI_SENTRY_ORG`. See
+  `docs/triage.md`.
+- Single sign-on in the users add-on (`contrib/users`): OpenID Connect with Okta, Microsoft Entra ID, Google
+  Workspace, Keycloak or another provider. Authorization Code with PKCE, discovery, ID token signatures
+  checked with the provider's keys (RS256, RS384, RS512, ES256; standard library only), and checks of state,
+  nonce, `iss`, `aud`, `azp` and `exp`. Both sign-in pages get "Sign in with …". The first sign-in makes the
+  user; a group map (`KI_SSO_GROUPS`, `KI_SSO_GROUPS_FILE`) gives projects, the admin right and "no source
+  code", and refreshes them at every sign-in; one group with "no source code" takes the source away. An
+  account is created or linked by e-mail only when the provider says `email_verified: true`, or with
+  `KI_SSO_TRUST_EMAIL=on` (Microsoft Entra sends no such claim); `email_verified` vouches only for the standard
+  `email` claim, so another `KI_SSO_EMAIL_CLAIM` counts only when it equals it. After that the provider's subject
+  names the account, and the audit and the OAuth step name the account that owns the token. A sign-in reads the SCIM groups and writes the rights in one transaction, and a change of rights drops
+  the cached token verdicts at once.
+  `KI_SSO_ONLY=on` switches password sign-in off, and keeps it off when the other SSO settings fail to load.
+  With Postgres, a sign-in in progress lives in `state_kv`, so the callback may reach any replica. See
+  `docs/sso.md`.
+- SCIM 2.0 provisioning in the users add-on at `/scim/v2/` (`KI_SCIM_TOKEN`): users (list with
+  `userName eq`, get, create, replace, patch, delete) and groups. Group membership feeds the same group map.
+  A deactivated or deleted user loses every token and every admin page session at once. PATCH takes paths with the
+  schema URN; a path the server cannot apply answers `400 invalidPath`, a duplicate group name `409`, a bad filter
+  `400 invalidFilter`.
+- Plugin contract: an entry of `ROUTES` that ends in `/*` answers every path under it; plugin routes take
+  POST, PUT, PATCH and DELETE with the body, the query and the page helpers (`forget`, `drop_sessions`,
+  `audit`). An access plugin may define `sso_info`, `sso_start` and `sso_finish`; ki-http then answers
+  `/sso/start` and `/sso/callback`.
 - A release tag publishes `server.json` to the MCP Registry from CI (job `registry` in `image.yml`, after the
   image). It signs in by GitHub OIDC, so no registry token is kept or renewed by hand.
 - `lhm.plugin.json`, the LobeHub listing (`npx -y @lobehub/market-cli plugin update` after a release). A test
   checks that it and `server.json` name the version in `VERSION`.
 - `make release-catalogs`, after a release tag: updates the LobeHub listing and waits (up to 15 minutes) until
   the MCP Registry lists the version CI published.
+- The image is signed and carries an SBOM. CI signs each pushed image keyless with cosign (Sigstore, GitHub
+  OIDC), adds an SPDX SBOM and SLSA provenance as BuildKit attestations, and attaches a second SPDX SBOM (syft) as
+  a signed attestation. `docs/security.md` shows the `cosign verify` command. Images up to 0.18.0 are not signed.
+- `SECURITY.md`: supported versions and how to report a vulnerability.
+- `docs/security.md`: what the KI stores, every outgoing network call, sign-in, quotas, audit, encryption,
+  supply chain, and short answers to a security questionnaire.
+- `docs/dpa.md`: a draft Data Processing Agreement (GDPR Article 28), with when a self-hosted install needs one.
+  A draft, not reviewed by a lawyer.
+- **A Helm chart for Kubernetes** (`deploy/helm/knowledge-index`, [Kubernetes](docs/kubernetes.md)): the server
+  (`ki-http` or `ki-api`) as a Deployment (one replica by default; more with `ingress.sticky`) and an `emptyDir`
+  data folder, a CronJob that
+  runs `ki-refresh` with the build cache on a PVC, an optional embedding server, Service, Ingress, ConfigMap,
+  Secrets (`existingSecret` too), a PodDisruptionBudget. Pods run as user 10001 with a read-only root file
+  system and no capabilities. Postgres stays external; `deploy/helm/examples/` has a CloudNativePG cluster and
+  its values. `tests/test_helm_chart.py` checks the chart without helm.
+- `GET /healthz` on `ki-http` and `ki-api`: `200 {"ok": true}` without a token, no webhook, no database. The
+  probe of a load balancer or of Kubernetes. `GET /health` of `ki-api` still needs the token.
+- `KI_REBUILD=off`: the Rebuild button of the admin pages starts nothing and says why. The chart sets it on the
+  replicas, where the CronJob does the builds.
+- [Backup and restore](docs/backup.md): what to back up (the schema, `KI_OAUTH_SEAL_KEY` and the other secrets,
+  the config), what is rebuildable, pg_dump and pgBackRest, and a restore procedure. `make backup-test`
+  (`tests/test_pg_backup.py`) dumps a test schema, restores it and checks that five tools answer the same and
+  every table has the same rows. CI installs the Postgres 17 client for it.
+
+### Changed
+- `KI_OAUTH_SPENT_DAYS` is capped by `KI_RETENTION_DAYS` when that is shorter.
+
+### Fixed
+- Several servers that start together on an empty database no longer fail on the same migration: `pg.py
+  migrate` takes an advisory lock, and the schema is created under a lock too.
+- The daily count of code lines per user (`code_lines_per_day`) is one atomic add in Postgres. Two server
+  processes that counted at the same moment lost lines (a test counted 141 of 600).
 
 ## [0.18.0] — 2026-12-03
 

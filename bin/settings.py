@@ -50,6 +50,9 @@ class Setting:
     env: str
     restart: bool = False       # True: a change takes effect after a restart of the server
     invalid: str | None = None  # the value a bad value reads as (None: the default)
+    minimum: int | None = None  # a number setting: any whole number from `minimum` up, or 0; `choices`
+                                # are then only the suggestions of the Settings page
+    answers: bool = True        # False: the setting never changes what a tool answers (not in generation())
 
 
 REGISTRY: dict[str, Setting] = {s.key: s for s in (
@@ -68,6 +71,16 @@ REGISTRY: dict[str, Setting] = {s.key: s for s in (
             "Tell the admins when one user opens more different code files than this in one hour: a line in the "
             "server log and in <data>/logs/code-alerts.log, shown on the Settings page. off: no alert.",
             "KI_CODE_FILES_ALERT"),
+    Setting("retention_days", ("0", "7", "30", "90", "180", "365"), "90",
+            "How many days the server keeps the records that name a person: the tool calls with their user and "
+            "argument, the audit events, the code reading alerts and the used OAuth refresh tokens "
+            "(bin/privacy.py). Older ones are deleted at the start and once an hour. 0: keep them forever. "
+            "At least 1 otherwise.",
+            "KI_RETENTION_DAYS", minimum=1, answers=False),
+    Setting("retention_args_days", ("0", "1", "7", "14", "30"), "0",
+            "After how many days the argument of a tool call (the question asked) is blanked. The call itself "
+            "stays, so the counts per tool, user and day stay. 0: arguments are kept as long as the call.",
+            "KI_RETENTION_ARGS_DAYS", minimum=1, answers=False),
 )}
 
 
@@ -144,9 +157,22 @@ def _file_values() -> dict:
         return dict(_cache["values"])
 
 
+def _number(s: Setting, value: str) -> str | None:
+    """A number setting: the value as a plain whole number when it is 0 or at least `minimum`, else None."""
+    try:
+        n = int(value)
+    except ValueError:
+        return None
+    return str(n) if n == 0 or n >= (s.minimum or 0) else None
+
+
 def _checked(s: Setting, raw) -> str:
     value = str(raw).strip().lower()
-    if value in s.choices:
+    if s.minimum is not None:
+        n = _number(s, value)
+        if n is not None:
+            return n
+    elif value in s.choices:
         return value
     return s.invalid if s.invalid is not None else s.default
 
@@ -179,7 +205,11 @@ def set_value(key: str, value: str) -> None:
     if os.environ.get(s.env, "").strip():
         raise Locked(f"{key} is set by {s.env}")
     value = str(value).strip().lower()
-    if value not in s.choices:
+    if s.minimum is not None:
+        if _number(s, value) is None:
+            raise ValueError(f"{key}: a whole number, 0 or at least {s.minimum}")
+        value = _number(s, value)
+    elif value not in s.choices:
         raise ValueError(f"{key}: one of {', '.join(s.choices)}")
     if _pg():
         import pg_state
@@ -214,14 +244,14 @@ def generation() -> str:
     variable too). A cursor of ki_core keys its owner on it: a cursor made under one policy (contracts
     all) must not be read on under another (own)."""
     if _pg():
-        values = ",".join(f"{k}={get(k)}" for k in sorted(REGISTRY))
+        values = ",".join(f"{k}={get(k)}" for k in sorted(REGISTRY) if REGISTRY[k].answers)
         cache = _cache.get("pg")
         return values + (f"@pg{cache[2]}" if cache else "@pg-down")
     try:
         mtime = os.stat(state_file()).st_mtime_ns
     except OSError:
         mtime = 0
-    return ",".join(f"{k}={get(k)}" for k in sorted(REGISTRY)) + f"@{mtime}"
+    return ",".join(f"{k}={get(k)}" for k in sorted(REGISTRY) if REGISTRY[k].answers) + f"@{mtime}"
 
 
 def rows() -> list[dict]:
@@ -231,7 +261,7 @@ def rows() -> list[dict]:
         where, env = source(key)
         out.append({"key": key, "value": get(key), "default": s.default, "choices": list(s.choices),
                     "description": s.description, "env": s.env, "locked": where == "env",
-                    "source": where, "restart": s.restart})
+                    "source": where, "restart": s.restart, "minimum": s.minimum})
     return out
 
 

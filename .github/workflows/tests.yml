@@ -45,6 +45,14 @@ jobs:
       - name: System packages
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep rsync poppler-utils
 
+      # tests/test_pg_backup.py runs pg_dump and pg_restore against the Postgres 17 service: the client must be
+      # 17 or newer, and the runner's own is older.
+      - name: Postgres 17 client (pg_dump, pg_restore)
+        run: |
+          sudo apt-get install -y --no-install-recommends postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y --no-install-recommends postgresql-client-17
+
       - name: Python packages (the versions of the Dockerfile)
         run: |
           python -m venv .venv

@@ -13,7 +13,7 @@ import AtlasContactForm from './AtlasContactForm.vue'
 
     <p class="atlas-free-banner">
       <strong>For personal use everything is free, add-ons too.</strong>
-      The core and the four add-ons a company needs to work with it are AGPL-3.0, free for anyone. Eight optional
+      The core and the four add-ons a company needs to work with it are AGPL-3.0, free for anyone. Nine optional
       add-ons are under BSL 1.1. To use those in a company's work, the company needs a license, per seat.
     </p>
 
@@ -48,7 +48,7 @@ import AtlasContactForm from './AtlasContactForm.vue'
         <p class="atlas-price">&euro;15</p>
         <p class="atlas-unit">per seat per month, excl. VAT<br>or &euro;150 per seat per year</p>
         <ul>
-          <li><svg viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m16 4 12 6-12 6-12-6z"/><path d="m4 16 12 6 12-6M4 22l12 6 12-6"/></g></svg>All 8 paid add-ons: SCIP, audit, metrics, data dictionary, fast routes, review context, co-change, API-breaking checks</li>
+          <li><svg viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m16 4 12 6-12 6-12-6z"/><path d="m4 16 12 6 12-6M4 22l12 6 12-6"/></g></svg>All 9 paid add-ons: SCIP, audit, metrics, data dictionary, fast routes, review context, co-change, API-breaking checks, triage</li>
           <li><svg viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 16c-3-4-5.5-6-8.5-6a6 6 0 0 0 0 12c3 0 5.5-2 8.5-6s5.5-6 8.5-6a6 6 0 0 1 0 12c-3 0-5.5-2-8.5-6z"/></g></svg>Future add-ons</li>
           <li><svg viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7" width="24" height="18" rx="2.5"/><path d="m4.5 8.5 11.5 9 11.5-9"/></g></svg>Email support</li>
           <li><svg viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="16" cy="16" r="12"/><path d="M16 9v7l5 3"/></g></svg>30-day free trial</li>
@@ -62,6 +62,13 @@ import AtlasContactForm from './AtlasContactForm.vue'
       KI in that work, directly or through an agent. It is a subscription, paid by the month or by the year, that
       renews until you cancel; after each payment a new key comes by email. Prices exclude VAT. Full refund of the
       first payment within 14 days. Sold by SIA Mariman through Paddle. Payment is not open yet.
+    </p>
+
+    <p class="atlas-pricing-note">
+      <strong>For companies.</strong> The same price is the enterprise price: there is no separate plan. Want to pay
+      by invoice instead of a card? Write to us through the form below and we agree it in correspondence. Support is
+      by email: we answer within two business days. Each version of a paid add-on becomes AGPL-3.0 four years after
+      its release, so your team can keep using and changing it whatever happens to us.
     </p>
 
     <section class="atlas-stack atlas-custom" aria-labelledby="atlas-custom-h">

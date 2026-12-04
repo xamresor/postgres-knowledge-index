@@ -52,6 +52,11 @@ test:   ## Run the unit tests (stdlib unittest, no deps)
 test-all:   ## Run every test in both modes (files, Postgres); fails when a test ran in no mode
 	@.venv/bin/python tests/run_all.py
 
+backup-test:   ## Dump a test schema with pg_dump, restore it, check the tools answer the same (docs/backup.md; needs .env.pg loaded)
+	@[ -n "$${KI_DATABASE_URL:-}" ] || { echo "backup-test: KI_DATABASE_URL is not set (set -a; . ./.env.pg; set +a)"; exit 2; }
+	@out="$$(cd tests && ../.venv/bin/python -m unittest -v test_pg_backup 2>&1)"; rc=$$?; echo "$$out"; \
+	  if [ $$rc -ne 0 ] || echo "$$out" | grep -q skipped; then echo "backup-test: failed or skipped (see above)"; exit 1; fi
+
 smoke:  ## The new user's path against a real image: compose up, demo build, MCP calls, update, down (IMAGE=... for a local build)
 	@KI_SMOKE_IMAGE="$${IMAGE:-$${KI_SMOKE_IMAGE:-ghcr.io/xamresor/postgres-knowledge-index:latest}}" tests/smoke/user_path.sh
 

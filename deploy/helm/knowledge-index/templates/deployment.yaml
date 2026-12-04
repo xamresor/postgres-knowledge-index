@@ -1,0 +1,165 @@
+{{- if not (has .Values.server.mode (list "http" "api")) }}
+{{- fail "server.mode must be http (ki-http) or api (ki-api)" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ki.fullname" . }}
+  labels:
+    {{- include "ki.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  replicas: {{ .Values.server.replicas }}
+  selector:
+    matchLabels:
+      {{- include "ki.selector" . | nindent 6 }}
+      app.kubernetes.io/component: server
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  template:
+    metadata:
+      labels:
+        {{- include "ki.selector" . | nindent 8 }}
+        app.kubernetes.io/component: server
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- with .Values.server.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "ki.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      initContainers:
+        # Bring the schema up to date before serving. Replicas that start together wait for one another
+        # (an advisory lock in bin/pg.py migrate).
+        - name: migrate
+          image: {{ include "ki.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["python3", "/opt/ki/scripts/pg.py", "migrate"]
+          env:
+            {{- include "ki.commonEnv" . | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            {{- include "ki.scratchMounts" . | nindent 12 }}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 256Mi}
+      containers:
+        - name: server
+          image: {{ include "ki.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # The data folder is an emptyDir: link the plugins of the image into it, then serve.
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              mkdir -p /var/lib/knowledge-index/plugins /var/lib/knowledge-index/logs
+              for p in "$@"; do ln -sfn "$p" "/var/lib/knowledge-index/plugins/$(basename "$p")"; done
+              {{- if eq .Values.server.mode "http" }}
+              exec ki-http
+              {{- else }}
+              exec ki-api --bind 0.0.0.0 --port {{ .Values.server.port }}
+              {{- end }}
+            - sh
+            {{- range .Values.server.plugins }}
+            - {{ . | quote }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.server.port }}
+          env:
+            {{- include "ki.commonEnv" . | nindent 12 }}
+            - name: KI_SERVER
+              value: "on"
+            - name: KI_HTTP_HOST
+              value: "0.0.0.0"
+            - name: KI_HTTP_PORT
+              value: {{ .Values.server.port | quote }}
+            # The builds run in the CronJob; the Rebuild button of a replica starts nothing.
+            - name: KI_REBUILD
+              value: "off"
+            {{- with .Values.server.publicUrl }}
+            - name: KI_PUBLIC_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.server.admins }}
+            - name: KI_ADMINS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.server.permissionUrl }}
+            - name: KI_PERMISSION_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.server.loginUrl }}
+            - name: KI_LOGIN_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.server.trustedProxies }}
+            - name: KI_TRUSTED_PROXIES
+              value: {{ . | quote }}
+            {{- end }}
+            {{- range $k, $v := .Values.server.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          envFrom:
+            - secretRef:
+                name: {{ include "ki.secretName" . }}
+            {{- with .Values.server.envFrom }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: {{ .Values.server.probes.startup.periodSeconds }}
+            failureThreshold: {{ .Values.server.probes.startup.failureThreshold }}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: {{ .Values.server.probes.liveness.periodSeconds }}
+            timeoutSeconds: {{ .Values.server.probes.liveness.timeoutSeconds }}
+            failureThreshold: {{ .Values.server.probes.liveness.failureThreshold }}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: {{ .Values.server.probes.readiness.periodSeconds }}
+            timeoutSeconds: {{ .Values.server.probes.readiness.timeoutSeconds }}
+            failureThreshold: {{ .Values.server.probes.readiness.failureThreshold }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.server.resources | nindent 12 }}
+          volumeMounts:
+            {{- include "ki.scratchMounts" . | nindent 12 }}
+      volumes:
+        - name: data
+          emptyDir:
+            sizeLimit: {{ .Values.server.dataSizeLimit }}
+        - name: tmp
+          emptyDir: {}
+        - name: home
+          emptyDir: {}
+        {{- include "ki.configVolume" . | nindent 8 }}
+      {{- with .Values.server.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.server.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.server.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.server.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

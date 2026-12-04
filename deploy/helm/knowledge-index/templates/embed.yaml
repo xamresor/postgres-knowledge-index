@@ -1,0 +1,130 @@
+{{- if .Values.embed.enabled }}
+{{- if and .Values.embed.persistence.enabled (not .Values.embed.persistence.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "ki.fullname" . }}-models
+  labels:
+    {{- include "ki.labels" . | nindent 4 }}
+    app.kubernetes.io/component: embed
+spec:
+  accessModes:
+    {{- toYaml .Values.embed.persistence.accessModes | nindent 4 }}
+  {{- with .Values.embed.persistence.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.embed.persistence.size }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ki.fullname" . }}-embed
+  labels:
+    {{- include "ki.labels" . | nindent 4 }}
+    app.kubernetes.io/component: embed
+spec:
+  replicas: {{ .Values.embed.replicas }}
+  {{- if and .Values.embed.persistence.enabled (has "ReadWriteOnce" .Values.embed.persistence.accessModes) }}
+  # One volume that one node mounts: the old pod lets go before the new one starts.
+  strategy: {type: Recreate}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "ki.selector" . | nindent 6 }}
+      app.kubernetes.io/component: embed
+  template:
+    metadata:
+      labels:
+        {{- include "ki.selector" . | nindent 8 }}
+        app.kubernetes.io/component: embed
+    spec:
+      serviceAccountName: {{ include "ki.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: embed
+          image: {{ include "ki.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["node", "/opt/ki/scripts/embed_server.mjs"]
+          env:
+            - name: KI_EMBED_HOST
+              value: "0.0.0.0"
+            - name: KI_EMBED_PORT
+              value: "11435"
+          ports:
+            - name: embed
+              containerPort: 11435
+          # The first start downloads the model: give it time before the liveness probe counts.
+          startupProbe:
+            httpGet: {path: /health, port: embed}
+            periodSeconds: 10
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: {path: /health, port: embed}
+            periodSeconds: 30
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet: {path: /health, port: embed}
+            periodSeconds: 10
+            timeoutSeconds: 5
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.embed.resources | nindent 12 }}
+          volumeMounts:
+            - name: models
+              mountPath: /var/lib/knowledge-index
+            - name: tmp
+              mountPath: /tmp
+            - name: home
+              mountPath: /home/ki
+      volumes:
+        - name: models
+          {{- if .Values.embed.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ default (printf "%s-models" (include "ki.fullname" .)) .Values.embed.persistence.existingClaim }}
+          {{- else }}
+          emptyDir:
+            sizeLimit: 2Gi
+          {{- end }}
+        - name: tmp
+          emptyDir: {}
+        - name: home
+          emptyDir: {}
+      {{- with .Values.embed.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.embed.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.embed.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ki.fullname" . }}-embed
+  labels:
+    {{- include "ki.labels" . | nindent 4 }}
+    app.kubernetes.io/component: embed
+spec:
+  selector:
+    {{- include "ki.selector" . | nindent 4 }}
+    app.kubernetes.io/component: embed
+  ports:
+    - name: embed
+      port: 11435
+      targetPort: embed
+{{- end }}

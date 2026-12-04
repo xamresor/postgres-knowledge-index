@@ -1,0 +1,17 @@
+apiVersion: v2
+name: knowledge-index
+description: >-
+  Knowledge Index (KI) on Kubernetes: the MCP server (ki-http or ki-api) with several replicas, a CronJob that
+  rebuilds the index, an optional embedding server. Postgres with pgvector is external (docs/kubernetes.md).
+type: application
+# The chart's own version. Bump it when a template or a default changes.
+version: 0.1.0
+# The KI version this chart was written for, and the default image tag. tests/test_helm_chart.py keeps it
+# equal to VERSION.
+appVersion: "0.18.0"
+home: https://github.com/xamresor/postgres-knowledge-index
+sources:
+  - https://github.com/xamresor/postgres-knowledge-index
+keywords: [mcp, code-search, knowledge-graph, pgvector]
+annotations:
+  artifacthub.io/license: AGPL-3.0-or-later

@@ -108,6 +108,18 @@ REFRESH_DAYS = _env_int("KI_OAUTH_REFRESH_DAYS", 0)      # a refresh token ends 
 ROTATE_OVERLAP = 60  # seconds the access token a refresh replaced still works (requests in flight)
 TOKENS_PER_CLIENT = _env_int("KI_OAUTH_TOKENS_PER_CLIENT", 50)  # live access and refresh tokens of one client
 SPENT_DAYS = _env_int("KI_OAUTH_SPENT_DAYS", 90)         # a used refresh token is remembered this long
+
+
+def spent_days() -> float:
+    """SPENT_DAYS, at most the retention of bin/privacy.py (a used token names its user): the shorter wins."""
+    try:
+        import privacy
+        keep = privacy.retention_days()
+    except Exception:  # noqa: BLE001
+        keep = 0
+    return min(SPENT_DAYS, keep) if keep > 0 else SPENT_DAYS
+
+
 # What a used refresh token that comes again does: "revoke" ends every token of that sign-in, "log" only
 # writes the audit line.
 REUSE = (os.environ.get("KI_OAUTH_REUSE") or "revoke").strip().lower()
@@ -444,7 +456,8 @@ class Server:
                 del table[k]
                 self._checked.pop(k, None)
                 self._dirty = self._dirty or table is self.refresh or table is self.access
-        for k in [k for k, v in self.spent.items() if v["when"] < t - SPENT_DAYS * 86400]:
+        spent_cut = t - spent_days() * 86400 if self.spent else 0
+        for k in [k for k, v in self.spent.items() if v["when"] < spent_cut]:
             del self.spent[k]
             self._dirty = True
         for v in self.spent.values():      # past the overlap a used token opens nothing any more
@@ -656,6 +669,26 @@ class Server:
             self._event(txn.get("user", "?"), "sign-in refused", f"code: {str(e)[:180]}")
             raise
         return self._finish(txn_id, data.get("token"))
+
+    SSO_TTL = 600   # a sign-in that went to the identity provider may take this long (MFA, a new password)
+
+    def sso_begin(self, txn_id: str) -> None:
+        """The sign-in leaves for the identity provider (/sso/start): the transaction must exist, and it
+        gets SSO_TTL to come back."""
+        txn = self._txn(txn_id)
+        with self.lock:
+            txn["exp"] = max(txn["exp"], self.now() + self.SSO_TTL)
+
+    def sso_step(self, txn_id: str, token: str, user: str) -> str:
+        """The identity provider signed the person in and the access plugin gave `token`: finish the
+        transaction like a password sign-in. -> the redirect URL with the code for the client. A transaction
+        that ended meanwhile ends the token too (_finish), and the person starts again."""
+        with self.lock:
+            self._expire()
+            txn = self.txns.get(txn_id)
+            if txn is not None:
+                txn["user"] = user
+        return self._finish(txn_id, token)
 
     def _post(self, txn: dict, body: dict) -> dict:
         if self.login_post is not None:
@@ -1112,7 +1145,7 @@ class Server:
             row = db.execute("SELECT data FROM oauth_tokens WHERE kind = 'spent' AND key = %s", (key,)).fetchone()
         used = row[0] if row else None
         if not (isinstance(used, dict) and isinstance(used.get("tid"), str) and _finite(used.get("when"))
-                and used["when"] >= now - SPENT_DAYS * 86400):
+                and used["when"] >= now - spent_days() * 86400):
             used = None
         return None, used, False
 
@@ -1669,7 +1702,7 @@ class Server:
                 self._queue_logouts(db, [t for _, t in rows])
             with pg_state.session() as db, db.transaction():
                 db.execute("DELETE FROM oauth_tokens WHERE " + pick.format(
-                    f"kind = 'spent' AND {_num('when')} < %s::numeric"), (now - SPENT_DAYS * 86400,))
+                    f"kind = 'spent' AND {_num('when')} < %s::numeric"), (now - spent_days() * 86400,))
             with pg_state.session() as db, db.transaction():
                 db.execute("UPDATE oauth_tokens SET data = data - 'sealed' WHERE " + pick.format(
                     f"kind = 'spent' AND data ? 'sealed' AND {_num('when')} < %s::numeric"), (now - ROTATE_OVERLAP,))
@@ -1758,13 +1791,23 @@ box-shadow:0 1px 3px #0002}}h1{{font-size:1.2rem;margin:0 0 .3rem}}p{{color:#575
 label{{display:block;font-size:.9rem;margin:.8rem 0 .3rem}}input{{width:100%;box-sizing:border-box;
 padding:.6rem;border:1px solid #d6d3d1;border-radius:8px;font-size:1rem}}button{{margin-top:1.2rem;
 width:100%;padding:.7rem;border:0;border-radius:8px;background:#1c1917;color:#fff;font-size:1rem}}
-.err{{color:#b91c1c;font-size:.9rem}}</style></head><body><main>
-<h1>Code knowledge base</h1><p>{lead}</p>{error}
+.err{{color:#b91c1c;font-size:.9rem}}a.sso{{display:block;text-align:center;text-decoration:none;
+margin-top:1rem;padding:.7rem;border-radius:8px;background:#1c1917;color:#fff}}
+details{{margin-top:1.2rem;color:#57534e}}summary{{cursor:pointer}}</style></head><body><main>
+<h1>Code knowledge base</h1><p>{lead}</p>{error}{sso}{open}
 <form method="post" action="{action}"><input type="hidden" name="txn" value="{txn}">{fields}
-<button type="submit">{button}</button></form></main></body></html>"""
+<button type="submit">{button}</button></form>{close}</main></body></html>"""
 
 
-def page(action: str, txn: str, step: str, error: str = "") -> bytes:
+def page(action: str, txn: str, step: str, error: str = "", sso: dict | None = None, sso_url: str = "") -> bytes:
+    """The sign-in page of an agent. `sso` (the access plugin's sso_info) adds "Sign in with <label>", a link
+    to `sso_url`; with `sso["password"]` False the password form folds away under "Sign in with a key"."""
+    button_sso, fold_open, fold_close = "", "", ""
+    if sso and step != "code" and txn:
+        button_sso = (f'<a class="sso" href="{html.escape(sso_url)}">Sign in with '
+                      f'{html.escape(str(sso.get("label") or "SSO"))}</a>')
+        if not sso.get("password", True):
+            fold_open, fold_close = "<details><summary>Sign in with a key</summary>", "</details>"
     if step == "code":
         lead = "Enter the code from your authenticator app (or a recovery code)."
         fields = ('<input type="hidden" name="step" value="code"><label for="c">Code</label>'
@@ -1777,6 +1820,9 @@ def page(action: str, txn: str, step: str, error: str = "") -> bytes:
                   '<label for="p">Password</label>'
                   '<input id="p" name="password" type="password" autocomplete="current-password" required>')
         button = "Sign in"
+    if fold_open:
+        lead = "Sign in with your company account."
+        fields = fields.replace(">Password</label>", ">Key</label>")
     err = f'<p class="err">{html.escape(error)}</p>' if error else ""
     return PAGE.format(icon=brand.ICON_LINK, lead=lead, error=err, action=html.escape(action), txn=html.escape(txn),
-                       fields=fields, button=button).encode()
+                       fields=fields, button=button, sso=button_sso, open=fold_open, close=fold_close).encode()

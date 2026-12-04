@@ -15,6 +15,11 @@ For a team that wants no second system behind the two webhooks of the access pro
 - **An admin keeps a project.** An admin cannot save the own row without a project: MCP refuses a token
   without a project. An admin whose projects are gone (a project left ki.projects.toml) still signs in to
   the admin pages to fix the row; the permission webhook gives an admin an empty grant, not 403.
+- **Access from the git host** (off unless KI_HOST_ACCESS=on; bin/host_access.py, docs/server.md). A synced
+  project also opens to the people who may read its repository on the host: matched by the e-mail the host
+  verified (the user name) or by the row's host logins (`host_logins`, `github:octocat`). `union` adds those
+  projects to the ones given here; `host-only` lets a synced project through only when both agree. The Users
+  tab shows the projects each person gets from the host, the last run and a "Sync now" button.
 - **Tokens come from the person.** Signed in, the person opens "My tokens": the own
   tokens, one per computer or agent. A token has the rights of its owner and none of its own. A person who
   is no admin reaches only that page and the how-to.
@@ -36,9 +41,18 @@ Install: `ki addon install contrib/users`. The first admin, on the server:
   python3 contrib/users/plugin.py add ann --admin        add a user with every project, print the key
   python3 contrib/users/plugin.py add bob --projects api,web
   python3 contrib/users/plugin.py add sam --projects api --no-source   answers about the code, never the code
+  python3 contrib/users/plugin.py add ann@example.com --github octocat   her GitHub login (access from the git host)
+  python3 contrib/users/plugin.py logins ann@example.com --gitlab ann    replace the host logins (none = remove)
   python3 contrib/users/plugin.py key bob                one more key for the user
   python3 contrib/users/plugin.py revoke bob             end every key of the user
   python3 contrib/users/plugin.py list
+
+Single sign-on (sso.py, docs/sso.md): with KI_SSO_ISSUER set, both sign-in pages show "Sign in with
+<provider>" (OpenID Connect, Authorization Code with PKCE). The first sign-in makes the user; the group map
+(KI_SSO_GROUPS, KI_SSO_GROUPS_FILE) gives the rights and refreshes them at every sign-in. KI_SSO_ONLY=on
+switches the password sign-in off (a key still works in the password field: the way in when the provider is
+down). SCIM 2.0 (scim.py) at /scim/v2/ with KI_SCIM_TOKEN: the provider creates, disables and removes people
+and pushes the group membership.
 
 Store: `<data>/users.json`, readable by the owner only. Every change reads, changes and saves the file under
 a flock on `<data>/users.json.lock`, so the command line and a running server never lose each other's
@@ -76,6 +90,7 @@ TOOLS: list = []
 TOKENS = True  # people hold tokens made here: the how-to page explains the header and "My tokens"
 TABS = [("Users", "/users", "admin"), ("My tokens", "/me", "member")]  # label, path under /admin, who may open
 PUBLIC = ["/forgot", "/reset"]  # pages under /admin without a session
+ROUTES = ["/scim/v2/*"]        # SCIM 2.0 provisioning (scim.py), on when KI_SCIM_TOKEN is set
 SIGN_IN_HINT = "your password, or a token of yours in the password field"
 
 KEY_PREFIX = "kbk_"
@@ -191,12 +206,14 @@ class Store:
         self._lock = threading.RLock()
         self._stamp: tuple | None = None  # (inode, mtime in ns, size) of the file as last read
         self._users: dict[str, dict] = {}
+        self._groups: dict[str, dict] = {}  # SCIM groups (scim.py): id -> {"name", "members", ...}
         self._fails: dict[tuple[str, str], list[float]] = {}  # wrong passwords per (name, address), this process
         self._flock_fd: int | None = None
         self._flock_depth = 0
         self._pg = _pg_backend()          # bin/pg_users.py when the users live in Postgres, else None
         self._pg_text: dict[str, str] = {}  # Postgres: each record as last read or written
         self._pg_tx = None
+        self._pg_groups_text = "{}"
 
     # ------------------------------------------------------------------ file
     def _load(self) -> dict[str, dict]:
@@ -205,7 +222,7 @@ class Store:
         try:
             st = os.stat(self.path)
         except OSError:
-            self._users, self._stamp = {}, None
+            self._users, self._groups, self._stamp = {}, {}, None
             return self._users
         stamp = (st.st_ino, st.st_mtime_ns, st.st_size)  # a save makes a new file: a new inode
         if stamp != self._stamp:
@@ -213,6 +230,7 @@ class Store:
                 with open(self.path, encoding="utf-8") as f:
                     data = json.load(f)
                 self._users = data.get("users", {}) if isinstance(data, dict) else {}
+                self._groups = (data.get("groups") or {}) if isinstance(data, dict) else {}
             except (OSError, ValueError):
                 raise Unreadable("the users file cannot be read") from None
             for rec in self._users.values():  # a file of the first version: one key per user
@@ -232,6 +250,8 @@ class Store:
             rev = self._pg.rev()
             if rev != self._stamp:
                 rev, users = self._pg.load()
+                self._groups = self._pg.load_groups()
+                self._pg_groups_text = json.dumps(self._groups, sort_keys=True)
                 self._users, self._stamp = users, rev
                 self._pg_text = {name: self._pg.text(rec) for name, rec in users.items()}
         except OSError as e:
@@ -310,7 +330,10 @@ class Store:
 
     def _save(self) -> None:
         if self._pg is not None:
-            self._stamp, self._pg_text = self._pg.save(self._pg_text, self._users)
+            groups_text = json.dumps(self._groups, sort_keys=True)
+            changed = self._groups if groups_text != self._pg_groups_text else None   # written only when changed
+            self._stamp, self._pg_text = self._pg.save(self._pg_text, self._users, changed)
+            self._pg_groups_text = groups_text
             return
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         # A temporary file of its own for every save: another Store on the same file (the CLI, a second load
@@ -319,7 +342,10 @@ class Store:
                                    dir=os.path.dirname(self.path) or ".")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump({"users": self._users}, f, indent=1, sort_keys=True)
+                data = {"users": self._users}
+                if self._groups:
+                    data["groups"] = self._groups
+                json.dump(data, f, indent=1, sort_keys=True)
             os.chmod(tmp, 0o600)
             os.replace(tmp, self.path)
         except BaseException:
@@ -367,12 +393,22 @@ class Store:
                                               "created": self.now(), "last_used": None}
         return key
 
-    def add(self, name: str, projects, admin: bool = False, key: bool = True, source: bool = True) -> str:
+    @staticmethod
+    def _logins(values) -> list[str]:
+        """`host_logins`: the person's accounts on the git hosts, `github:octocat` (bin/host_access.py)."""
+        try:
+            return _host().parse_logins(values)
+        except ValueError as e:
+            raise UserError(str(e)) from None
+
+    def add(self, name: str, projects, admin: bool = False, key: bool = True, source: bool = True,
+            host_logins=None) -> str:
         """A new user. With `key` the user gets a first token, and the key comes back: the only time it
         exists in clear text. Without it the user has nothing yet: a mail with a link comes next."""
         name = (name or "").strip()
         if not NAME_RE.match(name):
             raise UserError("a user name has 1 to 80 letters, digits and . _ @ + - only")
+        logins = self._logins(host_logins)
         with self._changing():
             users = self._load()
             if name.lower() in users:
@@ -381,6 +417,8 @@ class Store:
                    "created": self.now(), "last_used": None, "tokens": {}}
             if not source:
                 rec["source"] = False   # answers about the code without the code (bin/code_guard.py)
+            if logins:
+                rec["host_logins"] = logins
             made = self._new_token(rec, "first key") if key else ""
             users[name.lower()] = rec
             self._save()
@@ -412,9 +450,16 @@ class Store:
             self._save()
 
     def update(self, name: str, projects=None, admin: bool | None = None, disabled: bool | None = None,
-               source: bool | None = None) -> None:
+               source: bool | None = None, host_logins=None) -> None:
+        """Change a user; a None leaves that field as it is. `host_logins=[]` removes every host login."""
+        logins = None if host_logins is None else self._logins(host_logins)
         with self._changing():
             rec = self._user(name)
+            if logins is not None:
+                if logins:
+                    rec["host_logins"] = logins
+                else:
+                    rec.pop("host_logins", None)
             if source is not None:
                 if source:
                     rec.pop("source", None)
@@ -426,13 +471,26 @@ class Store:
                 rec["admin"] = bool(admin)
             if disabled is not None:
                 rec["disabled"] = bool(disabled)
+            if rec.get("projects") or rec.get("admin"):
+                rec.pop("groups_denied", None)   # an admin gave rights by hand: the group denial ends
             self._save()
 
     def remove(self, name: str) -> None:
         with self._changing():
             self._user(name)
-            del self._users[name.strip().lower()]
+            lower = name.strip().lower()
+            del self._users[lower]
+            for group in self._groups.values():   # SCIM groups (scim.py) lose the member
+                if lower in (group.get("members") or []):
+                    group["members"] = [m for m in group["members"] if m != lower]
             self._save()
+
+    def scim_groups(self, name: str) -> list[str]:
+        """The display names of the SCIM groups a user is in (scim.py)."""
+        lower = (name or "").strip().lower()
+        with self._lock:
+            self._load()
+            return sorted(g.get("name", "") for g in self._groups.values() if lower in (g.get("members") or []))
 
     # ------------------------------------------------------------------ password and reset link
     def set_password(self, name: str, password: str, reset_value: str | None = None) -> None:
@@ -543,7 +601,142 @@ class Store:
             hit = self._by_key(key)
             return hit[0] if hit else None
 
-    def login(self, username: str, password: str, ip: str = "", purpose: str = "agent") -> str:
+    def _mint_signin(self, rec: dict, page: bool, label: str = "") -> str:
+        """A new sign-in token on `rec` (the caller holds _changing and saves). The idle sign-in tokens go,
+        and the least recently used of the same kind past PAGE_KEEP or SIGNIN_KEEP."""
+        now = self.now()
+        key = SIGNIN_PREFIX + secrets.token_urlsafe(32)
+        tokens = rec["tokens"]
+        tokens[secrets.token_hex(4)] = {"hash": _hash(key), "start": key[:8],
+                                       "label": label or ("page sign-in" if page else "sign-in"),
+                                       "kind": "signin", "page": page, "created": now, "last_used": now}
+
+        def last(tid: str) -> float:
+            return tokens[tid].get("last_used") or tokens[tid].get("created") or 0
+
+        for tid in [tid for tid, t in tokens.items() if _idle(t, now)]:
+            del tokens[tid]
+        same = sorted((tid for tid, t in tokens.items()
+                       if t.get("kind") == "signin" and bool(t.get("page")) == page), key=last)
+        for tid in same[:max(0, len(same) - (PAGE_KEEP if page else SIGNIN_KEEP))]:
+            del tokens[tid]
+        return key
+
+    def _sso_account(self, email: str, sub: str, issuer: str) -> tuple[str, dict | None]:
+        """(user name, record or None) of a sign-in through the provider. After the first link the provider's
+        subject names the account, whatever e-mail it sends now; before it, the e-mail does."""
+        for name, rec in self._load().items():
+            bound = rec.get("sso") or {}
+            if bound.get("sub") == sub and bound.get("iss") == issuer:
+                return name, rec
+        name = (email or "").strip().lower()
+        return name, self._users.get(name)
+
+    def sso_name(self, email: str, sub: str, issuer: str) -> str:
+        """The user name a sign-in of (issuer, sub) with this e-mail lands on (for its SCIM groups)."""
+        with self._lock:
+            return self._sso_account(email, sub, issuer)[0]
+
+    @staticmethod
+    def _deny(rec: dict) -> None:
+        """No group of the map: no projects, no admin, no source, and no host grant (permissions)."""
+        rec["projects"], rec["admin"], rec["source"], rec["groups_denied"] = [], False, False, True
+
+    @staticmethod
+    def _grant(rec: dict, rights: dict, projects) -> None:
+        rec["projects"] = projects
+        rec["admin"] = bool(rights["admin"])
+        rec.pop("groups_denied", None)
+        if rights.get("source", True):
+            rec.pop("source", None)
+        else:
+            rec["source"] = False
+
+    def sso_sign_in(self, email: str, sub: str, issuer: str, groups: list[str], rights: dict | None,
+                    managed: bool, purpose: str = "agent", create: bool = True, email_trusted: bool = False,
+                    rights_of=None, scim_groups: bool = False, forget=None) -> str:
+        """A sign-in through the identity provider (sso.py) -> a new sign-in token.
+
+        `managed`: a group map is set, so the rights come from the groups: `rights` (sso.rights_for) is written
+        on every sign-in; None means no group of the map matched, the person loses every right and is refused.
+        Not managed: the rights stay what an admin gave, and only a user an admin added may sign in.
+        `rights_of(groups)`, when given, computes the rights in place of `rights`, inside the same transaction
+        that writes them; with `scim_groups` the groups are the SCIM groups of the account, read in that
+        transaction too, so a SCIM change that lands meanwhile is not undone by a stale read.
+
+        An account is found by the provider's subject (`sub`, with the issuer) once it is linked. An account
+        that exists but is not linked yet is linked by its e-mail only when `email_trusted` (the provider said
+        `email_verified: true`, or KI_SSO_TRUST_EMAIL): else anyone whose provider lets them pick an address
+        could take it. A new account takes the e-mail as its name, and the git host grants go by that name,
+        so it is made only with a trusted e-mail too. A linked account and a token with another subject:
+        refused. `forget()` is called after a sign-in that changed the rights or took them (the cached
+        verdicts of the tokens go)."""
+        if not NAME_RE.match((email or "").strip().lower()):
+            raise UserError("This e-mail address cannot be a user name here.")
+        page = purpose == "page"
+
+        def usable(rec: dict | None) -> None:
+            if rec is None:
+                return
+            bound = rec.get("sso") or {}
+            if bound.get("sub") and (bound.get("sub"), bound.get("iss")) != (sub, issuer):
+                raise UserError("This account belongs to another identity at the provider. Ask an admin.")
+            if not bound.get("sub") and not email_trusted:
+                raise UserError("This account exists here, but the identity provider did not confirm that the "
+                                "e-mail address is yours. Ask an admin.")
+
+        def state(rec: dict | None):
+            return None if rec is None else (rec.get("projects"), rec.get("admin"), rec.get("source", True),
+                                             rec.get("groups_denied"))
+
+        # A refusal is raised after the block: an error inside it would roll a denial back in Postgres.
+        refusal, key, changed = None, None, False
+        with self._changing():
+            name, rec = self._sso_account(email, sub, issuer)
+            if managed and rights_of is not None:
+                lower = name.strip().lower()
+                mine = sorted(g.get("name", "") for g in self._groups.values()
+                              if lower in (g.get("members") or [])) if scim_groups else groups
+                rights = rights_of(mine)
+            before = state(rec)
+            try:
+                usable(rec)
+            except UserError as e:
+                refusal = e
+            if refusal is None and managed and rights is None:
+                # Left every KI group: the rights go at once.
+                if rec is not None and not rec.get("groups_denied"):
+                    self._deny(rec)
+                    rec.setdefault("sso", {}).update({"groups": list(groups)[:200], "at": self.now()})
+                    self._save()
+                refusal = UserError("Your account is in no group that may use this knowledge base. Ask an admin.")
+            elif refusal is None:
+                if rec is not None and rec.get("disabled"):
+                    raise UserError("This user is disabled.")
+                if rec is None:
+                    if not (managed and create):
+                        raise UserError("Your account has no access to this knowledge base. Ask an admin to add you.")
+                    if not email_trusted:
+                        raise UserError("The identity provider did not confirm that this e-mail address is yours, "
+                                        "so no account is made for it. An admin may trust the provider's e-mail "
+                                        "with KI_SSO_TRUST_EMAIL=on.")
+                    rec = {"projects": [], "admin": False, "disabled": False, "created": self.now(),
+                           "last_used": None, "tokens": {}}
+                    self._users[name] = rec
+                if managed:
+                    self._grant(rec, rights, self._projects(rights["projects"]))
+                rec["sso"] = {"sub": sub, "iss": issuer, "groups": list(groups)[:200], "at": self.now()}
+                key = self._mint_signin(rec, page, "sso page sign-in" if page else "sso sign-in")
+                self._save()
+            changed = before != state(rec)
+        if changed and callable(forget):
+            forget()
+        if refusal is not None:
+            raise refusal
+        return key
+
+    def login(self, username: str, password: str, ip: str = "", purpose: str = "agent",
+              passwords: bool = True) -> str:
         """The login webhook. The password field holds the password of the user, or a token of the user.
         -> the bearer token: a new sign-in token after a password, the token itself after a token.
 
@@ -555,7 +748,9 @@ class Store:
         that address only. A stranger who knows a name cannot keep its owner out.
 
         `purpose` "page" is a sign-in of the admin pages: its token counts against PAGE_KEEP, the others
-        (an agent: OAuth, ki-login) against SIGNIN_KEEP. A flood of page sign-ins never ends an agent."""
+        (an agent: OAuth, ki-login) against SIGNIN_KEEP. A flood of page sign-ins never ends an agent.
+
+        `passwords` False (KI_SSO_ONLY): only a token of the user works in the password field."""
         page = purpose == "page"
         name = (username or "").strip().lower()
         who = (name, str(ip or ""))
@@ -564,6 +759,8 @@ class Store:
             hit = self._by_key(password)
             if hit is not None and hit[0] == name:  # a token is 256 random bits: the lock is not for it
                 return password
+            if not passwords:
+                raise UserError("Password sign-in is off on this server: use the single sign-on button.")
             fails = [t for t in self._fails.get(who, []) if now - t < LOCK_SECONDS]
             if len(fails) >= LOCK_AFTER:
                 raise Locked(int(LOCK_SECONDS - (now - fails[0])) + 1)
@@ -575,23 +772,8 @@ class Store:
             with self._changing():
                 rec = self._users.get(name)
                 if rec is not None and not rec.get("disabled") and (rec.get("pw") or {}).get("hash") == pw["hash"]:
-                    now = self.now()
                     self._fails.pop(who, None)
-                    key = SIGNIN_PREFIX + secrets.token_urlsafe(32)
-                    tokens = rec["tokens"]
-                    tokens[secrets.token_hex(4)] = {"hash": _hash(key), "start": key[:8],
-                                                   "label": "page sign-in" if page else "sign-in",
-                                                   "kind": "signin", "page": page, "created": now, "last_used": now}
-
-                    def last(tid: str) -> float:
-                        return tokens[tid].get("last_used") or tokens[tid].get("created") or 0
-
-                    for tid in [tid for tid, t in tokens.items() if _idle(t, now)]:
-                        del tokens[tid]
-                    same = sorted((tid for tid, t in tokens.items()
-                                   if t.get("kind") == "signin" and bool(t.get("page")) == page), key=last)
-                    for tid in same[:max(0, len(same) - (PAGE_KEEP if page else SIGNIN_KEEP))]:
-                        del tokens[tid]
+                    key = self._mint_signin(rec, page)
                     self._save()
                     return key
         with self._lock:
@@ -655,11 +837,19 @@ class Store:
                     # time stays in memory, so the next try comes after TOUCH_SECONDS again.
                     _warn_once(f"users: cannot save the \"last used\" time ({type(e).__name__}); "
                                "tokens keep working, but the users file is not written")
+            if rec.get("groups_denied"):
+                # The group map took every right (sso.py, scim.py): no host grant brings any back.
+                return 403, {"message": "no group of this server"}
             # `source: false`: answers about the code without the code itself (bin/code_guard.py)
             extra = {} if rec.get("source", True) else {"source": False}
-            if rec.get("projects") == "*":
+            hand = "*" if rec.get("projects") == "*" else list(rec.get("projects") or [])
+            host = _host_on()
+            if host is not None:
+                # Access from the git host: the hand grant and the host grant together (union or host-only).
+                hand = host.effective(hand, name, rec.get("host_logins") or [], asked or [])
+            if hand == "*":
                 return 200, {"user": {"name": name}, "projects": "*", **extra}
-            allowed = [p for p in rec.get("projects") or [] if p in set(asked or [])]
+            allowed = [p for p in hand if p in set(asked or [])]
             if not allowed and not rec.get("admin"):
                 return 403, {"message": "no project of this server"}
             # An admin with no project of this server gets an empty grant: ki-http lets it into the admin
@@ -711,6 +901,7 @@ button.danger{color:var(--crit)}
 .ku-row .f{flex:0 1 320px}
 .ku-row .chk{display:flex;align-items:center;gap:6px;padding-bottom:7px;font-size:13px;color:var(--ink);margin:0}
 .ku-row button{margin-bottom:1px}
+.note.bad{background:transparent;border-left-color:var(--crit);color:var(--crit)}
 </style>"""
 
 
@@ -745,11 +936,38 @@ def online_panel(me: str, seen: list[tuple[str, float]], now: float, online_seco
                                   f'{rows or "<tr><td colspan=3>nobody yet</td></tr>"}</table>')
 
 
+def host_panel(base: str, csrf: str, state: dict, now: float, running: bool = False) -> str:
+    """"Access from the git host": the mode, the last run, a "Sync now" button, and a red notice for the
+    projects whose host failed (`state` is host_access.status)."""
+    esc, panel = _ui()
+    ran = state.get("ran")
+    mode = ("union: the projects an admin gives here plus the ones the host gives" if state.get("mode") == "union"
+            else "host-only: a project synced from a host also needs the host's grant")
+    bad = ""
+    if not ran:
+        bad = "The git hosts were never asked yet: no project comes from a host."
+    elif state.get("stale"):
+        bad = (f"No good answer from the host for too long: {', '.join(state['stale'])}. These projects give no "
+               "host grant until the host answers again; the grants given here stay.")
+    errors = "".join(f"<li><b>{esc(p)}</b>: {esc(str(e))}</li>" for p, e in (state.get("errors") or {}).items())
+    return panel("Access from the git host",
+                 (f'<div class="note bad">{esc(bad)}</div>' if bad else "")
+                 + f"<p>Mode {esc(mode)}. Last asked: {esc(_when(ran))}, {state.get('count', 0)} synced projects.</p>"
+                 + (f'<p class="bad">The last run failed for:</p><ul>{errors}</ul>' if errors else "")
+                 + f'<form method="post" action="{base}/admin/users/hostsync"><input type="hidden" name="csrf" '
+                 f'value="{esc(csrf)}"><button{" disabled" if running else ""}>'
+                 f'{"Sync running…" if running else "Sync now"}</button></form>'
+                 '<p class="muted">A person gets a project from the host by the e-mail the host has verified, or by '
+                 'the host logins of the row ("github:octocat gitlab:ann").</p>')
+
+
 def users_page(base: str, csrf: str, users: dict, projects: list[str], me: str, note: str = "",
-               key: tuple[str, str] | None = None, mail: bool = False, online: str = "") -> str:
+               key: tuple[str, str] | None = None, mail: bool = False, online: str = "",
+               host: dict | None = None, sso_error: str | None = None) -> str:
     """The Users tab. `key` is (user, key) right after an admin issued one: the only page that ever
     shows it. One row is one person; the fields of a row belong to its Save form by the `form` attribute.
-    `online` is the "Who is online" panel (online_panel)."""
+    `online` is the "Who is online" panel (online_panel). `host` (access from the git host is on):
+    {"grants": {user: projects from the host}, "panel": host_panel}."""
     esc, panel = _ui()
     hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
 
@@ -763,6 +981,7 @@ def users_page(base: str, csrf: str, users: dict, projects: list[str], me: str, 
         tokens = rec.get("tokens") or {}
         pills = ('<span class="pill">you</span>' if name == me else "") + \
                 ('<span class="pill bad">disabled</span>' if rec.get("disabled") else "") + \
+                ('<span class="pill" title="signs in through the identity provider">sso</span>' if rec.get("sso") else "") + \
                 ("" if rec.get("has_password") else
                  f'<span class="pill">{"mail sent, no password yet" if rec.get("reset_pending") else "no password"}</span>')
         ordered = sorted(tokens.values(), key=lambda t: -(t.get("created") or 0))
@@ -770,10 +989,17 @@ def users_page(base: str, csrf: str, users: dict, projects: list[str], me: str, 
                          f'<span class="m">{esc(_when(t.get("created")))}</span>' for t in ordered)
         state = (f'<details class="tok"><summary>{len(tokens)} token{"" if len(tokens) == 1 else "s"}</summary>'
                  f'<div class="list">{listed}</div></details>') if tokens else '<span class="bad">no key</span>'
+        from_host = logins_box = ""
+        if host is not None:
+            got = (host.get("grants") or {}).get(name) or []
+            from_host = f'<span class="m">from the host: {esc(", ".join(got)) if got else "none"}</span>'
+            logins_box = (f'<input name="logins" form="{fid}" value="{esc(" ".join(rec.get("host_logins") or []))}" '
+                          f'placeholder="host logins: github:octocat gitlab:ann" style="margin-top:6px" '
+                          f'aria-label="{esc(name)} host logins">')
         rows += (
             f'<tr class="{"off" if rec.get("disabled") else ""}"><td class="who">{esc(name)}{pills}'
-            f'<span class="m">last used {esc(_when(rec.get("last_used")))}</span></td>'
-            f'<td>{project_boxes(projects, rec.get("projects"), fid, name)}</td>'
+            f'<span class="m">last used {esc(_when(rec.get("last_used")))}</span>{from_host}</td>'
+            f'<td>{project_boxes(projects, rec.get("projects"), fid, name)}{logins_box}</td>'
             f'<td class="c"><input type="checkbox" name="admin" form="{fid}"{" checked" if rec.get("admin") else ""} '
             f'aria-label="{esc(name)} is an admin"></td>'
             f'<td class="c"><input type="checkbox" name="nosource" form="{fid}"{"" if rec.get("source", True) else " checked"} '
@@ -799,7 +1025,9 @@ def users_page(base: str, csrf: str, users: dict, projects: list[str], me: str, 
                               f'<div><label class="t">Projects</label>{project_boxes(projects, "*", "", "new user")}</div>'
                               f'<label class="chk"><input type="checkbox" name="admin"> admin</label>'
                               f'<label class="chk"><input type="checkbox" name="nosource"> no source code</label>'
-                              f'<button class="primary">{"Add and send the mail" if mail else "Add and show the key"}</button>'
+                              + ('<div class="f"><label class="t" for="ku-h">Host logins</label><input id="ku-h" '
+                                 'name="logins" placeholder="github:octocat gitlab:ann"></div>' if host is not None else "")
+                              + f'<button class="primary">{"Add and send the mail" if mail else "Add and show the key"}</button>'
                               f'</form>')
     users_panel = panel("Users", f'<p>The people who may use this knowledge base. A user name is the e-mail of the person. '
                                  + ('A new person gets a mail with a link and chooses a password; "Reset password" sends the '
@@ -812,8 +1040,11 @@ def users_page(base: str, csrf: str, users: dict, projects: list[str], me: str, 
                                  f'{rows or "<tr><td colspan=6>none</td></tr>"}</table></div>'
                                  f'<p class="muted">"New key" adds a key and keeps the other tokens; "Revoke all" ends '
                                  f'every token of the person.</p>')
-    return (f'{CSS}<main>{f"<div class=note>{esc(note)}</div>" if note else ""}{shown}'
-            + add + users_panel + online + "</main>")
+    broken = (f'<div class=note><b>Single sign-on is off: its settings are wrong.</b> {esc(sso_error)}'
+              + (' Password sign-in stays off (KI_SSO_ONLY): sign in with a key until this is fixed.'
+                 if sso_only() else "") + '</div>') if sso_error else ""
+    return (f'{CSS}<main>{broken}{f"<div class=note>{esc(note)}</div>" if note else ""}{shown}'
+            + ((host or {}).get("panel") or "") + add + users_panel + online + "</main>")
 
 
 def me_page(base: str, csrf: str, me: str, tokens: dict, note: str = "", key: str = "", mail: bool = False) -> str:
@@ -857,6 +1088,58 @@ def _pg_backend():
     default_path()                    # puts the core's bin/ on sys.path when it is not there yet
     import pg_users
     return pg_users
+
+
+def _host():
+    """bin/host_access.py of the core: access from the git host."""
+    default_path()                    # puts the core's bin/ on sys.path when it is not there yet
+    import host_access
+    return host_access
+
+
+def _host_on():
+    """bin/host_access.py when access from the git host is on (KI_HOST_ACCESS=on), else None."""
+    host = _host()
+    return host if host.enabled() else None
+
+
+_HOST_SYNC: dict = {}
+_HOST_SYNC_LOCK = threading.Lock()
+
+
+def start_host_sync(usage=None, forget=None) -> bool:
+    """"Sync now" on the Users tab: one run of bin/host_access.py in a thread of its own, so the page answers
+    at once. -> False when a run of this process is still going. `forget` drops the cached verdicts after it."""
+    with _HOST_SYNC_LOCK:
+        running = _HOST_SYNC.get("thread")
+        if running is not None and running.is_alive():
+            return False
+
+        def work() -> None:
+            import io
+            try:
+                host = _host()
+                import paths
+                cfg = str(paths.config_file("ki.projects.toml"))
+                synced = os.path.join(str(paths.data_home()), "synced-projects.json")
+                host.run(cfg, synced, events=usage.event if usage is not None else None, out=io.StringIO())
+            except Exception as e:  # noqa: BLE001 — the page shows the state of the snapshot, not this thread
+                sys.stderr.write(f"users: the host access sync failed: {type(e).__name__}: {e}\n")
+            finally:
+                if callable(forget):
+                    forget()
+
+        thread = threading.Thread(target=work, name="users-host-sync", daemon=True)
+        _HOST_SYNC["thread"] = thread
+        thread.start()
+        return True
+
+
+def wait_host_sync(timeout: float) -> None:
+    """Wait for a "Sync now" run of this process to end (the tests)."""
+    thread = _HOST_SYNC.get("thread")
+    if thread is not None:
+        thread.join(timeout)
 
 
 def default_path() -> str:
@@ -986,7 +1269,8 @@ def login(body: dict, core) -> tuple:
     `purpose` "page" (set by ki-http for the admin pages) puts the sign-in token in the page quota."""
     try:
         return 200, {"token": store(core).login(str(body.get("username", "")), str(body.get("password", "")),
-                                                str(body.get("ip", "")), str(body.get("purpose", "agent")))}
+                                                str(body.get("ip", "")), str(body.get("purpose", "agent")),
+                                                passwords=not sso_only(core))}
     except Locked as e:
         return 429, {"message": str(e)}, {"Retry-After": str(e.retry)}
     except Busy as e:
@@ -999,6 +1283,200 @@ def login(body: dict, core) -> tuple:
     except OSError as e:  # the sign-in token cannot be saved (a full disk, a read-only folder)
         _warn_once(f"users: cannot save a sign-in ({type(e).__name__})")
         return 503, {"message": "The sign-in cannot be saved on the server (its disk). Tell an admin."}
+
+
+# ---------------------------------------------------------------------------------- single sign-on and SCIM
+_MODULES: dict[str, object] = {}
+
+
+def _sibling(name: str):
+    """sso.py and scim.py next to this file, loaded by path: the plugin loader puts this folder on sys.path
+    only while plugin.py runs."""
+    if name not in _MODULES:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            f"ki_users_{name}", os.path.join(os.path.dirname(os.path.abspath(__file__)), f"{name}.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _MODULES[name] = mod
+    return _MODULES[name]
+
+
+def _sso_env(core=None) -> dict:
+    """The environment, with KI_PUBLIC_URL from `<data>/smtp.env` when the environment has none."""
+    env = dict(os.environ)
+    if not env.get("KI_PUBLIC_URL"):
+        public = mail_config(core).get("KI_PUBLIC_URL")
+        if public:
+            env["KI_PUBLIC_URL"] = public
+    return env
+
+
+def sso_settings(core=None) -> dict | None:
+    """The SSO settings (sso.config), or None when SSO is off or set up wrong (logged once)."""
+    sso = _sibling("sso")
+    try:
+        return sso.config(_sso_env(core))
+    except sso.ConfigError as e:
+        _warn_once(f"users: single sign-on is off: {e}")
+        return None
+
+
+def sso_error(core=None) -> str | None:
+    """Why the SSO settings do not load (for the Users tab), or None when they load or SSO is off."""
+    sso = _sibling("sso")
+    try:
+        sso.config(_sso_env(core))
+    except sso.ConfigError as e:
+        return str(e)
+    return None
+
+
+def sso_only(core=None) -> bool:
+    """KI_SSO_ONLY=on: no password sign-in. Read on its own, so it holds (fails closed) also when the rest of
+    the SSO settings do not load: a broken group map must not bring old passwords back."""
+    return _sibling("sso")._on(os.environ.get("KI_SSO_ONLY"))
+
+
+_PROVIDER: dict = {}
+_PROVIDER_LOCK = threading.Lock()
+
+
+def provider(core=None):
+    """The one sso.Provider of this process for the current settings (a new one when they change)."""
+    cfg = sso_settings(core)
+    if cfg is None:
+        return None
+    backend = _pg_backend()
+    key = json.dumps({k: (sorted(v) if isinstance(v, set) else v) for k, v in cfg.items()}, sort_keys=True) \
+        + f"|pg={backend is not None}"
+    with _PROVIDER_LOCK:
+        if _PROVIDER.get("key") != key:
+            sso = _sibling("sso")
+            # Postgres: the sign-ins in progress are shared, so any replica may take the callback.
+            states = sso.PgStates(backend.pg_state) if backend is not None else None
+            _PROVIDER.update(key=key, provider=sso.Provider(cfg, states=states))
+        return _PROVIDER["provider"]
+
+
+def sso_info(core) -> dict | None:
+    """For the sign-in pages: {"label": button text, "password": password sign-in still on}, or None."""
+    cfg = sso_settings(core)
+    return None if cfg is None else {"label": cfg["label"], "password": not sso_only(core)}
+
+
+def sso_start(req: dict, core) -> tuple[str, str]:
+    """`/sso/start`: req has `purpose` ("page" or "agent") and `txn` (the browser sign-in of an agent).
+    -> (the provider's URL, the value of the browser cookie). Raises sso.SSOError."""
+    prov = provider(core)
+    if prov is None:
+        raise _sibling("sso").SSOError("Single sign-on is not set up on this server.")
+    purpose = "page" if req.get("purpose") == "page" else "agent"
+    return prov.start(purpose, str(req.get("txn", "")) if purpose == "agent" else "")
+
+
+def sso_finish(req: dict, core) -> dict:
+    """`/sso/callback`: req has `query` and `browser` (the cookie value). -> {"token", "user", "purpose",
+    "txn"} after a good sign-in, else {"error", "purpose", "txn"}: the text for the person and where the
+    sign-in came from."""
+    sso = _sibling("sso")
+    prov = provider(core)
+    if prov is None:
+        return {"error": "Single sign-on is not set up on this server.", "purpose": "page", "txn": ""}
+    entry: dict = {}
+    try:
+        got = prov.finish(req.get("query") or {}, str(req.get("browser") or ""))
+        entry = got
+        cfg = prov.cfg
+        managed = bool(cfg["group_map"])
+        # With SCIM on, its groups are the truth for the rights; the groups claim is only recorded. The store
+        # reads the groups and writes the rights in one transaction: a SCIM change meanwhile is not undone.
+        s = store(core)
+        group_map = cfg["group_map"]
+        # An existing account is linked, and a new one made, by its e-mail only when the provider vouches for
+        # the address, or the admin trusts this provider's e-mail claim (KI_SSO_TRUST_EMAIL: Entra sends no
+        # email_verified).
+        trusted = bool(got.get("email_verified")) or bool(cfg.get("trust_email"))
+        token = s.sso_sign_in(got["email"], got["sub"], got["issuer"], got["groups"], None, managed,
+                              got["purpose"], email_trusted=trusted,
+                              rights_of=lambda groups: sso.rights_for(groups, group_map),
+                              scim_groups=bool(scim_token()), forget=req.get("forget"))
+        # The account the token belongs to: after an e-mail change at the provider the linked subject still
+        # names the old account, and the OAuth transaction and the audit must name that one too.
+        user = s.user_by_key(token) or s.sso_name(got["email"], got["sub"], got["issuer"])
+        return {"token": token, "user": user, "purpose": got["purpose"], "txn": got["txn"]}
+    except (sso.SSOError, UserError) as e:
+        entry = entry or getattr(e, "entry", None) or {}
+        return {"error": str(e), "purpose": entry.get("purpose", "page"), "txn": entry.get("txn", "")}
+    except OSError as e:   # the users store cannot be written
+        _warn_once(f"users: cannot save an SSO sign-in ({type(e).__name__})")
+        return {"error": "The sign-in cannot be saved on the server. Tell an admin.",
+                "purpose": entry.get("purpose", "page"), "txn": entry.get("txn", "")}
+
+
+def scim_token() -> str:
+    """KI_SCIM_TOKEN when it is long enough to be a secret, else "" (SCIM off)."""
+    token = os.environ.get("KI_SCIM_TOKEN", "").strip()
+    least = _sibling("scim").MIN_TOKEN
+    if token and len(token) < least:
+        _warn_once(f"users: SCIM is off: KI_SCIM_TOKEN must have {least} characters or more")
+        return ""
+    return token
+
+
+def http(req: dict, core):
+    """SCIM 2.0 at /scim/v2/ (scim.py). None (the core answers 404) while KI_SCIM_TOKEN is unset."""
+    scim = _sibling("scim")
+    token = scim_token()
+    if not token:
+        return None
+    headers = {"Content-Type": scim.MEDIA, "Cache-Control": "no-store"}
+
+    def answer(status: int, doc) -> tuple:
+        return status, headers, b"" if doc is None else json.dumps(doc).encode()
+
+    if not scim.authorized((req.get("headers") or {}).get("Authorization"), token):
+        headers["WWW-Authenticate"] = 'Bearer realm="ki-scim"'
+        return answer(401, scim.error(401, "a valid bearer token is required"))
+    sso = _sibling("sso")
+    try:
+        group_map = sso.group_map(_sso_env(core))
+    except sso.ConfigError as e:
+        return answer(503, scim.error(503, f"the group map is wrong: {e}"))
+    cfg = sso_settings(core)
+    domains = cfg["domains"] if cfg else set()
+
+    def check_name(name: str) -> str | None:
+        if not NAME_RE.match(name):
+            return "a userName has 1 to 80 letters, numbers and . _ @ + - only"
+        if domains and name.rpartition("@")[2] not in domains:
+            return "this e-mail domain may not use this server"
+        return None
+
+    s = store(core)
+    base = _sso_env(core).get("KI_PUBLIC_URL", "")
+    worker = scim.Scim(s, group_map, sso.rights_for, base, check_name)
+    try:
+        status, doc = scim.dispatch(worker, req["method"], req["path"], req.get("query") or {},
+                                    req.get("body") or b"")
+    except Unreadable:
+        return answer(503, scim.error(503, "the users store is not available"))
+    except OSError as e:
+        _warn_once(f"users: SCIM cannot save ({type(e).__name__})")
+        return answer(503, scim.error(503, "the users store cannot be written"))
+    if status >= 400:
+        # A refused request saved nothing (the store rolled it back): no session ends for it.
+        worker.changed, worker.ended = False, set()
+    if worker.changed and callable(req.get("forget")):
+        req["forget"]()                     # cached verdicts of tokens go: a change holds at once
+    for name in sorted(worker.ended):
+        if callable(req.get("drop_sessions")):
+            req["drop_sessions"](name)      # a deactivated or removed person's page sessions end now
+    if status == 201 and isinstance(doc, dict) and (doc.get("meta") or {}).get("location"):
+        headers["Location"] = doc["meta"]["location"]   # RFC 7644 3.3: the created resource
+    if req["method"] != "GET" and status < 400 and callable(req.get("audit")):
+        req["audit"](f"scim {req['method'].lower()}", req["path"][len(scim.PREFIX):][:120])
+    return answer(status, doc)
 
 
 def logout(token: str, core, raise_errors: bool = False) -> None:
@@ -1070,6 +1548,9 @@ def public_page(req: dict, core) -> tuple[int, str, str]:
     def box(title: str, inner: str) -> tuple[int, str, str]:
         return 200, f"KI · {title.lower()}", f'<main class="login">{panel(title, inner)}</main>'
 
+    if sso_only(core):
+        return box("Password sign-in is off", "<p>This server signs people in through the company account only. "
+                                              f"Use the single sign-on button.</p>{back}")
     if req["path"] == "/forgot":
         if not (can_mail(cfg) and cfg.get("KI_PUBLIC_URL")):
             return box("Forgot the password", f"<p>This server sends no mail. Ask an admin for a new key.</p>{back}")
@@ -1196,12 +1677,19 @@ def page(req: dict, core) -> tuple:
         # everybody out.
         name, note, key = str(form.get("name", "")).strip(), "", None
         lost = action in ("revoke", "remove")  # the person loses access or rights: open sessions end
+        host = _host_on()
+        logins = str(form["logins"]).split() if host is not None and "logins" in form else None
         try:
             cfg = mail_config(core)
-            if action == "add":
-                invite = can_mail(cfg) and bool(EMAIL.match(name))
+            if action == "hostsync":
+                if host is None:
+                    raise UserError("Access from the git host is off (KI_HOST_ACCESS).")
+                note = ("The sync with the git hosts started. Reload this page in a minute." if
+                        start_host_sync(req.get("usage"), req.get("forget")) else "A sync with the git hosts is running already.")
+            elif action == "add":
+                invite = can_mail(cfg) and bool(EMAIL.match(name)) and not sso_only(core)
                 made = s.add(name, projects_from_form(form, sorted(core.PROJECTS)), form.get("admin") == "on",
-                             key=not invite, source=form.get("nosource") != "on")
+                             key=not invite, source=form.get("nosource") != "on", host_logins=logins)
                 if invite:
                     try:
                         send_link(s, name, cfg.get("KI_PUBLIC_URL") or req["base"], cfg, invite=True)
@@ -1234,24 +1722,36 @@ def page(req: dict, core) -> tuple:
                         raise UserError("Keep at least one project on your own account: without one you "
                                         "could not sign in any more.")
                     before = s.all().get(name.lower()) or {}
-                    lost = _loses(before, projects, is_admin, disabled)
-                    s.update(name, projects, is_admin, disabled, source=form.get("nosource") != "on")
+                    lost = _loses(before, projects, is_admin, disabled) or (
+                        logins is not None and bool(set(before.get("host_logins") or []) - set(s._logins(logins))))
+                    s.update(name, projects, is_admin, disabled, source=form.get("nosource") != "on", host_logins=logins)
                     note = "Saved."
             elif action:
                 return 404, "KI admin", "<main><section>Not found.</section></main>"
         except UserError as e:
             note, key = str(e), None
         else:
-            if action:
+            if action == "hostsync":
+                req["audit"]("host access sync", "")
+            elif action:
                 if action != "reset":
                     req["forget"]()
                     # A new key or a save that takes nothing away keeps the person signed in.
                     if lost and name.lower() != me:
                         req["drop_sessions"](name)
                 req["audit"](f"user {action}", name[:80])
-        return 200, "KI admin · users", users_page(req["base"], req["csrf"], s.all(), sorted(core.PROJECTS), me, note, key,
+        everyone = s.all()
+        view = None
+        if host is not None:
+            snap, now = host.current(), req["now"]
+            running = (_HOST_SYNC.get("thread") is not None and _HOST_SYNC["thread"].is_alive())
+            view = {"grants": {n: sorted(host.host_grants(n, r.get("host_logins") or [], snap, now))
+                               for n, r in everyone.items()},
+                    "panel": host_panel(req["base"], req["csrf"], host.status(snap, now), now, running)}
+        return 200, "KI admin · users", users_page(req["base"], req["csrf"], everyone, sorted(core.PROJECTS), me, note, key,
                                                    can_mail(mail_config(core)),
-                                                   online_panel(me, s.seen(), req["now"], ONLINE_SECONDS))
+                                                   online_panel(me, s.seen(), req["now"], ONLINE_SECONDS), host=view,
+                                                   sso_error=sso_error(core))
 
     if path == "/me" or path.startswith("/me/"):
         # "My tokens". The user is the one of the session, never a name from the form.
@@ -1294,14 +1794,40 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--projects", default="*", help="`*` (default) or names split by commas")
     a.add_argument("--admin", action="store_true")
     a.add_argument("--no-source", action="store_true", help="answers about the code without the code itself")
+    lg = sub.add_parser("logins", help="set the host logins of a user (access from the git host); none = remove")
+    lg.add_argument("name")
+    for p in (a, lg):
+        for kind, site in (("github", "github.com"), ("gitlab", "gitlab.com"), ("bitbucket", "bitbucket.org")):
+            p.add_argument(f"--{kind}", action="append", default=[], metavar="LOGIN",
+                           help=f"the person's login on {site} (repeat for more; Bitbucket: the account id or UUID)")
+        p.add_argument("--host", action="append", default=[], metavar="HOST:LOGIN",
+                       help="a login on a self-hosted instance or a Gitea, e.g. git.example.com:ann. When the "
+                            "source URL has a port, or the host is named github, gitlab, bitbucket or gitea, put "
+                            "the host in square brackets: [gitlab.com:8443]:ann, [gitlab:8443]:ann, [gitlab]:ann "
+                            "(git.example.com:8443:ann works too)")
     for cmd, text in (("key", "issue one more key"), ("revoke", "end every key"), ("remove", "remove the user")):
         sub.add_parser(cmd, help=text).add_argument("name")
     sub.add_parser("list", help="the users, without keys")
     args = ap.parse_args(argv)
     store = Store(args.file or default_path())
+
+    def logins_of() -> list[str]:
+        # `--github octocat` is github:octocat (github.com only); `--host git.example.com:ann` names one host.
+        # The value of --bitbucket may hold a colon (an account id, 557058:aa): it is always the login.
+        out = [v if v.lower().startswith(f"{kind}:") else f"{kind}:{v}" for kind in ("github", "gitlab", "bitbucket")
+               for v in getattr(args, kind, [])]
+        for v in getattr(args, "host", []):
+            if ":" not in v:
+                raise UserError(f"--host {v!r}: write host:login, e.g. git.example.com:ann")
+            out.append(v)
+        return out
+
     try:
         if args.cmd == "add":
-            print(store.add(args.name, parse_projects(args.projects), args.admin, source=not args.no_source))
+            print(store.add(args.name, parse_projects(args.projects), args.admin, source=not args.no_source,
+                            host_logins=logins_of()))
+        elif args.cmd == "logins":
+            store.update(args.name, host_logins=logins_of())
         elif args.cmd == "key":
             print(store.issue(args.name))
         elif args.cmd == "revoke":
@@ -1314,7 +1840,8 @@ def main(argv: list[str] | None = None) -> int:
                 flags = " ".join(f for f, on in (("admin", rec.get("admin")), ("no-source", not rec.get("source", True)),
                                                  ("disabled", rec.get("disabled")),
                                                  ("no-key", not rec.get("tokens"))) if on)
-                print(f"{name}\t{projects}\t{flags}")
+                logins = " ".join(rec.get("host_logins") or [])
+                print(f"{name}\t{projects}\t{flags}" + (f"\t{logins}" if logins else ""))
     except UserError as e:
         print(f"users: {e}", file=sys.stderr)
         return 1

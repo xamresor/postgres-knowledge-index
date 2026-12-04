@@ -35,7 +35,7 @@ other 4xx refusal is 403, an unreachable webhook, a 5xx answer or a body of anot
 | `KI_PERMISSION_URL` | — | permission webhook (required) |
 | `KI_LOGIN_URL` | — | login webhook: browser sign-in, admin pages, `ki-login` |
 | `KI_PUBLIC_LOGIN_URL` | — | the address of the login webhook that a person can reach; the "How to" admin page shows it in the `ki-login` command |
-| `KI_PUBLIC_URL` | — | the public address of this server (`https://ki.example.com/ki`): the host of a webhook URL that is this server, and the address in a mail of the users add-on. ki-http reads it, and `KI_PUBLIC_LOGIN_URL`, from the environment, else from `<data>/smtp.env` |
+| `KI_PUBLIC_URL` | — | the public address of this server (`https://ki.example.com/ki`): the host of a webhook URL that is this server, the address in a mail of the users add-on, and the base of the single sign-on redirect (`<KI_PUBLIC_URL>/sso/callback`). ki-http reads it, and `KI_PUBLIC_LOGIN_URL`, from the environment, else from `<data>/smtp.env` |
 | `KI_HOOK_HEADERS` | — | extra headers for both webhooks, a JSON object |
 | `KI_HTTP_HOST` / `KI_HTTP_PORT` | `127.0.0.1` / `8790` | bind address; put a TLS proxy in front |
 | `KI_DOCS_MODE` | `light` | no reranker (~650 MB RAM); `full` adds an LLM reranker (1-2 min per search on a CPU); `bm25` = keywords only (~70 MB) |
@@ -51,7 +51,7 @@ other 4xx refusal is 403, an unreachable webhook, a 5xx answer or a body of anot
 | `KI_LOGIN_LIMIT` / `KI_LOGIN_LIMIT_ALL` / `KI_LOGIN_WINDOW` | `20` / `2000` / `300` | password attempts per client address in the window (seconds) at `/admin/login`, `/authorize` and `/local/login`; then `429`. While all addresses together pass `KI_LOGIN_LIMIT_ALL`, each address gets 5 attempts: a flood slows down, a person at a fresh address still signs in. A request of this machine counts under its address; only ki-http's own calls of its webhooks (in-process, or a secret header of the process) do not. `0` = no limit |
 | `KI_CONTRACT_EDGES` | `1` | `0` hides other repos' endpoints of `http_request` edges |
 | `KI_CONTRACTS` | `all` | who sees the contracts: `all` or `own`; set, it locks the value of the Settings page ([below](#who-sees-the-contracts)) |
-| `KI_USAGE_FILE` | `<data>/logs/usage.json` | tool usage: one SQLite row per call in `usage.sqlite` next to this name (an old `usage.json` is imported once); every call is written at once, rows older than 90 days go once an hour. `ki-http usage` prints the report with user names; the MCP tool `usage` without |
+| `KI_USAGE_FILE` | `<data>/logs/usage.json` | tool usage: one SQLite row per call in `usage.sqlite` next to this name (an old `usage.json` is imported once); every call is written at once, rows older than `KI_RETENTION_DAYS` (90) go once an hour ([retention](privacy-retention.md)). `ki-http usage` prints the report with user names; the MCP tool `usage` without |
 | `KI_WARM` | `1` | `0` = no long-lived graphify / qmd: one process per call, as before |
 | `KI_WARM_KEEPALIVE` | `240` | seconds between the queries that keep the qmd model loaded (qmd unloads it after 5 idle minutes); `0` = off |
 | `KI_GRAPH_CACHE_FILES` / `KI_GRAPH_VIEWS` | `2` / `8` | graph files the graphify worker keeps parsed / views it keeps cut in memory (two per caller project set) |
@@ -115,6 +115,10 @@ after days without a request. At most 4 password hashes run at once (about 16 Mi
 more waits 5 seconds, then the sign-in gets `503`. A users file that cannot be written (a full disk, a
 read-only folder) does not stop the tokens: the "last used" time stays in memory, the server logs it once,
 and a password sign-in gets a clear `503`.
+
+**Company sign-in.** With the users add-on, people can sign in with the company account (Okta, Microsoft
+Entra ID, Google Workspace, Keycloak) through OpenID Connect, and Okta or Entra can create, disable and
+remove people over SCIM 2.0. No login webhook service is needed. Setup per provider: [single sign-on](sso.md).
 
 With mail set up (`<data>/smtp.env`, owner only: `KI_SMTP_HOST`, `KI_SMTP_PORT`, `KI_SMTP_USER`,
 `KI_SMTP_PASSWORD`, `KI_SMTP_FROM`, `KI_SMTP_TLS`, and `KI_PUBLIC_URL`, the address of the server that goes
@@ -194,6 +198,33 @@ Each change goes to the server log and, with the add-on `audit` on, to the Audit
 
 **What stays on your server.** The call logs (usage) and the `audit` add-on stay on your server and are never sent to us. They hold the arguments of the queries that people and agents sent, so read them as you would read any log of what your team asked.
 
+**How long, and one person's data.** The setting `retention_days` (`KI_RETENTION_DAYS`, default 90, `0` = forever)
+decides how long the server keeps the tool calls, the audit events, the code reading alerts and the used OAuth
+refresh tokens; `retention_args_days` (`KI_RETENTION_ARGS_DAYS`) blanks the arguments earlier and keeps the counts.
+A line under the settings table of the Settings page says what is kept and for how long.
+`ki privacy export --user <name>` prints what the server holds about one person as JSON; `ki privacy erase --user <name>` deletes it (GDPR
+Articles 15 and 17). Details: [retention and erasure](privacy-retention.md).
+
+**The Audit tab and the SIEM export (`audit` add-on).** The tab lists the sign-ins and admin actions (the last
+100) and the tool calls with user, projects, argument, time and result (the last 200), with filters by user, tool
+and errors. With `KI_AUDIT_SINKS` set, the add-on also streams each event and each tool call as one JSON line to a
+SIEM: `syslog` (RFC 5424 over UDP, TCP or TLS, `KI_AUDIT_SYSLOG`), `http` (POST batches with an `Authorization`
+header to `KI_AUDIT_HTTP_URL`; formats for Splunk HEC and Elastic `_bulk`) or `stdout` (for a Docker log
+driver). A receiver that is slow or down never blocks or fails a tool call: each sink has a bounded queue
+(`KI_AUDIT_QUEUE`, 10000), a full queue drops the record and counts it. The counters (sent, dropped, rejected,
+errors, queued) are on the Audit tab and, with the `metrics` add-on, on `/metrics` as
+`ki_audit_export_records_total{sink,result}`, `ki_audit_export_errors_total{sink}` and
+`ki_audit_export_queue{sink}`. A record looks like this:
+
+```json
+{"ts": "2026-12-03T10:15:02.123Z", "kind": "call", "host": "ki-1", "service": "knowledge-index",
+ "version": "0.18.0", "store": "usage", "user": "ann", "tool": "search", "projects": "api,web",
+ "ok": true, "seconds": 0.21, "arg": "payout job"}
+```
+
+An event has `action` and `detail` in place of `tool`, `projects`, `ok`, `seconds` and `arg`. The full field list,
+the syslog line and the receiver settings: [SIEM export](privacy-retention.md#siem-export).
+
 **Who sees the contracts.** The setting `contracts` (env `KI_CONTRACTS`, or the Settings page) decides it
 for a caller limited to some projects. A local session (`ki-api`, `ki-mcp`) sees everything either way.
 
@@ -266,7 +297,13 @@ rows decide, not the memory of a process:
   revoke that this process could not see holds at most 5 minutes during an outage.
 
 Codes of the sign-in page and sign-ins in progress stay in the memory of one process. Send the browser
-sign-in of one person to one process (a sticky session), or run one process.
+sign-in of one person to one process (a sticky session), or run one process. The same holds for the
+sessions of the admin pages and for the paging cursors of the tools. Single sign-on is the exception: its
+sign-ins in progress live in the database (`state_kv`), so the provider's callback may reach any process.
+The Helm chart does this with one ingress annotation; [Kubernetes](kubernetes.md#several-replicas) lists everything that stays in one process.
+
+`GET /healthz` answers `200 {"ok": true}` without a token, for the health check of a load balancer or of
+Kubernetes. It asks no webhook and no database.
 
 Around it:
 
@@ -279,6 +316,105 @@ Around it:
   `KI_URL` and `KI_HOOK_HEADERS`.
 - **`examples/server/`** — an nginx vhost, and a systemd unit and a crontab for a server without the compose
   stack, with `ki.example.com` placeholders. Behind the stack, only the nginx vhost applies.
+
+## Access from the git host
+
+Off by default. With `KI_HOST_ACCESS=on`, a project that `ki sync` lists from a code host (a `[[source]]` block,
+[configuration](configuration.md#projects-from-a-code-host-source)) opens to the people who may read its
+repository on that host. A person who loses access on the host loses the project in the KI at the next run.
+It works with the KI's own users (`contrib/users`); a permission webhook of your own decides by itself.
+
+**What a run does.** For every synced project, `bin/host_access.py` asks the host who may read the repository
+and keeps the answer in a snapshot (`<data>/host-access.json`, or a row of `state_kv` in Postgres mode):
+
+| Host | Asked | Who counts |
+|---|---|---|
+| GitHub | `/repos/{path}`, then `/repos/{path}/collaborators?affiliation=all`; `internal`: also `/orgs/{org}/members` | every collaborator with read access: direct, outside, through a team, org owners. Logins only: GitHub gives no verified e-mail there |
+| GitLab | `/projects/{path}`, then `/projects/{path}/members/all` | members with Reporter or more (Guests cannot read the code), state `active`, also through a parent group or an invited group. The `email` field when the host shows it to the token |
+| Bitbucket Cloud | `/repositories/{ws}/{slug}`, then `/workspaces/{ws}/permissions/repositories/{slug}` | users with read, write or admin; their account id and UUID are logins. Never the nickname: it can change, and two accounts can share one |
+| Bitbucket Data Center | `/projects/{key}/repos/{slug}`, then the user and group permissions of the repository and of its project, and the members of those groups (`/admin/groups/more-members`) | every user and group member named there, if active. `emailAddress` |
+| Gitea, Forgejo | `/repos/{path}`, then its collaborators, its owner, `/repos/{path}/teams` and each team's members | the collaborators, the owner, and the members of the teams that may read the code: an owner or admin team, or a team whose `repo.code` unit is read or more. A team with issues only does not count. The `email` field only with `KI_HOST_ACCESS_EMAILS=gitea` |
+
+A public repository is open to every KI account. `internal` counts as private on GitLab and Gitea (members
+only); on GitHub it opens to the members of the organisation. A repository the host answers 404 for (deleted,
+renamed, or the token lost access to it) gives nobody access. The visibility is read on each run, not taken
+from the last `ki sync`.
+
+**When it runs.** After each `ki sync`; on the `ki-refresh` tick once `KI_HOST_ACCESS_INTERVAL` seconds (900)
+passed since the last run; with `ki host-access`; and with the "Sync now" button on the Users tab. One run at a time: a file lock, and in
+Postgres mode a lock in the database, so two replicas never write over each other's answer. `ki
+host-access show` prints the snapshot: one line per project. ki-http keeps a permission answer for
+`KI_AUTH_CACHE_SECONDS` (60), so a change shows within a minute after the run.
+
+**Who is who.** A KI user name is an e-mail. It matches a host identity in two ways:
+
+- by e-mail, when the host gives an address it has verified: GitLab and Bitbucket Data Center by default
+  (`KI_HOST_ACCESS_EMAILS`). A Gitea may run without mail confirmation, so its addresses do not count unless
+  you name it. GitHub gives none.
+- by a host login an admin sets. `github:octocat`, `gitlab:ann` and `bitbucket:<account id>` name an
+  account on github.com, gitlab.com and bitbucket.org only. Any other host needs `<host name>:<login>`
+  (`git.example.com:ann`): the `ann` of a self-hosted GitLab may be another person than `ann` on gitlab.com.
+  When the source URL has a port that is not the default one, the port is part of the host. Two instances on
+  one host name and other ports have their own accounts. Write such a host in square brackets:
+  `[git.example.com:8443]:ann` (the older `git.example.com:8443:ann` works too). The brackets are needed in
+  two cases: a port after github.com, gitlab.com or bitbucket.org (`[gitlab.com:8443]:ann`), and a host whose
+  name is `github`, `gitlab`, `bitbucket` or `gitea` (`[gitlab:8443]:ann`, `[gitlab]:ann`). Without brackets
+  `gitlab:ann` always means gitlab.com, never a host called `gitlab`. A form like `gitlab.com:8443:ann` is
+  refused with a hint, because no GitHub, GitLab or Gitea login has a colon.
+  Gitea has no public service, so a Gitea login is always `<host name>:<login>`. On Bitbucket Cloud the login
+  is the account id (`bitbucket:557058:…`) or the UUID (`bitbucket:{…}`), never the nickname; the part after
+  `bitbucket:` is the login, colons and all. On the Users tab it is the "host logins" field of the row
+  (several, split by spaces). On the command line:
+
+  ```bash
+  python3 contrib/users/plugin.py add ann@example.com --projects local --github octocat --gitlab ann
+  python3 contrib/users/plugin.py logins ann@example.com --github octocat   # replace them; none = remove
+  python3 contrib/users/plugin.py logins ann@example.com --bitbucket 557058:aa --host '[gitlab:8443]:ann'
+  ```
+
+  Quote a bracketed login in the shell. The value of `--bitbucket` is always the account id, even with a
+  colon in it.
+
+**Hand grants and host grants together** (`KI_HOST_ACCESS_MODE`):
+
+| Mode | A user may see |
+|---|---|
+| `union` (default) | the projects an admin gave by hand, plus the projects the host gives. "all" stays all |
+| `host-only` | a synced project only when the admin's grant includes it **and** the host gives it; a project that is not synced (a hand-written `[[project]]`) by the admin's grant alone. "all" then means "every project the host gives, and every hand-written one". A project is synced when the snapshot or `<data>/synced-projects.json` names it, so a project that `ki sync` just listed stays closed until a run asks its host. When that list cannot be read, every project needs a host grant. When the file does not exist, `ki sync` never listed a project; the names in the snapshot still count as synced |
+
+**When the host fails.** A project whose host does not answer (an outage, a rate limit longer than
+`KI_HOST_ACCESS_MAX_WAIT`, a refused token) keeps its last good answer. When that answer is older than
+`KI_HOST_ACCESS_STALE_HOURS` (24), the project gives no host grant at all, and the Users tab shows it in red.
+Hand grants stay (under `host-only` a synced project needs a host grant, so it closes). A short rate limit
+is waited out: the run sleeps for `Retry-After`, or until `X-RateLimit-Reset`, and asks again.
+
+**The Users tab** (with host access on) shows the mode, when the hosts were last asked, the projects of the
+last run that failed, a red notice for stale projects, and a "Sync now" button. Each row shows the projects
+the person gets from the host and the host logins field.
+
+**The audit log.** A run that changes something sends one event per project to the plugins that listen
+(`on_event`, e.g. the `audit` add-on): user `host-access`, action `host access`, detail
+`api: +github:bob -github:carol`, `api: gone from the host …` or `api: stale …`. A member is compared whole:
+the host, every login and the e-mail (`git.example.com:ann/ann2<ann@example.com>`). So a new e-mail address of
+a member, or a project that moved to another host with the same logins, is an event too.
+
+**Tokens.** The run uses the token of the source (`KI_GITHUB_TOKEN` and the others, or `token_env`). Listing
+who may read a repository needs more than listing repositories:
+
+| Host | Token needs |
+|---|---|
+| GitHub | listing collaborators: push access to the repository (classic token `repo`; fine-grained: Metadata read, and an account with write access). `internal` repositories: `read:org` (fine-grained: organisation Members read) |
+| GitLab | `read_api`. The `email` of members shows only to an administrator (self-managed) or for enterprise users to a group owner |
+| Bitbucket Cloud | a workspace admin's token that may read workspace permissions (Atlassian names the scope differently per token type; check its page) |
+| Bitbucket Data Center | project admin on the project, to read the permission lists; reading group members may need a system admin on some versions |
+| Gitea, Forgejo | `read:repository` and `read:organization`; the token's user must see the repository's teams (an organisation owner or a team with admin rights) |
+
+Without the rights, the host answers 403 or 404 and the project fails or reads as gone: nobody gets it from
+the host. Check the scopes against the host's own documentation; they change between versions.
+
+**Not counted.** Bitbucket Data Center's project default permission ("all licensed users"). GitHub
+Enterprise members outside the organisation of an `internal` repository. **Counted although they may not read
+the code:** the members of a Gitea team that has the repository but not its code unit.
 
 ## Source code access
 

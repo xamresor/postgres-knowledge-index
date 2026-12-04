@@ -10,7 +10,7 @@ build reads that list next to the hand-written `[[project]]` blocks; a hand-writ
 Each synced repository becomes a git project the build already knows: `name`, `git` (the clone URL),
 `branch` (the default branch) and `docs` (`docs` unless the source says otherwise; the build adds the
 README at the top of the repository). The list also records, per repository, the host, the full path and
-the visibility (public, private, internal), for a later mapping of host permissions to KI access.
+the visibility (public, private, internal): bin/host_access.py asks the host who may read each one.
 
 Secrets: the token is read only from the environment (`KI_GITHUB_TOKEN`, `KI_GITLAB_TOKEN`,
 `KI_BITBUCKET_TOKEN`, `KI_GITEA_TOKEN`, or the variable a source names in `token_env`). It goes into the request header and nowhere else: not into the
@@ -73,6 +73,23 @@ class ConfigError(Exception):
 
 class SyncError(Exception):
     pass
+
+
+class HttpError(SyncError):
+    """An error answer of the host: `code` is its HTTP status (bin/host_access.py tells a 404 apart)."""
+
+    def __init__(self, msg: str, code: int):
+        super().__init__(msg)
+        self.code = code
+
+
+class RateLimited(SyncError):
+    """The host's rate limit: `wait` is the seconds until it lifts (Retry-After, X-RateLimit-Reset), or None
+    when the host did not say. `ki sync` stops on it; bin/host_access.py waits a short time and asks again."""
+
+    def __init__(self, msg: str, wait: float | None):
+        super().__init__(msg)
+        self.wait = wait
 
 
 # --- the config --------------------------------------------------------------------------------------
@@ -216,19 +233,21 @@ def get_json(url: str, headers: dict, token: str, timeout: float) -> tuple[objec
             detail = ""
         detail = _scrub(str(detail), token)
         if e.code == 429 or (e.code == 403 and (hdrs.get("x-ratelimit-remaining") == "0" or "retry-after" in hdrs)):
-            when = hdrs.get("retry-after")
+            when, wait = hdrs.get("retry-after"), None
             if when:
+                wait = float(when) if when.strip().isdigit() else None
                 when = f"in {when} s"
             elif hdrs.get("x-ratelimit-reset", "").isdigit():
+                wait = max(0.0, int(hdrs["x-ratelimit-reset"]) - time.time())
                 when = "at " + time.strftime("%H:%M:%S", time.localtime(int(hdrs["x-ratelimit-reset"])))
             else:
                 when = "later"
-            raise SyncError(f"the rate limit of the host is reached; try again {when}"
-                            + ("" if token else " (a token gives a higher limit)")) from None
+            raise RateLimited(f"the rate limit of the host is reached; try again {when}"
+                              + ("" if token else " (a token gives a higher limit)"), wait) from None
         hint = {401: "the token was refused", 403: "no access with this token",
                 404: "no such organisation or group, or it is not visible without a token"}.get(e.code, "")
-        raise SyncError(f"HTTP {e.code} from {_where(url)}" + (f": {hint}" if hint else "")
-                        + (f" ({detail})" if detail else "")) from None
+        raise HttpError(f"HTTP {e.code} from {_where(url)}" + (f": {hint}" if hint else "")
+                        + (f" ({detail})" if detail else ""), e.code) from None
     except SyncError:
         raise
     except (TimeoutError, socket.timeout):
@@ -268,18 +287,19 @@ def _with_query(url: str, **params) -> str:
     return urllib.parse.urlunsplit((u.scheme, u.netloc, u.path, urllib.parse.urlencode(q), ""))
 
 
-def paged(first: str, headers: dict, token: str, timeout: float, style: str = "link"):
+def paged(first: str, headers: dict, token: str, timeout: float, style: str = "link", get=None):
     """Every item of a paged list answer, on the same host only. `style`: "link" = a JSON list and the
     `Link: <...>; rel="next"` header (GitHub, GitLab, Gitea); "next" = `{"values": [...], "next": "<url>"}`
     (Bitbucket Cloud); "start" = `{"values": [...], "isLastPage": false, "nextPageStart": N}` (Bitbucket
-    Data Center), asked again with `start=N`."""
+    Data Center), asked again with `start=N`. `get` replaces get_json (the same arguments and answer)."""
+    get = get or get_json
     url, pages = first, 0
     base = urllib.parse.urlsplit(first)
     while url:
         pages += 1
         if pages > MAX_PAGES:
-            raise SyncError(f"more than {MAX_PAGES} pages of repositories; narrow the source")
-        body, hdrs = get_json(url, headers, token, timeout)
+            raise SyncError(f"more than {MAX_PAGES} pages of {_where(first)}; narrow the source")
+        body, hdrs = get(url, headers, token, timeout)
         if style == "link":
             items, url = body, _next_link(hdrs.get("link", ""))
         elif isinstance(body, dict):
@@ -306,26 +326,39 @@ def token_of(src: dict, env: dict) -> str:
     return env.get(src["token_env"], "")
 
 
-def list_repos(src: dict, env: dict, warn) -> list[dict]:
-    """The repositories of one source after its filters, as synced-list rows. Raises SyncError."""
-    token = token_of(src, env)
+def request_headers(src: dict, token: str) -> dict:
+    """The headers of an API request to the host of `src`, with the token in the header that host reads.
+    Refuses (SyncError) to send a token over plain http to another machine."""
     api = urllib.parse.urlsplit(src["api"])
     if token and api.scheme != "https" and not _loopback(api.hostname or ""):
         raise SyncError(f"{src['api']}: a token is sent only over https (or to this machine)")
-    timeout = float(env.get("KI_SYNC_TIMEOUT") or 30)
     headers = {"User-Agent": "knowledge-index-sync"}
+    if src["kind"] == "github":
+        headers["Accept"] = "application/vnd.github+json"
+    elif src["kind"] == "bitbucket":
+        headers["Accept"] = "application/json"
+    if token:
+        if src["kind"] == "gitlab":
+            headers["PRIVATE-TOKEN"] = token
+        elif src["kind"] == "gitea":
+            headers["Authorization"] = f"token {token}"
+        else:
+            headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def list_repos(src: dict, env: dict, warn) -> list[dict]:
+    """The repositories of one source after its filters, as synced-list rows. Raises SyncError."""
+    token = token_of(src, env)
+    headers = request_headers(src, token)
+    timeout = float(env.get("KI_SYNC_TIMEOUT") or 30)
     org_q = urllib.parse.quote(src["org"], safe="")
     if src["kind"] in ("github", "gitea"):
         if src["kind"] == "github":
-            headers["Accept"] = "application/vnd.github+json"
-            if token:
-                headers["Authorization"] = f"Bearer {token}"
             org_q_ = {"per_page": PER_PAGE, "type": "all"}
             user_q = {"per_page": PER_PAGE, "type": "owner"}
         else:
             # Gitea's default page size (MAX_RESPONSE_ITEMS) is 50; a larger limit is cut to it.
-            if token:
-                headers["Authorization"] = f"token {token}"
             org_q_ = user_q = {"limit": GITEA_PAGE}
         try:
             items = list(paged(f"{src['api']}/orgs/{org_q}/repos?{urllib.parse.urlencode(org_q_)}",
@@ -336,16 +369,11 @@ def list_repos(src: dict, env: dict, warn) -> list[dict]:
             items = list(paged(f"{src['api']}/users/{org_q}/repos?{urllib.parse.urlencode(user_q)}",
                                headers, token, timeout))
     elif src["kind"] == "bitbucket":
-        headers["Accept"] = "application/json"
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
         if bitbucket_cloud(src):
             items = list(paged(f"{src['api']}/repositories/{org_q}?pagelen=100", headers, token, timeout, "next"))
         else:
             items = list(paged(f"{src['api']}/projects/{org_q}/repos?limit=100", headers, token, timeout, "start"))
     else:
-        if token:
-            headers["PRIVATE-TOKEN"] = token
         q = {"per_page": PER_PAGE, "include_subgroups": "true", "with_shared": "false", "order_by": "id",
              "sort": "asc"}
         if not src["archived"]:

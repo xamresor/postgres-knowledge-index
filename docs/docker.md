@@ -1,8 +1,8 @@
 # Docker
 
 Knowledge Index (KI) runs as a Docker stack. One image carries everything KI needs: Python, graphify with
-rustworkx, Node and qmd's embedding engine. The indexed code comes in read-only. Docker is the only install
-path. (The earlier file-based prototype, one developer and no Docker, is a separate repository:
+rustworkx, Node and qmd's embedding engine. The indexed code comes in read-only. The image is the only install
+path: with Docker Compose (this page) or on Kubernetes ([Kubernetes](kubernetes.md)). (The earlier file-based prototype, one developer and no Docker, is a separate repository:
 [github.com/xamresor/knowledge-index](https://github.com/xamresor/knowledge-index).)
 
 The stack is [`docker/compose.postgres.yml`](../docker/compose.postgres.yml) with four services: `db`, `embed`,
@@ -70,7 +70,7 @@ on the Postgres backend) and `refresh` (rebuilds after a new commit). The same i
 The first start of `embed` downloads the embedding model (about 330 MB) into the `ki-models` volume. The `ki` container
 brings the schema up to date (`pg.py migrate`) each time it starts. All data lives in the `ki-pgdata` volume; back it up with
 `docker compose exec db pg_dump -U ki ki > ki.sql` (user and database are `ki`; an install that started before the rename may still use `kb`: check `KI_DB_USER` and
-`KI_DB_NAME` in `.env`).
+`KI_DB_NAME` in `.env`). What else to keep and a tested restore: [Backup and restore](backup.md).
 
 The port is published on `127.0.0.1` of the host only. `KI_PORT` in `.env` moves it to another host port (the
 default is 8899; inside the container it stays 8899). To serve a team, put a TLS proxy in front of it.

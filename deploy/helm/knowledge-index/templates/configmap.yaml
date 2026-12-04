@@ -1,0 +1,19 @@
+{{- if not .Values.config.existingConfigMap }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "ki.configMapName" . }}
+  labels:
+    {{- include "ki.labels" . | nindent 4 }}
+data:
+  ki.projects.toml: |
+    {{- .Values.config.projects | nindent 4 }}
+  {{- with .Values.config.hubs }}
+  ki.hubs.txt: |
+    {{- . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.config.aliases }}
+  aliases.toml: |
+    {{- . | nindent 4 }}
+  {{- end }}
+{{- end }}

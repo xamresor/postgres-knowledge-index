@@ -11,6 +11,10 @@ Everything else (who has which role, how the second factor works, how long a tok
 system. Your system needs to know nothing about the KI's configuration: it gets the project names in
 the question and answers with a subset of them, or `"*"` for all.
 
+If your company signs people in with Okta, Microsoft Entra ID, Google Workspace or Keycloak, you may not
+need to write these webhooks: the users add-on answers them and signs people in through OpenID Connect
+([single sign-on](sso.md)).
+
 Both webhooks take and return JSON. Every request carries `"protocol": 1` and the headers in
 `KI_HOOK_HEADERS` (a JSON object, for example `{"X-Client": "ki"}`), so your system can tell the KI's
 calls apart.

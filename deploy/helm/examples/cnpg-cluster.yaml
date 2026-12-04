@@ -1,0 +1,26 @@
+# A Postgres cluster for the KI, run by the CloudNativePG operator (https://cloudnative-pg.io).
+# Install the operator first, then: kubectl -n ki apply -f cnpg-cluster.yaml
+# The operator makes the Secret `ki-db-app` with the key `uri`; values-cloudnativepg.yaml points the chart at it.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: ki-db
+spec:
+  instances: 3                       # one primary, two replicas; the KI connects to ki-db-rw (the primary)
+  # An image with pgvector. The "standard" images of CloudNativePG carry it; check the tag you use with
+  #   kubectl -n ki exec ki-db-1 -- psql -U postgres -c "select * from pg_available_extensions where name='vector'"
+  imageName: ghcr.io/cloudnative-pg/postgresql:17-standard-bookworm
+  storage:
+    size: 20Gi
+  bootstrap:
+    initdb:
+      database: ki
+      owner: ki
+      # The KI creates the extensions itself (`pg.py migrate`) when its user may. The application user of
+      # CloudNativePG is no superuser, so create them here, as the superuser, once.
+      postInitApplicationSQL:
+        - CREATE EXTENSION IF NOT EXISTS vector
+        - CREATE EXTENSION IF NOT EXISTS pg_trgm
+  # Backups: CloudNativePG takes base backups and WAL archives to object storage (S3, GCS, Azure) with the
+  # Barman Cloud plugin. See docs/backup.md and the operator's backup guide; a point-in-time restore is a
+  # new Cluster with `bootstrap.recovery`.

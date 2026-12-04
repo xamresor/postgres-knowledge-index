@@ -11,6 +11,7 @@ surfaces are identical by construction rather than by discipline.
 Endpoints — the MCP shape plus ergonomic aliases:
 
     GET  /health                     -> {"ok": true}
+    GET  /healthz                    -> {"ok": true}, without the token: the probe of Kubernetes
     GET  /version                    -> {"repo", "api_contract", "collection", "aliases"}
     GET  /tools                      -> the same schema list MCP publishes
     POST /call        {name, arguments}          -> {"text": …}   (the generic MCP-shaped call)
@@ -286,6 +287,10 @@ def make_handler(host: str, token: str | None):
             try:
                 if not host_allowed(token, self.headers.get("Host")):
                     raise ApiError(403, "not addressed to a loopback name; pass --token to serve others")
+                if method == "GET" and parsed.path == "/healthz":
+                    # The probe of a load balancer or of Kubernetes: no token, no tool. /health keeps its token.
+                    self._reply(200, {"ok": True})
+                    return
                 if method == "GET" and parsed.path in ("", "/"):
                     # a redirect, not the page itself: the shell's relative paths assume /web/
                     self.send_response(302)

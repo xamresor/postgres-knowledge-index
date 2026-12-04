@@ -11,6 +11,7 @@ this tool must not invent: it asks an endpoint you already run.
 Transport: MCP "streamable HTTP", JSON answers only. POST /mcp with one JSON-RPC message or a batch.
 Methods: initialize, server/discover, notifications/initialized, tools/list, tools/call, ping, and the skills of
 bin/mcp_skills.py (skills/list, skills/get, resources/list, resources/read). GET /mcp -> 405 (no SSE).
+GET /healthz -> 200 {"ok": true} without a token: the probe of a load balancer or of Kubernetes.
 The tools are the core's (`ki_core.TOOLS`) plus `usage`; every call goes through `ki_core.call_tool`
 with the caller's project set, so the access filter lives in one place (bin/access.py).
 
@@ -59,6 +60,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sys
 import threading
@@ -160,6 +162,14 @@ def load_public_urls(env=None) -> None:
             env[key] = value
 
 
+def public_base() -> str:
+    """KI_PUBLIC_URL as the users add-on reads it: the environment first, then `<data>/smtp.env`, read again
+    on each call. Both sides must agree, or the sign-in page shows an SSO button whose /sso/ answers 404."""
+    env = {k: os.environ.get(k, "") for k in PUBLIC_KEYS}
+    load_public_urls(env)
+    return str(env.get("KI_PUBLIC_URL") or "").strip().rstrip("/")
+
+
 def plugin_login(access, body: dict, ip: str, purpose: str = "agent") -> dict:
     """The login webhook answered by the access plugin in this process. The same contract as an HTTP
     call (ki_login.post): the answer dict, or LoginError with "HTTP <status>: <message>"."""
@@ -238,7 +248,14 @@ def _audit(user: str, action: str, detail: str = "") -> None:
         pass
 
 
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
 def log(msg: str) -> None:
+    """One line on stderr. Control characters (new lines among them) are escaped: a text from a request
+    must not forge a log line of its own."""
+    msg = _CONTROL.sub(lambda m: f"\\x{ord(m.group()):02x}" if ord(m.group()) < 0x100 else f"\\u{ord(m.group()):04x}",
+                       str(msg))
     sys.stderr.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
     sys.stderr.flush()
 
@@ -577,9 +594,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt: str, *args) -> None:  # request line only, never headers
         line = fmt % args
-        if "/admin/" in line and "?" in line:  # a page link can carry a one-time value: never log it
+        if ("/admin/" in line or "/sso/" in line) and "?" in line:  # a one-time value: never log it
             import re
-            line = re.sub(r"(/admin/[^ ?\"]*)\?[^ \"]*", r"\1?…", line)
+            line = re.sub(r"(/(?:admin|sso)/[^ ?\"]*)\?[^ \"]*", r"\1?…", line)
         log(f"{self.address_string()} {line}")
 
     def _send(self, status: int, body: dict | list | None, headers: dict | None = None) -> None:
@@ -650,7 +667,13 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(405, {"error": "method not allowed"}, {"Allow": "POST"})
 
-    do_DELETE = do_PUT = do_PATCH = _not_allowed
+    def _other_method(self) -> None:
+        """PUT, PATCH, DELETE: only a plugin route takes them (SCIM of the users plugin)."""
+        self._body_read = False
+        if not self._plugin_http(self.command, self.path.split("?")[0]):
+            self._not_allowed()
+
+    do_DELETE = do_PUT = do_PATCH = _other_method
 
     # ------------------------------------------------------------------ OAuth (bin/oauth.py)
     def _base(self) -> str:
@@ -1027,42 +1050,192 @@ class Handler(BaseHTTPRequestHandler):
             token = data.get("token")
             if not isinstance(token, str) or not token:
                 raise oauth.ki_login.LoginError("the login webhook answered without a token")
+        except (oauth.ki_login.LoginError, AuthError) as e:
+            log(f"admin: sign-in refused: {str(e)[:120]}")
+            _audit(str(form.get("username", "")) or "?", "admin sign-in refused", str(e)[:200])
+            self._send_page(200, admin.login_page(base, error=str(e)))
+            return
+        self._open_session(base, token, str(form.get("username", "")) or "?")
+
+    def _open_session(self, base: str, token: str, who: str, via_page: bool = False) -> None:
+        """A sign-in of the admin pages gave `token`: check it, open the session, set the cookie and send the
+        person home. `via_page`: the request came from another site (the identity provider's redirect), so
+        the cookie (SameSite=Strict) would not go with a redirect: a small page moves on instead."""
+        try:
             ident = self.auth.check(f"Bearer {token}", admin_pages=True)
             role = self._role(token)
             is_admin = admin.is_admin(ident.user, self.admins) or role == "admin"
             if not is_admin and _no_project(ident):   # only an admin gets in without a project
                 raise AuthError(403, "no KI projects for this user")
-        except (oauth.ki_login.LoginError, AuthError) as e:
+        except AuthError as e:
             log(f"admin: sign-in refused: {str(e)[:120]}")
-            _audit(str(form.get("username", "")) or "?", "admin sign-in refused", str(e)[:200])
+            _audit(who, "admin sign-in refused", str(e)[:200])
+            self._end_unused(token)
             self._send_page(200, admin.login_page(base, error=str(e)))
             return
         member_home = self._member_home() if role == "member" else None
         if not is_admin and not member_home:
             log(f"admin: {admin_name(ident.user)} is not an admin")
             _audit(admin_name(ident.user), "admin sign-in refused", "not an admin")
+            self._end_unused(token)
             self._send_page(403, admin.login_page(base, error="This account is not a KI admin."))
             return
         sid = self.sessions.create(ident.user, token, admin=is_admin)
         log(f"admin: signed in {admin_name(ident.user)}{'' if is_admin else ' (member pages only)'}")
         _audit(admin_name(ident.user), "admin sign-in" if is_admin else "sign-in")
-        self.send_response(302)
         home = f"{base}/admin" if is_admin else f"{base}/admin{member_home}"
         # The cookie lives as long as the longest session; the server ends an idle one earlier.
-        for k, v in {**self._set_cookie(sid, admin.SESSION_TTL), "Location": home}.items():
+        cookie = self._set_cookie(sid, admin.SESSION_TTL)
+        if via_page:
+            body = (f'<main class="login"><section>Signed in. <a href="{admin.esc(home)}">Go on</a>.</section></main>')
+            page = admin.page("KI admin", body).replace(
+                b"<head>", f'<head><meta http-equiv="refresh" content="0;url={admin.esc(home)}">'.encode(), 1)
+            self._send_page(200, page, cookie)
+            return
+        self.send_response(302)
+        for k, v in {**cookie, "Location": home}.items():
             self.send_header(k, v)
         self.send_header("Content-Length", "0")
         self.end_headers()
+
+    def _end_unused(self, token: str) -> None:
+        """A page sign-in token that opened no session ends (only a page token: never a key or an agent's)."""
+        if self.sessions.on_end is not None:
+            try:
+                self.sessions.on_end(token)
+            except Exception:  # noqa: BLE001 — a clean-up never fails the answer
+                pass
+
+    # ------------------------------------------------------------------ single sign-on (docs/sso.md)
+    SSO_COOKIE = "ki_sso"
+
+    def _public_base(self) -> str:
+        """KI_PUBLIC_URL: the address an SSO redirect goes to. Never the Host header of a request."""
+        return public_base()
+
+    def _sso_cookie(self, value: str, max_age: int) -> dict:
+        secure = "; Secure" if (self.headers.get("X-Forwarded-Proto") or "") == "https" \
+            or self._public_base().startswith("https://") else ""
+        prefix = (self.headers.get("X-Forwarded-Prefix") or "").rstrip("/")
+        # Lax: the provider sends the browser back with a top-level GET from its own site.
+        return {"Set-Cookie": f"{self.SSO_COOKIE}={value}; Path={prefix}/sso; HttpOnly; SameSite=Lax; "
+                              f"Max-Age={max_age}{secure}"}
+
+    def _sso_error(self, purpose: str, txn: str, message: str, status: int = 200) -> None:
+        base = self._base()
+        if purpose == "agent" and self.oauth is not None:
+            self._send_page(status, oauth.page(f"{base}/authorize", txn, "password", message, admin.sso_info(),
+                                               f"{base}/sso/start?for=agent&txn={urllib.parse.quote(txn)}"),
+                            self._sso_cookie("", 0))
+        else:
+            self._send_page(status, admin.login_page(base, error=message), self._sso_cookie("", 0))
+
+    def _sso(self, path: str, qs: str) -> None:
+        acc = self.access
+        if not (callable(getattr(acc, "sso_start", None)) and callable(getattr(acc, "sso_finish", None))) \
+                or admin.sso_info() is None or not self._public_base():
+            self._send(404, {"error": "not found"})
+            return
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(qs).items()}
+        if path == "/sso/start":
+            if self._limited(self.authorize_limit, page=True):
+                return
+            purpose = "page" if q.get("for") == "page" else "agent"
+            txn = str(q.get("txn", "")) if purpose == "agent" else ""
+            try:
+                if purpose == "agent":
+                    if self.oauth is None:
+                        self._send(404, {"error": "not found"})
+                        return
+                    self.oauth.sso_begin(txn)
+                url, browser = acc.sso_start({"purpose": purpose, "txn": txn, "ip": self._client_ip()}, ki_core)
+            except oauth.OAuthError as e:
+                self._send_page(e.status, oauth.page(f"{self._base()}/authorize", "", "password", e.description))
+                return
+            except Exception as e:  # noqa: BLE001 — the provider is down or SSO is set up wrong
+                log(f"sso: start failed: {type(e).__name__}: {str(e)[:160]}")
+                self._sso_error(purpose, txn, str(e)[:200] if str(e) else "Single sign-on is not available.", 503)
+                return
+            self.send_response(302)
+            for k, v in {**self._sso_cookie(browser, 600), "Location": url}.items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+        if path != "/sso/callback":
+            self._send(404, {"error": "not found"})
+            return
+        browser = ""
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == self.SSO_COOKIE:
+                browser = v
+        try:
+            # `forget`: a sign-in that changes the rights drops the cached verdicts of the tokens at once
+            out = acc.sso_finish({"query": q, "browser": browser, "ip": self._client_ip(),
+                                  "forget": self.auth.forget}, ki_core)
+        except Exception as e:  # noqa: BLE001 — a broken plugin is a refusal, never an open door
+            log(f"sso: callback failed: {type(e).__name__}")
+            out = {"error": "Single sign-on is not available.", "purpose": "page", "txn": ""}
+        purpose, txn = out.get("purpose", "page"), str(out.get("txn") or "")
+        token, user = out.get("token"), str(out.get("user") or "?")
+        if out.get("error") or not isinstance(token, str) or not token:
+            why = str(out.get("error") or "the sign-in gave no token")
+            log(f"sso: sign-in refused: {why[:120]}")
+            _audit(user, "sso sign-in refused", why[:200])
+            self._sso_error(purpose, txn, why)
+            return
+        _audit(user, "sso sign-in", purpose)
+        if purpose == "agent":
+            if self.oauth is None:
+                self._send(404, {"error": "not found"})
+                return
+            try:
+                url = self.oauth.sso_step(txn, token, user)
+            except (oauth.OAuthError, oauth.ki_login.LoginError) as e:
+                self._sso_error("page", "", getattr(e, "description", "") or str(e))
+                return
+            self.send_response(302)
+            for k, v in {**self._sso_cookie("", 0), "Location": url}.items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        with_roles = callable(getattr(self.access, "role", None))
+        if not (self.admins or with_roles) or not self.hook_env:
+            self._send(404, {"error": "not found"})
+            return
+        self._open_session(self._public_base(), token, user, via_page=True)
 
     def _plugin_http(self, method: str, path: str) -> bool:
         """A path that an active plugin answers (bin/plugins.py ROUTES; the paid add-on `metrics`: GET
         /metrics). -> True when the plugin answered."""
         import plugins
-        mod = plugins.http_route(path)
+        acc = self.access
+        if acc is not None and callable(getattr(acc, "http", None)) and \
+                plugins.route_matches(getattr(acc, "ROUTES", None), path):
+            mod = acc     # the access plugin the server started with (SCIM of the users plugin)
+        else:
+            mod = plugins.http_route(path)
         if mod is None:
             return False
+        body = b""
+        if method in ("POST", "PUT", "PATCH", "DELETE"):
+            body = self._body()
+            if body is None:
+                self._send(413, {"error": "body too large"})
+                return True
+        name = getattr(mod, "NAME", "plugin")
+
+        def audit(action: str, detail: str = "") -> None:
+            log(f"{name}: {action} {detail}".rstrip())
+            _audit(name, action, detail)
+
         req = {"method": method, "path": path, "ip": self.client_address[0], "headers": self.headers,
-               "usage": USAGE, "oauth": self.oauth}
+               "usage": USAGE, "oauth": self.oauth, "body": body,
+               "query": {k: v[0] for k, v in urllib.parse.parse_qs(self.path.partition("?")[2]).items()},
+               "forget": self.auth.forget, "drop_sessions": self.sessions.drop_user, "audit": audit}
         try:
             out = mod.http(req, ki_core)
         except Exception as e:  # noqa: BLE001 — a broken plugin never takes the server down
@@ -1084,10 +1257,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         path, _, qs = self.path.partition("?")
+        if path == "/healthz":
+            # The probe of a load balancer or of Kubernetes: no token, no webhook, no database, no tool.
+            # It says the process answers HTTP. A database outage does not fail it: every replica would
+            # look dead at once, and the server already answers each call with the outage.
+            self._send(200, {"ok": True})
+            return
         if self._plugin_http("GET", path):
             return
         if path == "/admin" or path.startswith("/admin/"):
             self._admin("GET", path.rstrip("/") or "/admin")
+            return
+        if path in ("/sso/start", "/sso/callback"):
+            self._sso(path, qs)
             return
         srv = self.oauth
         if srv is None:
@@ -1108,7 +1290,8 @@ class Handler(BaseHTTPRequestHandler):
             except oauth.OAuthError as e:
                 self._send_page(e.status, oauth.page(f"{base}/authorize", "", "password", e.description))
                 return
-            self._send_page(200, oauth.page(f"{base}/authorize", txn, "password"))
+            self._send_page(200, oauth.page(f"{base}/authorize", txn, "password", "", admin.sso_info(),
+                                            f"{base}/sso/start?for=agent&txn={urllib.parse.quote(txn)}"))
         else:
             self._not_allowed()
 
@@ -1149,7 +1332,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_page(400, oauth.page(action, "", "password", e.description))
             except oauth.ki_login.LoginError as e:
                 log(f"oauth: sign-in refused: {str(e)[:120]}")
-                self._send_page(200, oauth.page(action, txn, step or "password", str(e)))
+                self._send_page(200, oauth.page(action, txn, step or "password", str(e), admin.sso_info(),
+                                                f"{base}/sso/start?for=agent&txn={urllib.parse.quote(txn)}"))
         else:
             self._send(404, {"error": "not found"})
 
@@ -1164,6 +1348,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.access is not None and path in ("/local/login", "/local/permissions"):
             self._local_hook(path)
+            return
+        if path != "/mcp" and self._plugin_http("POST", path):
             return
         if path != "/mcp":
             self._send(404, {"error": "not found"})

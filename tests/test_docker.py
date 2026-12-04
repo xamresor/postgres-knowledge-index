@@ -395,6 +395,24 @@ class Workflows(unittest.TestCase):
         self.assertTrue(server["packages"][0]["identifier"].endswith(":" + version))
         self.assertEqual(json.loads(read("lhm.plugin.json"))["version"], version)
 
+    def test_the_image_is_signed_and_carries_an_sbom(self):
+        """Keyless cosign signature by digest (GitHub OIDC), an SPDX SBOM and provenance, and docs/security.md
+        tells a customer how to check the signature with the identity of this workflow."""
+        wf = read(".github/workflows/image.yml")
+        job = wf[wf.index("\n  image:\n"):wf.index("\n  registry:\n")]
+        self.assertIn("id-token: write", job)
+        self.assertIn("sbom: true", job)
+        self.assertIn("provenance: mode=max", job)
+        self.assertIn("format: spdx-json", job)
+        self.assertIn("cosign sign --yes", job)
+        self.assertIn("cosign attest --yes --type spdxjson", job)
+        self.assertIn("@${{ steps.build.outputs.digest }}", job)
+        self.assertNotIn("COSIGN_PRIVATE_KEY", job)   # keyless: no key to keep
+        doc = read("docs/security.md")
+        self.assertIn("cosign verify ghcr.io/xamresor/postgres-knowledge-index", doc)
+        self.assertIn("https://token.actions.githubusercontent.com", doc)
+        self.assertIn("xamresor/postgres-knowledge-index/.github/workflows/image.yml@", doc)
+
     def test_every_action_is_pinned_by_commit(self):
         for name in ("image.yml", "tests.yml"):
             for ref in re.findall(r"uses:\s*(\S+)", read(f".github/workflows/{name}")):

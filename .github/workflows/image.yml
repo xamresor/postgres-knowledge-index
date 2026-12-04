@@ -2,6 +2,9 @@
 #   a push to main  -> :<short sha> and :latest
 #   a tag v1.2.3    -> :<short sha> and :1.2.3 (the tag must equal VERSION), then server.json goes to the
 #                      MCP Registry (job `registry`, signed in by GitHub OIDC: no token to keep)
+# Each pushed image carries an SPDX SBOM and SLSA provenance (BuildKit attestations), is signed keyless with
+# cosign (Sigstore, GitHub OIDC: no signing key to keep), and gets a signed SPDX SBOM attestation made by syft.
+# How a customer checks the signature: docs/security.md, "Supply chain".
 # Then `make smoke` can check the published image (docs/docker.md). The unit suite runs in tests.yml.
 # Actions are pinned by commit; the comment names the release.
 name: Image
@@ -22,6 +25,10 @@ concurrency:
 jobs:
   image:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write       # push the image, its signature and its attestations
+      id-token: write       # GitHub OIDC token for the keyless cosign signature (Sigstore Fulcio)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -51,7 +58,8 @@ jobs:
             type=raw,value=latest,enable={{is_default_branch}}
             type=semver,pattern={{version}}
 
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
           context: .
           push: true
@@ -59,6 +67,30 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          sbom: true                  # SPDX SBOM attestation, made by BuildKit
+          provenance: mode=max        # SLSA provenance attestation: source, commit, build arguments
+
+      # The same SBOM as a file: a workflow artifact to download, and a signed attestation on the image.
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
+        with:
+          image: ghcr.io/xamresor/postgres-knowledge-index@${{ steps.build.outputs.digest }}
+          registry-username: ${{ github.actor }}
+          registry-password: ${{ secrets.GITHUB_TOKEN }}
+          format: spdx-json
+          output-file: sbom.spdx.json
+          artifact-name: sbom.spdx.json
+          upload-release-assets: false
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+
+      # Keyless: cosign gets a short-lived certificate for this workflow's identity from Fulcio and writes the
+      # signature to the Rekor transparency log. Signed by digest, so every tag of this push is covered.
+      - name: Sign the image and attest its SBOM
+        env:
+          IMAGE: ghcr.io/xamresor/postgres-knowledge-index@${{ steps.build.outputs.digest }}
+        run: |
+          cosign sign --yes "$IMAGE"
+          cosign attest --yes --type spdxjson --predicate sbom.spdx.json "$IMAGE"
 
   # The MCP Registry keeps one entry per version and does not read the repository: each release publishes
   # server.json. The registry checks the image label io.modelcontextprotocol.server.name, so this runs after

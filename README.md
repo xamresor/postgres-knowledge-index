@@ -100,10 +100,14 @@ what through two webhooks, [docs/access-protocol.md](docs/access-protocol.md).
 - [Install and configure](docs/install.md): requirements, the configuration, the dashboard, wiring the KI
   into each project.
 - [The shared server](docs/server.md): sign-in, access per project, speed, admin pages, metrics.
+- [Single sign-on](docs/sso.md): sign-in with Okta, Entra ID, Google or Keycloak (OpenID Connect), and SCIM
+  provisioning.
 - [Review context on pull requests](docs/server.md#review-context-on-pull-requests): what a branch touches.
 - [Writing docs the KI can use](docs/documentation-guide.md), and the `doc-organization` skill that
   applies it.
 - [Design](docs/design.md): where it sits among similar tools, the plugins, the rules, the roadmap.
+- [Security and data flow](docs/security.md): what the KI stores, what leaves your server, how to check the
+  image signature, short answers to a security questionnaire. Vulnerabilities: [SECURITY.md](SECURITY.md).
 - [Changelog](CHANGELOG.md).
 
 ## License
@@ -114,8 +118,8 @@ versions must stay under the AGPL, and that includes running a changed KI as a s
 can then ask for the source of what they use. Versions up to 0.13.0 were released under GPL-3.0-or-later.
 
 The core and the add-ons `code-grep`, `docs-text`, `code-mode` and `tool-multicall` are AGPL: free for anyone,
-companies too. Eight optional add-ons in `addons/` (`scip`, `audit`, `metrics`, `datadict`, `fast-routes`,
-`co-change`, `api-breaking`, `review`) are under the Business Source License 1.1: free for personal and
+companies too. Nine optional add-ons in `addons/` (`scip`, `audit`, `metrics`, `datadict`, `fast-routes`,
+`co-change`, `api-breaking`, `triage`, `review`) are under the Business Source License 1.1: free for personal and
 non-commercial use; a company that uses them in its work needs a license for one named holder: EUR 15 per seat per
 month, or EUR 150 per seat per year, excl. VAT, sold by SIA Mariman (registration no. 40203317803, Latgales iela 315-31, Rīga,
 Latvia). A free 30-day trial key covers all of them. See [docs/licenses.md](docs/licenses.md).

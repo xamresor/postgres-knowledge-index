@@ -7,7 +7,8 @@ Two lists, on the Audit tab of the admin pages:
     (`usage_events` with Postgres, one `store` per server). Nothing is written while it is off.
   * every tool call with its user, projects, argument, time and outcome: the rows the core counts
     anyway (bin/usage.py), read here.
-The core drops rows older than USAGE_DAYS from both tables.
+The core drops rows older than the retention (bin/privacy.py, KI_RETENTION_DAYS) from both tables.
+The tab also shows the counters of the SIEM export (siem.py).
 """
 from __future__ import annotations
 
@@ -113,8 +114,40 @@ def body(base: str, usage, query: dict | None = None) -> str:
                     '<table><tr><th>When</th><th>User</th><th>Tool</th><th>Projects</th><th>Argument</th>'
                     '<th class="n">Time</th><th>Result</th></tr>'
                     + (call_rows or '<tr><td colspan="7" class="muted">none</td></tr>') + '</table>',
-                    "the last 200, kept 90 days")
+                    f"the last 200, {_kept()}")
+            + export_panel()
             + '</div></main>')
+
+
+def _kept() -> str:
+    try:
+        import privacy
+        days = privacy.retention_days()
+    except Exception:  # noqa: BLE001
+        return "kept as the retention says"
+    return "kept forever (retention_days 0)" if days <= 0 else f"kept {days} days"
+
+
+def export_panel() -> str:
+    """The SIEM export: each sink with its counters. A record that could not be queued is counted, never lost
+    silently."""
+    import admin
+    esc, panel = admin.esc, admin.panel
+    import siem
+    rows = "".join(
+        f'<tr><td>{esc(s["sink"])}</td><td class="mono">{esc(s["target"])}</td><td class="n">{s["sent"]}</td>'
+        f'<td class="n">{"<b>%d</b>" % s["dropped"] if s["dropped"] else 0}</td>'
+        f'<td class="n">{s["rejected"]}</td><td class="n">{s["errors"]}</td>'
+        f'<td class="n">{s["queued"]} / {s["capacity"]}</td><td class="mono">{esc(s["last_error"])}</td></tr>'
+        for s in siem.stats())
+    notes = "".join(f'<p class="bad">{esc(p)}</p>' for p in siem.problems())
+    if not rows:
+        return panel("SIEM export", notes + '<p class="muted">Off. Set KI_AUDIT_SINKS (syslog, http, stdout) to '
+                     'stream each event and tool call as one JSON line.</p>', "docs/privacy-retention.md")
+    return panel("SIEM export", notes + '<table><tr><th>Sink</th><th>Target</th><th class="n">Sent</th>'
+                 '<th class="n">Dropped</th><th class="n">Rejected</th><th class="n">Errors</th>'
+                 '<th class="n">Queue</th><th>Last error</th></tr>' + rows + '</table>',
+                 "dropped: the queue was full; rejected: the receiver refused them; counted since the start")
 
 
 def page(base: str, usage, query: dict | None = None) -> tuple[int, str, str]:

@@ -20,7 +20,8 @@ are the only way the database may hold that text, and they are off by default ([
 
 The schema comes from numbered migrations in `bin/pg_migrations/`. The `ki` container applies them on every start
 (`pg.py migrate`). A build writes a new version of the index, and readers keep seeing the last finished one until it
-is ready. All data is in the `ki-pgdata` volume; back it up with `pg_dump` ([Docker](docker.md)).
+is ready. All data is in the `ki-pgdata` volume; back it up with `pg_dump` ([Backup and restore](backup.md)). Several
+server processes, for example Kubernetes replicas, share one database ([Kubernetes](kubernetes.md)).
 
 ## Why Postgres, not files
 

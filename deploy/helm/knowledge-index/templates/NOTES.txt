@@ -1,0 +1,26 @@
+Knowledge Index {{ .Chart.AppVersion }}: {{ .Values.server.replicas }} server replica(s) ({{ if eq .Values.server.mode "http" }}ki-http{{ else }}ki-api{{ end }}), service {{ include "ki.fullname" . }}:{{ .Values.service.port }}.
+
+1. The first build. The CronJob {{ include "ki.fullname" . }}-build runs on "{{ .Values.build.schedule }}". To start one now:
+     kubectl -n {{ .Release.Namespace }} create job --from=cronjob/{{ include "ki.fullname" . }}-build {{ include "ki.fullname" . }}-first-build
+     kubectl -n {{ .Release.Namespace }} logs -f job/{{ include "ki.fullname" . }}-first-build
+{{- if and (eq .Values.server.mode "http") (has "/opt/ki/contrib/users" .Values.server.plugins) }}
+
+2. The first admin of the users plugin (prints the key once):
+     kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "ki.fullname" . }} -- python3 /opt/ki/contrib/users/plugin.py add admin --admin
+{{- end }}
+
+3. Check a replica:
+     kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "ki.fullname" . }} 8790:{{ .Values.service.port }}
+     curl http://127.0.0.1:8790/healthz
+
+Backup and restore: docs/backup.md. Several replicas and what they share: docs/kubernetes.md.
+{{- if gt (int .Values.server.replicas) 1 }}{{ if not (and .Values.ingress.enabled .Values.ingress.sticky) }}{{ if ne .Values.service.sessionAffinity "ClientIP" }}
+
+Warning: {{ .Values.server.replicas }} server replicas, but nothing keeps one client on one replica. Paging
+cursors and the browser sign-in will break when a request lands on another replica. Turn on the ingress with
+ingress.sticky (ingress-nginx; set the same rule for another controller), or set service.sessionAffinity=ClientIP.
+{{- end }}{{ end }}{{ end }}
+{{- if not .Values.secrets.oauthSealKey }}{{ if not .Values.secrets.existingSecret }}
+
+Note: secrets.oauthSealKey is empty. Set KI_OAUTH_SEAL_KEY once (docs/server.md) and keep it with your backups.
+{{- end }}{{ end }}

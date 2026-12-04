@@ -135,6 +135,9 @@ def render(usage=None, oauth_server=None) -> str:
     if rss:
         out.metric("ki_process_resident_bytes", "gauge", "Memory of the warm helpers.", rss * 1024 * 1024,
                    {"process": "server"})
+    import plugins
+    for name, kind, help_, value, labels in plugins.metric_lines():   # other add-ons (audit: the SIEM export)
+        out.metric(name, kind, help_, value, labels)
     return "\n".join(out.lines) + "\n"
 
 

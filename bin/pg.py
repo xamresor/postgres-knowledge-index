@@ -107,6 +107,10 @@ def connect(url: str | None = None, schema: str | None = None):
                            "works in a schema of its own (tests/_kitest.py, KI_TEST_GUARD)")
     db = psycopg.connect(url)
     rename_legacy_schema(db, schema)
+    if db.execute("SELECT 1 FROM pg_namespace WHERE nspname = %s", (schema,)).fetchone() is None:
+        # Several processes may start on an empty database at once (replicas): two CREATE SCHEMA IF NOT
+        # EXISTS can still collide in the catalogue. The lock lets one create it; it ends with the commit.
+        db.execute("SELECT pg_advisory_xact_lock(hashtext('ki-schema-create'))")
     db.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
     db.execute(f'SET search_path TO "{schema}", public')
     db.commit()
@@ -123,22 +127,35 @@ def applied(db) -> set[str]:
     return names
 
 
+MIGRATE_LOCK = "ki-migrate"   # the advisory lock of migrate(): one process migrates, the others wait
+
+
 def migrate(db) -> list[str]:
-    """Apply every migration the schema lacks, one transaction per file. -> the names applied now."""
-    db.execute("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public")
-    db.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public")
-    db.execute("CREATE TABLE IF NOT EXISTS migrations (name text PRIMARY KEY, at timestamptz NOT NULL DEFAULT now())")
+    """Apply every migration the schema lacks, one transaction per file. -> the names applied now.
+
+    Several processes may run it at the same moment (Kubernetes replicas, each migrates before it
+    serves). A session advisory lock lets one of them work; the others wait, then find nothing to do."""
+    db.execute("SELECT pg_advisory_lock(hashtext(%s))", (MIGRATE_LOCK,))
     db.commit()
-    have, done = applied(db), []
-    for name, sql in migrations():
-        if name in have:
-            continue
-        with db.transaction():
-            db.execute(sql)
-            db.execute("INSERT INTO migrations (name) VALUES (%s)", (name,))
-        done.append(name)
-    db.commit()
-    return done
+    try:
+        db.execute("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public")
+        db.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public")
+        db.execute("CREATE TABLE IF NOT EXISTS migrations (name text PRIMARY KEY, at timestamptz NOT NULL DEFAULT now())")
+        db.commit()
+        have, done = applied(db), []
+        for name, sql in migrations():
+            if name in have:
+                continue
+            with db.transaction():
+                db.execute(sql)
+                db.execute("INSERT INTO migrations (name) VALUES (%s)", (name,))
+            done.append(name)
+        db.commit()
+        return done
+    finally:
+        db.rollback()          # a failed statement leaves the transaction aborted: the unlock needs a fresh one
+        db.execute("SELECT pg_advisory_unlock(hashtext(%s))", (MIGRATE_LOCK,))
+        db.commit()
 
 
 def main() -> int:

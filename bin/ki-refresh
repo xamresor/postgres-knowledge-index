@@ -23,6 +23,8 @@
 #   (default 3600; 0 = every tick, off = never) passed since the last try (logs/sync.stamp). Its output
 #   goes to logs/sync.log; a failed sync keeps the previous list and the build goes on. A synced
 #   repository is a git project like the others: a new one changes the heads, so the tick builds.
+# - With KI_HOST_ACCESS=on, a tick asks the code hosts who may read each synced repository once
+#   KI_HOST_ACCESS_INTERVAL seconds passed (bin/host_access.py tick; output in logs/host-access.log).
 # - logs/update.log holds the output of the last build; logs/refresh.log one line per build.
 # - With KI_DATABASE_URL set, the refresh lines and the heads are rows in Postgres (bin/pg_state.py: the
 #   tables build_log and state_kv) instead of refresh.log and heads.txt. A refresh line that cannot be
@@ -174,6 +176,19 @@ if [ -f "$CFG" ] && [ -f "$BIN/sync_sources.py" ] && tick=$(python3 "$BIN/sync_s
                                "${KI_SYNC_INTERVAL:-3600}" 2>/dev/null); then
   eval "$tick"
 fi
+
+# Access from the git host (KI_HOST_ACCESS=on): ask the hosts who may read each synced repository once
+# KI_HOST_ACCESS_INTERVAL seconds (default 900) passed since the last run. A tick that syncs skips it: `ki sync`
+# runs it after the listing. The output of the last run is in logs/host-access.log.
+_ha="${KI_HOST_ACCESS:-off}"; case "${_ha,,}" in
+  on|1|true|yes)
+    if [ "$KI_SYNC_DUE" = 0 ] && [ -f "$CFG" ] && [ -f "$BIN/host_access.py" ]; then
+      ha_rc=0
+      ha_out=$("$PG_PY" "$BIN/host_access.py" tick "$CFG" "$SYNCED" 2>&1) || ha_rc=$?
+      [ -z "$ha_out" ] || printf '%s\n' "$ha_out" >logs/host-access.log
+      [ "$ha_rc" -eq 0 ] || refresh_log "$(date '+%F %T') host access exit=$ha_rc: $(grep '^error' logs/host-access.log | tail -1)"
+    fi ;;
+esac
 
 # A plain tick without a change exits here, before it takes the lock. A tick that held the lock for its
 # check made a --force of the same minute exit busy. A broken config goes on to the locked part, which

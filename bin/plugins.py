@@ -31,11 +31,19 @@ paid one, licensed):
   def missing() -> str | None                # what the switched-on plugin still lacks (ki addon list)
   ROUTE_ENGINE = "file.py"                   # graph_routes: a file next to plugin.py with prepare(g) and
                                             # cheapest(handle, s, t, extra) (bin/routes.py), run in the worker
-  ROUTES = ["/metrics"]                      # HTTP paths this plugin answers on the KI server:
-  def http(req, core) -> (status, headers, body)   # req: method, path, ip, headers, usage, oauth;
-                                            # body: bytes, or a dict sent as JSON
+  ROUTES = ["/metrics"]                      # HTTP paths this plugin answers on the KI server; an entry
+                                            # ending in "/*" answers every path under it ("/scim/v2/*")
+  def http(req, core) -> (status, headers, body)   # req: method (GET, POST, PUT, PATCH, DELETE), path, ip,
+                                            # headers, usage, oauth, query, body (bytes), and forget(),
+                                            # drop_sessions(name), audit(action, detail) as for a page;
+                                            # body: bytes, or a dict sent as JSON; None = not mine (404)
   def on_event(store, user, action, detail) -> None   # an audit event (sign-in, admin action), with the
                                             # usage store of the server (bin/usage.py, bin/pg_usage.py)
+  def on_call(store, call) -> None          # a tool call, after it is counted: call = {user, tool, projects,
+                                            # ok, seconds, arg}. It must only queue: the core runs it
+                                            # on a thread of its own and waits at most 50 ms for it
+  def metrics() -> list[tuple]               # more lines for /metrics (add-on `metrics`):
+                                            # (name, kind, help, value, labels or None)
 
 A plugin's pages under /admin (TABS and `page`, below) work for any plugin, not only the access plugin. A
 tab may name a fourth field, the label of the tab it follows (else it goes before "How to"). `req` of a
@@ -56,6 +64,20 @@ that defines both functions itself counts, one that imports them does not):
 
 When the webhook URLs are this server, ki-http calls these functions in-process, not over HTTP;
 `/local/permissions` answers only this server.
+
+Single sign-on (docs/sso.md; the plugin `contrib/users` does OpenID Connect). An access plugin that defines
+these gets a "Sign in with <label>" button on both sign-in pages, and ki-http answers `/sso/start` and
+`/sso/callback`. The plugin owns the protocol with the provider; ki-http owns the cookie that binds the
+sign-in to the browser, the admin session and the end of the browser sign-in of an agent:
+
+  def sso_info(core) -> {"label": "Okta", "password": True} or None   # None: SSO is off; password False:
+                                     # the pages hide the password form (a key still works there)
+  def sso_start(req, core) -> (url, browser)     # req: purpose ("page" | "agent"), txn, ip. url: the
+                                     # provider's address; browser: a random value ki-http puts in a cookie
+  def sso_finish(req, core) -> dict  # req: query, browser (the cookie value), ip, forget (call it when the
+                                     # sign-in changed someone's rights: cached verdicts go). -> {"token", "user",
+                                     # "purpose", "txn"}, or {"error", "purpose", "txn"}. The token is one
+                                     # the plugin's permission webhook accepts
 
 It may bring pages to `/admin` as well (the plugin `contrib/users` does: users, rights, tokens):
 
@@ -83,9 +105,11 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import queue
 import re
 import sys
 import threading
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import paths  # noqa: E402
@@ -284,10 +308,95 @@ def emit_event(store, user: str, action: str, detail: str = "") -> None:
             sys.stderr.write(f"ki: plugin {getattr(mod, 'NAME', '?')} event failed: {type(e).__name__}: {e}\n")
 
 
+CALL_WAIT = 0.05      # seconds a tool request waits for one on_call listener before it goes on
+CALL_QUEUE = 1000     # calls that wait for a slow listener; more are dropped (and counted)
+
+
+class _CallRunner:
+    """One thread per on_call listener. The request hands the call over and waits at most CALL_WAIT for it:
+    a quick listener (the contract: it only queues) is done before the request goes on, so nothing changes
+    for it; a stuck one costs one request CALL_WAIT once, then the calls queue up behind it without a wait,
+    and past CALL_QUEUE they are dropped."""
+
+    def __init__(self, mod):
+        self.mod, self.name = mod, getattr(mod, "NAME", "?")
+        self.q: queue.Queue = queue.Queue(maxsize=CALL_QUEUE)
+        self.busy_since = 0.0     # monotonic start of the call the thread runs now, 0 when idle
+        self.dropped = 0
+        threading.Thread(target=self._run, name=f"ki-on-call-{self.name}", daemon=True).start()
+
+    def _run(self) -> None:
+        while True:
+            store, call, done = self.q.get()
+            self.busy_since = time.monotonic()
+            try:
+                self.mod.on_call(store, call)
+            except BaseException as e:  # noqa: BLE001 — a SystemExit in a plugin must not end this thread
+                sys.stderr.write(f"ki: plugin {self.name} call hook failed: {type(e).__name__}: {e}\n")
+            finally:
+                self.busy_since = 0.0
+                done.set()
+
+    def offer(self, store, call: dict) -> None:
+        stuck = self.busy_since and time.monotonic() - self.busy_since > CALL_WAIT
+        done = threading.Event()
+        try:
+            self.q.put_nowait((store, call, done))
+        except queue.Full:
+            self.dropped += 1
+            if self.dropped in (1, 100, 10000):
+                sys.stderr.write(f"ki: plugin {self.name} is too slow for its calls: {self.dropped} dropped\n")
+            return
+        if not stuck:
+            done.wait(CALL_WAIT)
+
+
+_RUNNERS: dict[int, _CallRunner] = {}
+_RUNNERS_LOCK = threading.Lock()
+
+
+def emit_call(store, call: dict) -> None:
+    """A counted tool call to every plugin that listens (on_call). A broken listener never breaks the call,
+    and a slow or stuck one never holds it (at most CALL_WAIT once): see _CallRunner."""
+    for mod in hooks("on_call"):
+        with _RUNNERS_LOCK:
+            runner = _RUNNERS.get(id(mod))
+            if runner is None or runner.mod is not mod:
+                runner = _RUNNERS[id(mod)] = _CallRunner(mod)
+        runner.offer(store, call)
+
+
+def metric_lines() -> list[tuple]:
+    """(name, kind, help, value, labels) of every active plugin's `metrics()`, for the /metrics page."""
+    out: list[tuple] = []
+    for mod in hooks("metrics"):
+        try:
+            out += list(mod.metrics() or [])
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write(f"ki: plugin {getattr(mod, 'NAME', '?')} metrics failed: {type(e).__name__}: {e}\n")
+    return out
+
+
+# True in a process whose stdout is a protocol channel (ki-mcp speaks MCP over stdio): a plugin must not
+# print there.
+STDIO_PROTOCOL = False
+
+
+def route_matches(routes, path: str) -> bool:
+    """A path in ROUTES, or under an entry that ends in "/*" (the entry without the star is not under it)."""
+    for route in routes or []:
+        if route.endswith("/*"):
+            if path.startswith(route[:-1]) and len(path) > len(route) - 1:
+                return True
+        elif path == route:
+            return True
+    return False
+
+
 def http_route(path: str):
     """The active plugin that answers this HTTP path (ROUTES), or None."""
     for mod in hooks("ROUTES"):
-        if path in (getattr(mod, "ROUTES", None) or []) and callable(getattr(mod, "http", None)):
+        if route_matches(getattr(mod, "ROUTES", None), path) and callable(getattr(mod, "http", None)):
             return mod
     return None
 

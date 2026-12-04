@@ -6,7 +6,7 @@
 # clusters + renders the full graph.html, and (re)indexes docs into qmd.
 #
 # Usage: bin/ki build | update | graph | docs | label | status | coverage | qmd-backend | add <path|url> [name] |
-#        remove <name> | sync | clean | --version
+#        remove <name> | sync | host-access [show] | clean | --version
 set -euo pipefail
 # The old KB_* names still work: a KB_X that is set, with KI_X not set, becomes KI_X (bin/ki_env.py does the same in Python).
 for _v in $(compgen -e KB_ || true); do _n="KI_${_v#KB_}"; [ -n "${!_n+x}" ] || export "$_n=${!_v}"; done
@@ -1415,6 +1415,12 @@ project_sync() {
     done <"$gone"
     rm -f -- "$gone"
   fi
+  # Access from the git host (KI_HOST_ACCESS=on): ask the hosts who may read each synced repository. A
+  # failure keeps the last good answers (bin/host_access.py) and does not fail the sync.
+  local _ha="${KI_HOST_ACCESS:-off}"; case "${_ha,,}" in
+    on|1|true|yes) "$PG_PY" "$KI/bin/host_access.py" run "$CFG" "$SYNCED" \
+                     || echo "  WARNING: the host access run failed for some projects; they keep their last good answer" >&2 ;;
+  esac
   [ "$rc" -ne 0 ] || [ "${SYNC_IN_UPDATE:-0}" = 1 ] || echo "synced $SYNCED; run \`ki update\` to index the changes"
   exit "$rc"
 }
@@ -1488,7 +1494,11 @@ case "${1:-build}" in
   add)    take_build_lock; project_add "${2:-}" "${3:-}" ;;
   remove) take_build_lock; project_remove "${2:-}" ;;
   sync)   take_build_lock; project_sync ;;
+  host-access) [ -f "$CFG" ] || { echo "error: $CFG not found" >&2; exit 1; }
+          if [ "${2:-}" = show ]; then exec "$PG_PY" "$KI/bin/host_access.py" show; fi
+          exec "$PG_PY" "$KI/bin/host_access.py" run "$CFG" "$SYNCED" ;;
   clean)  take_build_lock; ki_clean ;;
   license) shift; "$PG_PY" "$KI/bin/license.py" "$@" ;;   # set <key> | show | clear | personal "<name>"
-  *) echo "usage: ki {build|graph|docs|update|label|status|coverage|open|vendor|qmd-backend|addon|license|add|remove|sync|clean|--version}"; exit 1 ;;
+  privacy) shift; "$PG_PY" "$KI/bin/privacy.py" "$@" ;;   # retention | prune | export --user <n> | erase --user <n> [--account] [--force]
+  *) echo "usage: ki {build|graph|docs|update|label|status|coverage|open|vendor|qmd-backend|addon|license|privacy|add|remove|sync|host-access|clean|--version}"; exit 1 ;;
 esac

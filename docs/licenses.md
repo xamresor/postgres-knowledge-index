@@ -4,7 +4,7 @@ The core of Knowledge Index is free software (AGPL-3.0-or-later). Four add-ons a
 needs them to work with the KI: `code-grep`, `docs-text`, `code-mode` and `tool-multicall`. They are free for
 anyone, companies too, and need no key.
 
-Eight add-ons are optional. Their code is in `addons/`, under the Business Source License 1.1 (`addons/LICENSE`).
+Nine add-ons are optional. Their code is in `addons/`, under the Business Source License 1.1 (`addons/LICENSE`).
 They are free for personal and non-commercial use; a company that uses them in its work needs a license:
 
 - `scip`: precise calls, references and implements edges from SCIP indexes.
@@ -14,6 +14,7 @@ They are free for personal and non-commercial use; a company that uses them in i
 - `fast-routes`: `graph_routes` on a Rust core, 2-3x faster.
 - `co-change`: files that change together, from git history.
 - `api-breaking`: fields and routes a backend diff removes that a frontend still uses.
+- `triage`: a stack trace, a Sentry issue or a ticket mapped to methods, routes and screens, without the code.
 - `review`: the `ki-review` command.
 
 The licenses are given by SIA Mariman, registration no. 40203317803, Latgales iela 315-31, Rīga, Latvia. Payment

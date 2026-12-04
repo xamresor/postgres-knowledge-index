@@ -32,13 +32,19 @@ const DESCRIPTIONS: Record<string, string> = {
   'pricing.md': 'Knowledge Index is free for personal use. A company pays EUR 15 per seat per month, or EUR 150 per seat per year, for the optional add-ons.',
   'tools.md': 'The MCP tools of Knowledge Index: contracts between frontend and API, graph explain, impact analysis, routes, code search, docs search, and the add-ons.',
   'docker.md': 'Run Knowledge Index as a Docker stack: Postgres with pgvector, the embedding server and the MCP server. Update, back up and check it.',
+  'kubernetes.md': 'Run Knowledge Index on Kubernetes with the Helm chart: several server replicas, a build CronJob, external Postgres with pgvector.',
+  'backup.md': 'Back up and restore Knowledge Index: what to keep (Postgres, keys, a few files), what to rebuild, and a tested restore.',
   'configuration.md': 'Configure Knowledge Index: projects, code hosts (GitHub, GitLab, Bitbucket, Gitea), languages, SCIP indexers, access and environment variables.',
   'licenses.md': 'How Knowledge Index is licensed: an AGPL core, paid add-ons under the BSL, free personal use, and how a license key works.',
+  'triage.md': 'Triage a stack trace, a Sentry issue or a ticket without the code: the methods, routes, controllers, tables and screens it touches.',
   'design.md': 'How Knowledge Index works inside and how it compares with Sourcegraph, Zoekt, CodeQL, Glean and RAG tools.',
   'feedback.md': 'Send feedback about Knowledge Index: a bug, a missing feature or a question.',
   'terms.md': 'Terms of the commercial license for the paid add-ons of Knowledge Index.',
+  'privacy-retention.md': 'How long a Knowledge Index server keeps records about people, the GDPR export and erase of one person, and the audit export to a SIEM.',
   'privacy.md': 'What personal data the Knowledge Index site and license server handle, and why.',
   'refunds.md': 'Refund policy for Knowledge Index licenses: a full refund within 14 days of the first payment.',
+  'security.md': 'Security and data flow of Knowledge Index: what it stores, what leaves your server, sign-in, audit, signed images, and short questionnaire answers.',
+  'dpa.md': 'A draft Data Processing Agreement for Knowledge Index, and when a self-hosted install needs one.',
 }
 const NOINDEX = new Set(['account.md'])
 
@@ -129,6 +135,7 @@ export default defineConfig({
         { text: 'Tools and add-ons', link: '/tools' },
         { text: 'Licenses and add-ons', link: '/licenses' },
         { text: 'Data dictionary', link: '/data-dictionary' },
+        { text: 'Triage: errors and tickets', link: '/triage' },
       ] },
       { text: 'Installation', items: [
         { text: 'Install and configure', link: '/install' },
@@ -140,9 +147,13 @@ export default defineConfig({
       { text: 'Shared server', items: [
         { text: 'The shared server', link: '/server' },
         { text: 'Docker', link: '/docker' },
+        { text: 'Kubernetes', link: '/kubernetes' },
+        { text: 'Backup and restore', link: '/backup' },
         { text: 'Postgres mode', link: '/postgres' },
         { text: 'Vector key', link: '/vector-key' },
+        { text: 'Retention and SIEM export', link: '/privacy-retention' },
         { text: 'Access protocol', link: '/access-protocol' },
+        { text: 'Security and data flow', link: '/security' },
       ] },
       { text: 'Writing docs', items: [
         { text: 'Documentation guide', link: '/documentation-guide' },
@@ -151,6 +162,7 @@ export default defineConfig({
         { text: 'Terms and conditions', link: '/terms' },
         { text: 'Refund policy', link: '/refunds' },
         { text: 'Privacy policy', link: '/privacy' },
+        { text: 'Data processing (draft)', link: '/dpa' },
       ] },
       { text: 'Appendix', items: [
         { text: 'Design and roadmap', link: '/design' },

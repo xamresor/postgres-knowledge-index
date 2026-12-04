@@ -112,9 +112,7 @@ def _shared_lines(user: str, day: str, add: int) -> int:
         return local
     try:
         import pg_state
-        k = f"code_lines:{user}:{day}"
-        total = int(pg_state.kv_get(k) or 0) + add
-        pg_state.kv_set(k, str(total))
+        total = pg_state.kv_add(f"code_lines:{user}:{day}", add)   # one atomic add over all replicas
         return max(total, local)
     except Exception:  # noqa: BLE001 — the database down: the count of this process
         return local
@@ -159,22 +157,55 @@ def charge(files: dict[str, int], now: float | None = None) -> None:
               f"(alert above {limit}; code_files_alert_per_hour)")
 
 
+ALERTS_KEY = "code_alerts"
+
+
+@contextlib.contextmanager
+def alerts_locked():
+    """Hold the lock of `<data>/logs/code-alerts.log` (a file next to it) for the block: an alert written
+    while bin/privacy.py rewrites the file (retention, erase) waits instead of getting lost."""
+    import fcntl
+    folder = os.path.join(str(paths.data_home()), "logs")
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "code-alerts.lock"), "a", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def change_pg_alerts(change) -> None:
+    """Postgres: replace the alert list of state_kv with `change(list)` in one transaction that locks the row,
+    so two writers (an alert and a privacy rewrite, or two replicas) never lose each other's lines."""
+    import pg_state
+    with pg_state.session() as db, db.transaction():
+        db.execute("INSERT INTO state_kv (key, value) VALUES (%s, '[]') ON CONFLICT DO NOTHING", (ALERTS_KEY,))
+        raw = db.execute("SELECT value FROM state_kv WHERE key = %s FOR UPDATE", (ALERTS_KEY,)).fetchone()[0]
+        try:
+            old = json.loads(raw or "[]")
+        except ValueError:
+            old = []
+        new = change(old if isinstance(old, list) else [])
+        if new != old:
+            db.execute("UPDATE state_kv SET value = %s, updated_at = now() WHERE key = %s",
+                       (json.dumps(new), ALERTS_KEY))
+
+
 def alert(message: str) -> None:
     line = time.strftime("%Y-%m-%d %H:%M:%S ", time.gmtime()) + message
     sys.stderr.write(f"{line}\n")
     sys.stderr.flush()
     try:
-        folder = os.path.join(str(paths.data_home()), "logs")
-        os.makedirs(folder, exist_ok=True)
-        with open(os.path.join(folder, "code-alerts.log"), "a", encoding="utf-8") as f:
-            f.write(line + "\n")
+        with alerts_locked():
+            folder = os.path.join(str(paths.data_home()), "logs")
+            with open(os.path.join(folder, "code-alerts.log"), "a", encoding="utf-8") as f:
+                f.write(line + "\n")
     except OSError:
         pass
     if _pg():
         with contextlib.suppress(Exception):
-            import pg_state
-            last = json.loads(pg_state.kv_get("code_alerts") or "[]")[-49:]
-            pg_state.kv_set("code_alerts", json.dumps(last + [line]))
+            change_pg_alerts(lambda last: last[-49:] + [line])
 
 
 def recent_alerts() -> list[str]:
@@ -182,7 +213,7 @@ def recent_alerts() -> list[str]:
     if _pg():
         with contextlib.suppress(Exception):
             import pg_state
-            return json.loads(pg_state.kv_get("code_alerts") or "[]")
+            return json.loads(pg_state.kv_get(ALERTS_KEY) or "[]")
     try:
         with open(os.path.join(str(paths.data_home()), "logs", "code-alerts.log"), encoding="utf-8") as f:
             return [x.rstrip("\n") for x in f.readlines()[-50:]]

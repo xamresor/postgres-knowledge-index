@@ -271,6 +271,33 @@ def kv_set(key: str, value: str) -> None:
                    "DO UPDATE SET value = EXCLUDED.value, updated_at = now()", (key, value))
 
 
+def kv_take(key: str) -> str | None:
+    """Read and delete a value in one statement -> the value, or None. Of several processes that take the
+    same key at the same moment, only one gets it (the SSO sign-ins in progress, contrib/users/sso.py)."""
+    with session() as db:
+        row = db.execute("DELETE FROM state_kv WHERE key = %s RETURNING value", (key,)).fetchone()
+    return row[0] if row else None
+
+
+def kv_prune(prefix: str, seconds: float) -> int:
+    """Delete the values under `prefix` not written for `seconds` -> how many went."""
+    like = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    with session() as db:
+        return db.execute("DELETE FROM state_kv WHERE key LIKE %s AND updated_at < now() - make_interval(secs => %s)",
+                          (like, float(seconds))).rowcount
+
+
+def kv_add(key: str, n: int) -> int:
+    """Add `n` to an integer value (a missing key counts as 0) in one statement -> the new total. Several
+    server processes (replicas) may add at the same moment: a read, then a write, would lose an add."""
+    with session() as db:
+        row = db.execute(
+            "INSERT INTO state_kv (key, value) VALUES (%s, %s::bigint::text) ON CONFLICT (key) "
+            "DO UPDATE SET value = (state_kv.value::bigint + EXCLUDED.value::bigint)::text, updated_at = now() "
+            "RETURNING value", (key, str(int(n)))).fetchone()
+    return int(row[0])
+
+
 def sizes() -> list[tuple[str, int]]:
     """Bytes on disk per table group of the schema (pg_total_relation_size: data, indexes, TOAST):
     the graph, the server state, and every other table by its own name."""
@@ -446,6 +473,9 @@ def import_files(data: str, config: str, out=sys.stdout, again: bool = False) ->
                 for name, rec in pg_users.upgrade(u["users"]).items():
                     n += db.execute("INSERT INTO users VALUES (%s, %s) ON CONFLICT DO NOTHING",
                                     (name, Jsonb(rec))).rowcount
+                if isinstance(u.get("groups"), dict) and u["groups"]:   # SCIM groups (contrib/users/scim.py)
+                    n += db.execute("INSERT INTO state_kv (key, value) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                                    (pg_users.GROUPS_KEY, json.dumps(u["groups"], sort_keys=True))).rowcount
                 if n:
                     bump(db, "users")
             done["users.json"] = f"{n} users"

@@ -6,18 +6,22 @@ commercial license, issued to one named company or person, per seat. Each versio
 four years after its release.
 
 - `scip`: precise `calls`, `references` and `implements` edges from SCIP indexes, at each `ki update`.
-- `audit`: the Audit tab of the admin pages: sign-ins, admin actions, every tool call with user and argument.
+- `audit`: the Audit tab of the admin pages: sign-ins, admin actions, every tool call with user and argument; their
+  export to a SIEM (syslog, HTTP, stdout; `docs/privacy-retention.md`).
 - `metrics`: `GET /metrics` for Prometheus, Grafana or PMM.
 - `datadict`: the meaning of each table from `datadict/<project>.toml`, in `search`, `graph_explain`, `problems`.
 - `fast-routes`: `graph_routes` on rustworkx, 2-3x faster.
 - `co-change`: files that change together, from git history (`co_change`, `co_change_gaps`).
 - `api-breaking`: response and request fields and routes a backend diff removes that a frontend still uses.
 - `review`: `ki-review`, the review context of a branch as a pull-request comment.
+- `triage`: a stack trace, error text or Sentry issue (`triage_error`) and a ticket text or Jira key
+  (`triage_ticket`) mapped onto methods, routes, controllers, tables and frontend screens, for people and agents
+  without the code (`docs/triage.md`).
 
 The first five ship with the KI: the core finds them here (`bin/plugins.py`, SHIPPED) and switches them by name,
 `ki addon install <name>` or the Settings page of `/admin`. The core keeps only generic hooks that they fill: a
 build step on the graph, extra lines in an answer, an HTTP route, an admin tab, an audit event listener, an engine
-for `graph_routes` (the list is in `bin/plugins.py`). Switch `co-change` or `api-breaking` on with
+for `graph_routes` (the list is in `bin/plugins.py`). Switch `co-change`, `api-breaking` or `triage` on with
 `ki addon install /opt/ki/addons/<name>`, then restart the KI server.
 
 ## License check

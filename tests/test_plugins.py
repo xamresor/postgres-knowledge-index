@@ -111,5 +111,50 @@ class Plugins(unittest.TestCase):
         self.assertIn("hello", p.stdout)
 
 
+
+class CallHooks(unittest.TestCase):
+    """emit_call runs in the tool request: a stuck on_call listener must not hold the request."""
+
+    def test_a_stuck_listener_does_not_block_the_call_and_a_quick_one_still_sees_it_at_once(self):
+        import time
+        import types
+        from unittest import mock
+        import plugins
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        seen = []
+        stuck = types.SimpleNamespace(NAME="stuck", on_call=lambda store, call: gate.wait(30))
+        quick = types.SimpleNamespace(NAME="quick", on_call=lambda store, call: seen.append(call["n"]))
+        with mock.patch.object(plugins, "hooks", lambda attr: [stuck, quick]):
+            start = time.monotonic()
+            for n in range(40):
+                plugins.emit_call("usage", {"n": n})
+            took = time.monotonic() - start
+            self.assertEqual(seen, list(range(40)))          # the quick listener got each call before return
+        self.assertLess(took, 1.0)
+
+
+    def test_a_listener_that_exits_keeps_getting_calls(self):
+        import time
+        import types
+        from unittest import mock
+        import plugins
+        seen = []
+
+        def on_call(store, call):
+            if call["n"] == 0:
+                raise SystemExit(3)
+            seen.append(call["n"])
+
+        mod = types.SimpleNamespace(NAME="exits", on_call=on_call)
+        with mock.patch.object(plugins, "hooks", lambda attr: [mod]):
+            for n in range(3):
+                plugins.emit_call("usage", {"n": n})
+            deadline = time.monotonic() + 2
+            while seen != [1, 2] and time.monotonic() < deadline:
+                time.sleep(0.01)
+        self.assertEqual(seen, [1, 2])
+
+
 if __name__ == "__main__":
     unittest.main()

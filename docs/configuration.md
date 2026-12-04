@@ -169,22 +169,29 @@ The user name git gives with the token over HTTPS, per host:
 The listing sends every Bitbucket token as `Authorization: Bearer`: Atlassian accepts an API token that
 way too, so the account e-mail of the Basic form is not needed.
 
-**For access rules later.** Each entry of `synced-projects.json` also records `host`, `path` (the full
-repository path, `acme/api`) and `visibility` (`public`, `private`, `internal`).
+**Access from the git host.** Each entry of `synced-projects.json` also records `host`, `path` (the full
+repository path, `acme/api`) and `visibility` (`public`, `private`, `internal`). With `KI_HOST_ACCESS=on`, the
+people who may read a repository on the host see its project in the KI ([the shared server](server.md#access-from-the-git-host)).
 
 | Variable | Default | Description |
 |---|---|---|
 | `KI_GITHUB_TOKEN` / `KI_GITLAB_TOKEN` / `KI_BITBUCKET_TOKEN` / `KI_GITEA_TOKEN` | — | The token of a source (or the variable its `token_env` names). Give it read access only: it must list the repositories and read their code. GitHub: a fine-grained token with Contents and Metadata read. GitLab: `read_api` and `read_repository`. Bitbucket and Gitea: read access to the repositories (the names of the permissions differ between versions; see the host's own page). |
 | `KI_BITBUCKET_USER` | — | The git user name for a Bitbucket personal token (or the variable a source's `user_env` names). Not a secret, but it lives in the environment next to the token, not in the config. |
 | `KI_SYNC_INTERVAL` | `3600` | Seconds between two syncs that `ki-refresh` and `ki update` run (`logs/sync.stamp` holds the time of the last try). `0` = every tick, `off` = never; `ki sync` by hand works always. The output of the last one is in `logs/sync.log`. |
-| `KI_SYNC_TIMEOUT` | `30` | Seconds one API request may take. |
+| `KI_SYNC_TIMEOUT` | `30` | Seconds one API request may take (also for the host access run). |
+| `KI_HOST_ACCESS` | `off` | `on`: a synced project opens to the people who may read its repository on the host ([access from the git host](server.md#access-from-the-git-host)). Needs the users plugin (`contrib/users`). The tokens need more rights than for the listing; see that section. |
+| `KI_HOST_ACCESS_MODE` | `union` | `union`: the projects an admin gives plus the ones the host gives. `host-only`: a synced project needs both; a hand-written project needs the admin's grant only. A project is synced when the snapshot or `synced-projects.json` names it; when that list cannot be read, every project needs a host grant (a missing file means nothing was synced yet). Any other value counts as `host-only`. |
+| `KI_HOST_ACCESS_INTERVAL` | `900` | Seconds between two runs on the `ki-refresh` tick (`logs/host-access.stamp`; `0` = every tick). `ki sync`, `ki host-access` and "Sync now" run at once. The output of the last tick run is in `logs/host-access.log`. |
+| `KI_HOST_ACCESS_STALE_HOURS` | `24` | A project whose host gave no good answer for this long gives no host grant, and the Users tab shows it in red. Hand grants stay. |
+| `KI_HOST_ACCESS_MAX_WAIT` | `60` | The longest rate-limit wait (seconds, from `Retry-After` or `X-RateLimit-Reset`) that a run sits out before it asks again, up to 3 times per request. A longer one fails the project, which keeps its last good answer. |
+| `KI_HOST_ACCESS_EMAILS` | `gitlab,bitbucket` | The hosts whose member e-mail addresses match a KI user name. `none` = logins only. Add `gitea` only when your Gitea confirms addresses. GitHub gives none. |
 
 ## Where files live
 
 | Variable | Default | Description |
 |---|---|---|
 | `KI_HOME` | — | One folder for data and config together, e.g. `/srv/ki`. Overrides the two below. |
-| `KI_DATA` | `~/.local/share/knowledge-index` (a checkout: the checkout) | Built graphs and indexes, the build cache (`cache/`: per-project graphs, git mirrors), logs, counters, add-on state, the project list of `ki sync` (`synced-projects.json`). No copy of a project's code or docs: the temporary build folders `.build-src/` and `.build-docs/` are removed at the end of each build. |
+| `KI_DATA` | `~/.local/share/knowledge-index` (a checkout: the checkout) | Built graphs and indexes, the build cache (`cache/`: per-project graphs, git mirrors), logs, counters, add-on state, the project list of `ki sync` (`synced-projects.json`), the snapshot of access from the git host (`host-access.json`). No copy of a project's code or docs: the temporary build folders `.build-src/` and `.build-docs/` are removed at the end of each build. |
 | `KI_CONFIG` | `~/.config/knowledge-index` (a checkout: the checkout) | `ki.projects.toml`, `ki.hubs.txt`, `admins.txt`, `settings.json`. |
 | `KI_COLLECTION` | `ki` | Prefix of the docs search collections (`ki-<project>`). |
 | `KI_SELF_DOCS_NAME` | `ki` | Project name for a checkout's own `docs/` folder. |
@@ -260,8 +267,27 @@ repository path, `acme/api`) and `visibility` (`public`, `private`, `internal`).
 | `KI_SCIP_TYPESCRIPT` | `scip-typescript index --no-progress-bar` when `scip-typescript` is on the `PATH` | Command of the TypeScript and JavaScript SCIP indexer, the whole command line. The step adds the folders that hold a `tsconfig.json`, or `--infer-tsconfig`. |
 | `KI_SCIP_PYTHON` | `scip-python index . --quiet` when `scip-python` is on the `PATH` | Command of the Python SCIP indexer, the whole command line. Without `pip3` or `pip` on the `PATH` the step adds `--environment` with an empty package list. |
 | `KI_SCIP_GO` | `scip-go` on the `PATH` | Command of the Go SCIP indexer. It runs only when the project root has `go.mod`. |
+| `KI_SENTRY_URL` | — | `triage` add-on: the Sentry server, e.g. `https://sentry.io` or your own. `triage_error` with `sentry` reads the latest event of an issue from `<url>/api/0/issues/<id>/events/latest/`. The request always goes here, whatever host an issue URL names ([triage](triage.md)). One lookup has 15 seconds in all, across every request it makes. It must be `https://`; `http://` only for `localhost`, `127.0.0.1` or `::1`, on purpose: a Sentry on your own machine for local development. |
+| `KI_SENTRY_ORG` | — | `triage` add-on: the Sentry organization (slug) that a bare `sentry:<project>` entry of `KI_TRIAGE_PROJECTS` means. Without it every Sentry entry must name its organization. |
+| `KI_SENTRY_TOKEN` | — | `triage` add-on: a Sentry auth token that may read events (`event:read`), sent as a bearer token. |
+| `KI_JIRA_URL` | — | `triage` add-on: the Jira server, e.g. `https://acme.atlassian.net`. `triage_ticket` with `jira` reads the summary, description, components and labels of an issue ([triage](triage.md)). It must be `https://`; `http://` only for `localhost`, `127.0.0.1` or `::1`. |
+| `KI_JIRA_TOKEN` | — | `triage` add-on: `email:api-token` for Jira Cloud (sent as basic auth), or a personal access token for Jira Data Center and Server (sent as a bearer token). |
+| `KI_TRIAGE_PROJECTS` | — | `triage` add-on: which KI projects hold the code of each Sentry project (by organization and project slug) and Jira project (by key), e.g. `sentry:acme/shop-web=web,api; jira:SHOP=api`. One project slug can exist in several Sentry organizations, so a Sentry entry names its organization; a bare `sentry:shop-web` works only with `KI_SENTRY_ORG` set. A caller limited to some projects may fetch a Sentry or Jira issue only through this map, and only an issue whose organization and project map to one of the caller's projects; any other issue answers as missing. Without the map only callers who see every project may fetch. Pasted text works for everyone ([triage](triage.md#sentry-and-jira)). |
 | `KI_GRAPH_OUT` | `data` | The default of `graph_out` for projects that do not set it: `data` or `project`. |
 | `KI_SCIP_TIMEOUT` | `600` | Seconds one SCIP indexer run may take. |
+| `KI_AUDIT_SINKS` | — | `audit` add-on: where each audit event and tool call goes as one JSON line, comma-separated: `syslog`, `http`, `stdout`. Empty = no export ([SIEM export](privacy-retention.md#siem-export)). |
+| `KI_AUDIT_SYSLOG` | `udp://127.0.0.1:514` | The syslog receiver: `udp://host:port`, `tcp://host:port` or `tls://host:port` (RFC 5424). |
+| `KI_AUDIT_SYSLOG_CA` | system CAs | TLS only: a PEM file with the CA of the receiver. |
+| `KI_AUDIT_SYSLOG_FRAMING` | `octet` | TCP and TLS: `octet` (octet counting, RFC 6587) or `lf` (one message per line). |
+| `KI_AUDIT_SYSLOG_FACILITY` | `13` | Syslog facility number (13 = log audit). |
+| `KI_AUDIT_HTTP_URL` | — | The HTTP receiver; records go in POST batches. Give the final address: a redirect is not followed (the token would go along), it counts as a failed send. |
+| `KI_AUDIT_HTTP_TOKEN` / `KI_AUDIT_HTTP_SCHEME` | — / `Bearer` | Sent as `Authorization: <scheme> <token>`. Splunk HEC: `Splunk`; Elastic API key: `ApiKey`. |
+| `KI_AUDIT_HTTP_FORMAT` | `ndjson` | `ndjson` (one object per line), `splunk` (HEC event envelopes), `elastic` (the `_bulk` API; records the answer gives 429 or 5xx are sent again, an answer without a status for every record sends the whole batch again). |
+| `KI_AUDIT_HTTP_BATCH` / `KI_AUDIT_HTTP_FLUSH` | `100` / `2` | Records per POST, and seconds a batch waits to fill. |
+| `KI_AUDIT_TIMEOUT` | `5` | Seconds of one send (syslog connect, HTTP request). |
+| `KI_AUDIT_QUEUE` | `10000` | Records that wait per sink while the receiver is slow or down; more are dropped and counted. |
+| `KI_AUDIT_ARGS` | `on` | `off` leaves the argument of a tool call out of the export. |
+| `KI_AUDIT_HOST` | the host name | The `host` field of each record. |
 
 ## Settings an admin changes at run time: `settings.json`
 
@@ -273,6 +299,8 @@ the registry: each setting with its choices, default, description and env variab
 | Key | Env variable | Default | Choices |
 |---|---|---|---|
 | `contracts` | `KI_CONTRACTS` | `all` | `all`, `own` ([who sees the contracts](server.md#who-sees-the-contracts)) |
+| `retention_days` | `KI_RETENTION_DAYS` | `90` | a whole number of days, at least `1`; `0` keeps forever. Tool calls, audit events, code reading alerts and used OAuth refresh tokens older than this are deleted at the start and once an hour ([retention](privacy-retention.md)) |
+| `retention_args_days` | `KI_RETENTION_ARGS_DAYS` | `0` | a whole number of days, at least `1`; `0` = off. After it the argument of a tool call is blanked; the call and its counts stay |
 
 ## The shared server (`ki-http`)
 
@@ -292,19 +320,36 @@ the registry: each setting with its choices, default, description and env variab
 | `KI_OAUTH` | `on` | `off` turns the browser sign-in of MCP clients off: ready tokens only. The admin pages stay. |
 | `KI_OAUTH_TOKEN_TTL` | `28800` | Lifetime of an access token of the browser sign-in, seconds; `expires_in` says the same. A refresh gives a new one while the login webhook's token behind it lives. The tokens are kept in `<data>/logs/oauth-tokens.json`, sealed with the token of the client: a restart asks nobody to sign in again, and the file alone signs nobody in. |
 | `KI_OAUTH_REUSE` | `revoke` | What a used refresh token that comes again does: `revoke` ends every token of that sign-in, `log` only writes the audit line. |
-| `KI_OAUTH_SPENT_DAYS` | `90` | Days the server remembers a used refresh token. |
+| `KI_OAUTH_SPENT_DAYS` | `90` | Days the server remembers a used refresh token; a shorter `KI_RETENTION_DAYS` wins. |
 | `KI_OAUTH_SEAL_KEY` | — | Optional second key of the seal of the token file. Keep it outside the data folder and its backups. A change ends every browser sign-in. |
 | `KI_OAUTH_REFRESH_DAYS` | `0` | Days after which a refresh token of the browser sign-in ends; `0` = no end. |
 | `KI_SIGNIN_IDLE_DAYS` | `0` | Users plugin: days without a request after which a sign-in token of an agent ends; `0` = no end. |
+| `KI_SSO_ISSUER` | — | Users plugin: the issuer URL of an OpenID Connect provider. Set, both sign-in pages show "Sign in with …". See [single sign-on](sso.md). |
+| `KI_SSO_CLIENT_ID` / `KI_SSO_CLIENT_SECRET` | — | The client of the KI at the provider. The secret may be empty for a public client (PKCE only). |
+| `KI_SSO_LABEL` | the issuer's host | The button text after "Sign in with". |
+| `KI_SSO_SCOPES` | `openid email profile` | Scopes asked at the provider. |
+| `KI_SSO_EMAIL_DOMAINS` | — (any) | Allowed e-mail domains, split by commas. Also checked for a SCIM user. |
+| `KI_SSO_EMAIL_CLAIM` | `email` | The ID token claim with the e-mail address. `email_verified` vouches only for the `email` claim: another claim's address counts as verified only when it equals it (or with `KI_SSO_TRUST_EMAIL=on`). |
+| `KI_SSO_GROUPS_CLAIM` | `groups` | The ID token claim with the groups; a dotted path works (`realm_access.roles`). |
+| `KI_SSO_GROUPS` | — | The group map, inline: `group=projects[:admin,no-source]` split by `;`. Set (or the file), it gives the rights. |
+| `KI_SSO_GROUPS_FILE` | — | The group map as a TOML file (`[groups."name"]` with `projects`, `admin`, `no_source`). Adds to `KI_SSO_GROUPS`. |
+| `KI_SSO_ONLY` | `off` | `on`: no password sign-in. A key in the password field still works. It holds also when the other SSO settings are wrong. |
+| `KI_SSO_TRUST_EMAIL` | `off` | `on`: an e-mail without `email_verified: true` may link an existing account or make a new one (Microsoft Entra sends no such claim). Off: only a verified e-mail does. See [single sign-on](sso.md#linking-an-existing-account). |
+| `KI_SCIM_TOKEN` | — | Users plugin: the bearer token of SCIM 2.0 at `/scim/v2/` (32 characters or more). Unset: SCIM is off (`404`). |
 | `KI_ADMIN_SESSION_IDLE` | `900` | Seconds without a request after which a session of the admin pages ends (8 hours at most in any case). |
 | `KI_LOGIN_ENV` | `<data>/ki-login.env`, then `<data>/deploy/ki-login.env` | A KEY=VALUE file with `KI_LOGIN_URL` and `KI_HOOK_HEADERS`. |
 | `KI_USAGE_FILE` | `<data>/logs/usage.json` | Base name of the usage database (`usage.sqlite` next to it). |
+| `KI_REBUILD` | `on` | `off`: the Rebuild button of the admin pages starts nothing and says why. For a server replica in Kubernetes, where a CronJob with the build cache does the builds ([Kubernetes](kubernetes.md)). The Helm chart sets it. |
 | `KI_SOURCE_URL` | the public repository | Where users find the source of what they use (AGPL); set it for a changed copy. |
 
 With `KI_DATABASE_URL` set, the clients and tokens of the browser sign-in are rows of the database, and
 several server processes share them. A process re-reads an access token and the client list after 5
 seconds (`PG_RECHECK` in `bin/oauth.py`, no variable): a revoke on one process takes effect on the others
 within that time. See [the shared server](server.md).
+
+`GET /healthz` answers `200 {"ok": true}` on `ki-http` and `ki-api` without a token: the probe of a load
+balancer or of Kubernetes. It asks no webhook and opens no database connection, so a database outage does
+not mark every replica dead at once. `GET /health` of `ki-api` still needs the token.
 
 `bin/pg_state.py import` copies the state files of a data folder into the database once. A second run
 is refused with exit code 4: it would bring back what was deleted in the database since (a user with the

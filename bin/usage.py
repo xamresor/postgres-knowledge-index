@@ -11,8 +11,10 @@ so the last writer won and the others' calls were lost. SQLite in WAL mode takes
 processes safely, and one row per call gives honest medians and p95 per tool and per project set.
 
 The database sits next to the old JSON path (`usage-local.json` -> `usage-local.sqlite`). A JSON file
-found there is imported once as totals (it has no per-call rows) and renamed `*.json.imported`.
-Rows older than USAGE_DAYS are dropped, at the start and once an hour.
+found there is imported once as totals (it has no per-call rows) and renamed `*.json.imported`; the
+retention (bin/privacy.py prune_logs) then deletes that copy, which still names users and arguments.
+Rows older than the retention (bin/privacy.py: KI_RETENTION_DAYS, the Settings page; USAGE_DAYS by default)
+are dropped, at the start and once an hour; past KI_RETENTION_ARGS_DAYS the argument of a row is blanked.
 
 With KI_DATABASE_URL set the rows live in Postgres instead (bin/pg_usage.py), with the same interface.
 """
@@ -27,7 +29,7 @@ import sys
 import threading
 import time
 
-USAGE_DAYS = 90       # rows older than this are dropped
+USAGE_DAYS = 90       # the default retention: rows older than this are dropped (bin/privacy.py)
 USAGE_HOURS = 48      # per-hour counts for the sparklines
 USAGE_TOP_ARGS = 200  # most frequent arguments kept per tool in a snapshot
 RECENT = 200          # durations per tool for the percentiles
@@ -87,14 +89,34 @@ class Usage:
         self._prune()
 
     def _prune(self) -> None:
-        """Drop the rows older than USAGE_DAYS: at the start and then once per PRUNE_EVERY seconds."""
-        cut = time.time() - USAGE_DAYS * 86400
+        """Apply the retention (bin/privacy.py): drop the calls and events older than it, blank the argument
+        of the calls past the argument retention, take the user names and arguments out of old imported
+        totals, and prune the other logs of personal data. At the start and then once per PRUNE_EVERY."""
+        import privacy
+        cut, acut = privacy.cutoff(), privacy.args_cutoff()
         try:
             with self._lock:
-                self.db.execute("DELETE FROM calls WHERE ts < ?", (cut,))
-                self.db.execute("DELETE FROM events WHERE ts < ?", (cut,))
-        except sqlite3.Error as e:
+                # one write transaction: an erase in another process (bin/privacy.py) waits, and this read of
+                # the imported totals cannot be written back over its change
+                self.db.execute("BEGIN IMMEDIATE")
+                try:
+                    if cut is not None:
+                        self.db.execute("DELETE FROM calls WHERE ts < ?", (cut,))
+                        self.db.execute("DELETE FROM events WHERE ts < ?", (cut,))
+                    if acut is not None:
+                        self.db.execute("UPDATE calls SET arg = '' WHERE ts < ? AND arg != ''", (acut,))
+                    for rowid, raw in self.db.execute("SELECT rowid, snapshot FROM legacy").fetchall():
+                        new = privacy.legacy_strip(json.loads(raw))
+                        if new is not None:
+                            self.db.execute("UPDATE legacy SET snapshot = ? WHERE rowid = ?", (json.dumps(new), rowid))
+                    self.db.execute("COMMIT")
+                except BaseException:
+                    self.db.execute("ROLLBACK")
+                    raise
+                self._snap = None
+        except (sqlite3.Error, ValueError) as e:
             _log(f"usage: cannot drop old rows: {e}")
+        privacy.prune_logs()
         self._pruned = time.monotonic()
 
     def _import_json(self, path: str) -> None:
@@ -133,8 +155,19 @@ class Usage:
                 self._snap = None
         except sqlite3.Error as e:
             _log(f"usage: cannot record a call: {e}")
+        self._emit_call(tool, user, project, ok, seconds, args)
         if time.monotonic() - self._pruned > PRUNE_EVERY:
             self._prune()
+
+    def _emit_call(self, tool: str, user: str, project: str, ok: bool, seconds: float, args: dict) -> None:
+        """The call to the plugins that listen (on_call, e.g. the SIEM export of the add-on `audit`).
+        Never fails or slows the call: a listener only queues it."""
+        try:
+            import plugins
+            plugins.emit_call(self, {"user": user, "tool": tool, "projects": project, "ok": bool(ok),
+                                     "seconds": round(seconds, 3), "arg": self.arg_key(args, tool)})
+        except Exception as e:  # noqa: BLE001
+            _log(f"usage: cannot pass on a call: {e}")
 
     def save(self) -> None:
         """Every call is written when it is recorded; kept so callers need not know."""

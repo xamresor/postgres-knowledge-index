@@ -1714,5 +1714,123 @@ class ImportOnce(InSchema, unittest.TestCase):
         self.assertEqual(self.cli()[0], 4)
 
 
+if READY:
+    import test_sso
+else:
+    test_sso = None
+
+
+@SKIP
+class UsersSsoStore(InSchema, _base(test_sso, "StoreSsoTest")):
+    """Single sign-on against the users table: the same answers as the file store."""
+
+
+@SKIP
+class UsersSsoReviewStore(InSchema, _base(test_sso, "ReviewStoreTest")):
+    """Account linking, group denial and SCIM replace rules against the users table."""
+
+
+@SKIP
+class UsersSsoReviewPlugin(InSchema, _base(test_sso, "ReviewPluginTest")):
+    """A failed SCIM PATCH rolls back in Postgres too; SSO-only fails closed."""
+
+
+@SKIP
+class UsersSsoRound3(InSchema, _base(test_sso, "Round3StoreTest")):
+    """Round 3: trusted e-mail for a new account, qualified SCIM paths, the callback under one transaction."""
+
+
+@SKIP
+class UsersSsoHttp(InSchema, _base(test_sso, "HttpSsoTest")):
+    """Both browser sign-ins and SCIM with the users and the SCIM groups in Postgres."""
+    fresh_tables = False
+
+    def test_scim_groups_live_in_the_database(self):
+        with mock.patch.dict(os.environ, {"KI_SCIM_TOKEN": test_sso.SCIM_TOKEN}):
+            status, group = self.scim("POST", "/Groups", {"displayName": "pg-group"})
+            self.assertEqual(status, 201, group)
+            (value,) = [r[0] for r in table("SELECT value FROM state_kv WHERE key = 'users.groups'")]
+            self.assertIn(group["id"], json.loads(value))
+            other = test_sso.users.Store(os.path.join(self._files.name, "unused.json"))   # another process
+            self.assertEqual(other.scim_groups("nobody"), [])
+            self.assertIn(group["id"], other._groups)
+            self.assertFalse(os.path.exists(os.path.join(self._files.name, "unused.json")))
+            self.assertEqual(self.scim("DELETE", f"/Groups/{group['id']}")[0], 204)
+
+
+@SKIP
+class SsoStateAcrossReplicas(InSchema, unittest.TestCase):
+    """A sign-in started on one replica ends on another: the state lives in state_kv and works once."""
+
+    def test_one_replica_starts_another_takes_the_callback_once(self):
+        import urllib.parse
+        sso = test_sso.sso
+        meta = {"issuer": test_sso.ISS, "authorization_endpoint": test_sso.ISS + "/auth",
+                "token_endpoint": test_sso.ISS + "/t", "jwks_uri": test_sso.ISS + "/k"}
+        cfg = {"issuer": test_sso.ISS, "client_id": test_sso.AUD, "redirect_uri": "https://ki.example.com/sso/callback",
+               "scopes": "openid"}
+
+        def replica():
+            return sso.Provider(dict(cfg), fetch=lambda url, data=None, headers=None: (200, json.dumps(meta).encode()),
+                                states=sso.PgStates(pg_state))
+
+        def rows():
+            return table("SELECT key, value FROM state_kv WHERE key LIKE %s", "sso.state:%")
+
+        a, b = replica(), replica()
+        url, browser = a.start("page")
+        state = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))["state"]
+        self.assertEqual(len(rows()), 1)
+        self.assertNotIn(state, json.dumps(rows()))        # the key is a hash of the state
+        self.assertEqual(b.take_state(state, browser)["purpose"], "page")
+        with self.assertRaisesRegex(sso.SSOError, "unknown"):
+            a.take_state(state, browser)
+        a.start("page")                                     # an old one goes at the next start
+        with pg_state.session() as db:
+            db.execute("UPDATE state_kv SET updated_at = now() - interval '1 hour' WHERE key LIKE 'sso.state:%'")
+        a.start("page")
+        self.assertEqual(len(rows()), 1)
+
+    def test_the_plugin_uses_the_shared_states_with_postgres(self):
+        env = {"KI_SSO_ISSUER": test_sso.ISS, "KI_SSO_CLIENT_ID": test_sso.AUD, "KI_PUBLIC_URL": "https://ki.example.com"}
+        with mock.patch.dict(os.environ, env), mock.patch.object(test_sso.users, "mail_config", lambda core=None: {}):
+            self.assertIsInstance(test_sso.users.provider().states, test_sso.sso.PgStates)
+
+
+# ------------------------------------------------------------------------------ several replicas
+@SKIP
+class CodeLinesAcrossReplicas(InSchema, unittest.TestCase):
+    """bin/code_guard.py counts the lines of code a user got today in `state_kv`, so the daily limit holds
+    over every server process (several Kubernetes replicas). The count must be one atomic add: a read, then
+    a write, loses the lines of a process that wrote in between."""
+
+    def test_concurrent_charges_are_all_counted(self):
+        import code_guard
+        threads, each, lines = 8, 25, 3
+        start = threading.Barrier(threads)
+        errors = []
+
+        def one_process():
+            try:
+                start.wait()
+                for _ in range(each):
+                    code_guard._shared_lines("ann", "2026-12-03", lines)
+            except Exception as e:  # noqa: BLE001
+                errors.append(e)
+        ts = [threading.Thread(target=one_process) for _ in range(threads)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(60)
+        self.assertEqual(errors, [])
+        self.assertEqual(pg_state.kv_get("code_lines:ann:2026-12-03"), str(threads * each * lines))
+
+    def test_kv_add_starts_from_zero_and_returns_the_total(self):
+        self.assertEqual(pg_state.kv_add("n", 5), 5)
+        self.assertEqual(pg_state.kv_add("n", 0), 5)
+        self.assertEqual(pg_state.kv_add("n", 2), 7)
+        self.assertEqual(pg_state.kv_get("n"), "7")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -22,7 +22,7 @@ import time
 
 import pg_state
 import usage
-from usage import RECENT, USAGE_DAYS, USAGE_HOURS, USAGE_TOP_ARGS, _add
+from usage import RECENT, USAGE_HOURS, USAGE_TOP_ARGS, _add
 
 WARN_EVERY = 60.0   # seconds between two log lines about rows that could not be written
 
@@ -49,13 +49,29 @@ class PgUsage(usage.Usage):
             db.execute(sql, params)
 
     def _prune(self) -> None:
-        cut = time.time() - USAGE_DAYS * 86400
+        """The retention of bin/privacy.py, as usage.Usage._prune does it in SQLite."""
+        import privacy
+        from psycopg.types.json import Jsonb
+        cut, acut = privacy.cutoff(), privacy.args_cutoff()
         try:
             with pg_state.session() as db, db.transaction():
-                db.execute("DELETE FROM usage_calls WHERE store = %s AND ts < %s", (self.store, cut))
-                db.execute("DELETE FROM usage_events WHERE store = %s AND ts < %s", (self.store, cut))
+                if cut is not None:
+                    db.execute("DELETE FROM usage_calls WHERE store = %s AND ts < %s", (self.store, cut))
+                    db.execute("DELETE FROM usage_events WHERE store = %s AND ts < %s", (self.store, cut))
+                if acut is not None:
+                    db.execute("UPDATE usage_calls SET arg = '' WHERE store = %s AND ts < %s AND arg <> ''",
+                               (self.store, acut))
+                for (snap,) in db.execute("SELECT snapshot FROM usage_legacy WHERE store = %s FOR UPDATE",
+                                          (self.store,)).fetchall():
+                    new = privacy.legacy_strip(snap) if isinstance(snap, dict) else None
+                    if new is not None:
+                        db.execute("UPDATE usage_legacy SET snapshot = %s WHERE store = %s AND snapshot = %s",
+                                   (Jsonb(new), self.store, Jsonb(snap)))
+            with self._lock:
+                self._snap = None
         except Exception as e:  # noqa: BLE001 — pruning is housekeeping, never an error of a call
             self._warn("drop old rows", e)
+        privacy.prune_logs()
         self._pruned = time.monotonic()
 
     def _import_json(self, path: str) -> None:
@@ -82,6 +98,7 @@ class PgUsage(usage.Usage):
                 self._snap = None
         except Exception as e:  # noqa: BLE001 — counting never fails the call it counts
             self._warn("record a call", e)
+        self._emit_call(tool, user, project, ok, seconds, args)
         if time.monotonic() - self._pruned > usage.PRUNE_EVERY:
             self._prune()
 

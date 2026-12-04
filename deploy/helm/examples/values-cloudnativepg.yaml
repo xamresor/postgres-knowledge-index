@@ -1,0 +1,44 @@
+# The chart with a CloudNativePG cluster (cnpg-cluster.yaml in this folder) as its database.
+#   helm upgrade --install ki deploy/helm/knowledge-index -n ki -f deploy/helm/examples/values-cloudnativepg.yaml
+database:
+  existingSecret: ki-db-app        # made by the operator for the Cluster `ki-db`
+  existingSecretKey: uri           # postgresql://ki:...@ki-db-rw.ki:5432/ki
+
+server:
+  mode: http
+  replicas: 3
+  publicUrl: https://ki.example.com
+  trustedProxies: 10.244.0.0/16    # the pod network of your ingress controller
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: ScheduleAnyway
+      labelSelector:
+        matchLabels:
+          app.kubernetes.io/name: knowledge-index
+          app.kubernetes.io/component: server
+
+secrets:
+  # Make it once (python3 -c "import secrets; print(secrets.token_urlsafe(32))"), keep it with the backups.
+  # Better: a Secret of your own (secrets.existingSecret) from your secret store.
+  oauthSealKey: change-me
+
+build:
+  secretEnv:
+    KI_GITHUB_TOKEN: github_pat_change_me
+
+config:
+  projects: |
+    [[source]]
+    host = "github"
+    org  = "your-org"
+
+ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    - host: ki.example.com
+      paths: [{path: /, pathType: Prefix}]
+  tls:
+    - secretName: ki-tls
+      hosts: [ki.example.com]

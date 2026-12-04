@@ -71,12 +71,30 @@ def transaction():
         yield db
 
 
-def save(before: dict[str, str], users: dict) -> tuple[int, dict[str, str]]:
-    """Write what changed against `before` ({name: text of the record as last read or written}).
-    -> (new save counter, the texts as now stored)."""
+GROUPS_KEY = "users.groups"   # state_kv: the SCIM groups of the plugin (contrib/users/scim.py), one JSON value
+
+
+def load_groups() -> dict:
+    """The SCIM groups ({id: record}); {} when there are none."""
+    with pg_state.session() as db:
+        row = db.execute("SELECT value FROM state_kv WHERE key = %s", (GROUPS_KEY,)).fetchone()
+    try:
+        data = json.loads(row[0]) if row else {}
+    except ValueError:
+        data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def save(before: dict[str, str], users: dict, groups: dict | None = None) -> tuple[int, dict[str, str]]:
+    """Write what changed against `before` ({name: text of the record as last read or written}), and the
+    SCIM groups when given. -> (new save counter, the texts as now stored)."""
     from psycopg.types.json import Jsonb
     now = {name: text(rec) for name, rec in users.items()}
     with pg_state.session() as db, db.transaction():
+        if groups is not None:
+            db.execute("INSERT INTO state_kv (key, value) VALUES (%s, %s) ON CONFLICT (key) "
+                       "DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+                       (GROUPS_KEY, json.dumps(groups, sort_keys=True)))
         for name in [n for n in before if n not in now]:
             db.execute("DELETE FROM users WHERE name = %s", (name,))
         for name, t in now.items():

@@ -191,7 +191,8 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
         <div>
           <h3>Run it yourself</h3>
           <code class="atlas-code atlas-code--long">docker compose -f compose.postgres.yml up -d</code>
-          <p>Every file and step: <a :href="withBase('/docker')">Docker guide</a>.</p>
+          <p>Every file and step: <a :href="withBase('/docker')">Docker guide</a>. On a cluster:
+            <a :href="withBase('/kubernetes')">Kubernetes (Helm)</a>.</p>
         </div>
         <div>
           <h3>Or ask your agent</h3>

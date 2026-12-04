@@ -20,7 +20,7 @@ What it shows and does:
     helpers and their memory, cursors and sign-in clients in use, problems the build found;
   * usage: calls per tool, per day, per user, the slowest tools;
   * sign-in clients: the registered MCP clients; revoking one ends its refresh tokens;
-  * rebuild: starts `bin/ki-refresh --force` (once at a time);
+  * rebuild: starts `bin/ki-refresh --force` (once at a time; nothing with KI_REBUILD=off);
   * settings: the add-on switches (`<data>/addons.json`) and the settings of bin/settings.py.
 
 The pages are part of the core, not an add-on: ki-http shows them when there are admins, ki-api on
@@ -294,6 +294,16 @@ def _acked(ack: str, pid: int) -> bool:
         return False
 
 
+REBUILD_OFF = ("This server does not build (KI_REBUILD=off): the builds run in the build job of this "
+               "install, for example the CronJob of the Helm chart.")
+
+
+def rebuild_allowed() -> bool:
+    """False with KI_REBUILD=off: a server replica in Kubernetes, where a CronJob with the build cache and the
+    build lock does the builds (deploy/helm/knowledge-index). The button would build in the wrong place."""
+    return os.environ.get("KI_REBUILD", "on").strip().lower() != "off"
+
+
 def rebuild(script: str | None = None) -> str:
     """Start one forced rebuild in the background; refuse while one runs. The lock covers the check and
     the start, and the last started process counts as running until it ends: ki-refresh takes the flock
@@ -304,6 +314,8 @@ def rebuild(script: str | None = None) -> str:
     KI_REFRESH_ACK once it holds the lock and starts the build. The page waits up to REBUILD_WAIT
     seconds for that line, or for the child to exit (75: another build runs; another code: it stopped)."""
     global _rebuild_proc
+    if not rebuild_allowed():
+        return REBUILD_OFF
     with _rebuild_lock:
         if building() or (_rebuild_proc is not None and _rebuild_proc.poll() is None):
             return "A build is already running."
@@ -508,7 +520,7 @@ td.n,th.n{text-align:right;white-space:nowrap}tr.total td{font-weight:600}
 .bad{color:var(--crit)}.ok{color:var(--good)}.muted{color:var(--ink3)}code{font-size:12px}
 pre{background:var(--panel2);border:1px solid var(--line);border-radius:3px;padding:10px 12px;margin:8px 0;overflow-x:auto;font-size:12px}.steps{margin:8px 0;padding-left:20px}.steps li{margin:4px 0}
 button,.btn{font:inherit;padding:6px 12px;border:1px solid var(--line);border-radius:3px;background:var(--panel);color:var(--ink);cursor:pointer}
-button.primary{background:var(--btn);color:var(--btn-ink);border-color:var(--btn)}
+button.primary,a.btn.primary{display:inline-block;text-decoration:none;background:var(--btn);color:var(--btn-ink);border-color:var(--btn)}
 .note{background:var(--accent-soft);border-left:3px solid var(--accent);padding:8px 12px;margin-bottom:16px}
 .layout{display:grid;grid-template-columns:224px minmax(0,1fr);gap:16px}@media (max-width:900px){.layout{grid-template-columns:1fr}}
 .filters h3{font-size:14px;margin:14px 0 6px;display:flex}.filters h3 span{margin-left:auto;color:var(--accent);font-weight:500}
@@ -604,11 +616,32 @@ def login_page(base: str, step: str = "password", lid: str = "", error: str = ""
         fields = ('<label for="u">User name</label><input id="u" name="username" autocomplete="username" autofocus required>'
                   '<label for="p">Password</label><input id="p" name="password" type="password" '
                   'autocomplete="current-password" required>')
+    sso = sso_info() if step != "code" else None
     forgot = (f'<p><a href="{base}/admin/forgot">Forgot the password?</a></p>'
-              if "/forgot" in (getattr(access(), "PUBLIC", None) or []) else "")
-    body = (f'<main class="login">' + panel("KI admin · sign in", f'{err}<form method="post" action="{base}/admin/login">'
-            f'{fields}<p><button class="primary">Sign in</button></p></form>{forgot}') + '</main>')
+              if "/forgot" in (getattr(access(), "PUBLIC", None) or []) and not (sso and not sso["password"]) else "")
+    form = f'<form method="post" action="{base}/admin/login">{fields}<p><button class="primary">Sign in</button></p></form>'
+    button = ""
+    if sso:
+        button = (f'<p><a class="btn primary" href="{base}/sso/start?for=page">Sign in with {esc(sso["label"])}</a></p>')
+        if not sso["password"]:   # password sign-in is off: a key still works there (the way in when the provider is down)
+            form = ('<details><summary>Sign in with a key</summary>'
+                    + form.replace(">Password</label>", ">Key</label>") + '</details>')
+    body = (f'<main class="login">' + panel("KI admin · sign in", f'{err}{button}{form}{forgot}') + '</main>')
     return page("KI admin · sign in", body)
+
+
+def sso_info() -> dict | None:
+    """The single sign-on of the access plugin ({"label", "password"}), or None (bin/plugins.py)."""
+    fn = getattr(access(), "sso_info", None)
+    if not callable(fn):
+        return None
+    try:
+        info = fn(ki_core)
+    except Exception:  # noqa: BLE001 — a broken plugin never takes the sign-in page down
+        return None
+    if not isinstance(info, dict) or not info.get("label"):
+        return None
+    return {"label": str(info["label"]), "password": bool(info.get("password", True))}
 
 
 def _license_notes() -> str:
@@ -628,6 +661,7 @@ def status_page(base: str, csrf: str, s: dict, user: dict, note: str = "") -> by
     helpers = "".join(f"<tr><td>{esc(n)}</td><td>{esc(st)}</td><td>{esc(m) + ' MB' if m else ''}</td></tr>"
                       for n, st, m in s["helpers"])
     rebuild_btn = ("<p>A build is running.</p>" if s["building"] else
+                   f"<p>{esc(REBUILD_OFF)}</p>" if not rebuild_allowed() else
                    f'<form method="post" action="{base}/admin/rebuild"><input type="hidden" name="csrf" '
                    f'value="{esc(csrf)}"><button class="primary">Rebuild now</button></form>')
     body = (f'<main>{f"<div class=note>{esc(note)}</div>" if note else ""}{_outage_note(s.get("db_down", ""))}'
@@ -1214,6 +1248,13 @@ def settings_page(base: str, csrf: str, note: str = "", bad: bool = False) -> by
     for r in settings.rows():
         if r["locked"]:
             control = f'<span class="muted">set by {esc(r["env"])}</span>'
+        elif r.get("minimum") is not None:   # a number: a field, with the usual values as suggestions
+            opts = "".join(f'<option value="{esc(c)}">' for c in r["choices"])
+            control = (f'<form method="post" action="{base}/admin/settings/set" class="inline">{hidden}'
+                       f'<input type="hidden" name="name" value="{esc(r["key"])}">'
+                       f'<input type="number" name="value" min="0" step="1" value="{esc(r["value"])}" '
+                       f'list="choices-{esc(r["key"])}" aria-label="{esc(r["key"])}">'
+                       f'<datalist id="choices-{esc(r["key"])}">{opts}</datalist><button>Save</button></form>')
         else:
             opts = "".join(f'<option value="{esc(c)}"{" selected" if c == r["value"] else ""}>{esc(c)}</option>'
                            for c in r["choices"])
@@ -1233,11 +1274,23 @@ def settings_page(base: str, csrf: str, note: str = "", bad: bool = False) -> by
             + panel("Add-ons", lock_note + '<table><tr><th>Add-on</th><th>What it gives</th><th>State</th><th></th>'
                     '<th>Note</th></tr>' + "".join(rows) + '</table>', "core add-ons and installed plugins")
             + panel("Settings", '<table><tr><th>Setting</th><th>What it does</th><th>Value</th><th></th></tr>'
-                    + "".join(srows) + '</table>', ("the table settings" if _pg() else "settings.json in the config "
-                                                    "folder") + "; an env variable wins")
+                    + "".join(srows) + '</table>' + _retention_line(), ("the table settings" if _pg() else
+                                                                         "settings.json in the config folder")
+                    + "; an env variable wins")
             + _code_alerts_panel()
             + '</main>')
     return page("KI admin · settings", body, base, "Settings", csrf)
+
+
+def _retention_line() -> str:
+    """What the server keeps about people and for how long (bin/privacy.py), under the settings table."""
+    import privacy
+    try:
+        text = privacy.summary()
+    except Exception as e:  # noqa: BLE001 — a page never breaks on it
+        text = f"The retention cannot be read: {e}."
+    return (f'<p class="retention"><b>Kept:</b> {esc(text)} Erase or export one person: '
+            '<code>ki privacy erase --user NAME</code>, <code>ki privacy export --user NAME</code>.</p>')
 
 
 def _code_alerts_panel() -> str:
@@ -1249,7 +1302,7 @@ def _code_alerts_panel() -> str:
     return panel("Code reading alerts", body, "code_files_alert_per_hour; also in logs/code-alerts.log")
 
 
-PAID_ADDONS = ("scip", "audit", "metrics", "datadict", "fast-routes", "co-change", "api-breaking", "review")
+PAID_ADDONS = ("scip", "audit", "metrics", "datadict", "fast-routes", "co-change", "api-breaking", "triage", "review")
 
 
 def license_box(base: str, csrf: str, lic: dict) -> str:

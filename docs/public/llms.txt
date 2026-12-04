@@ -13,6 +13,8 @@ To install and set it up for a person, read and follow one page, in one task:
 
 - [Getting started](https://knowledge-index.sereda.lv/getting-started): what it is and the first run
 - [Docker](https://knowledge-index.sereda.lv/docker): the image and the Postgres compose file
+- [Kubernetes](https://knowledge-index.sereda.lv/kubernetes): the Helm chart, several replicas, the build CronJob
+- [Backup and restore](https://knowledge-index.sereda.lv/backup): what to back up and a tested restore
 - [Install and configure](https://knowledge-index.sereda.lv/install): wiring the agent, in detail
 - [Configuration reference](https://knowledge-index.sereda.lv/configuration): every `KI_*` setting and `ki.projects.toml` key
 - [Tools and add-ons](https://knowledge-index.sereda.lv/tools): the MCP tools and what each answers

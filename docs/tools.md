@@ -150,9 +150,10 @@ Off until you install them; an add-on that is off adds no tool, page or route.
 | `audit` | an Audit tab: sign-ins, admin actions, every tool call with user and argument | the admin pages |
 | `scip` | precise `calls`, `references` and `implements` edges from SCIP indexes at each `ki update`, in any language | a SCIP indexer (`scip-typescript`, `scip-python`, `scip-go`, `scip-php`) or a ready `index.scip` |
 | `datadict` | the meaning of each table (term, grain, columns to sum) in `search`, `graph_explain` and `problems`: [data dictionary](data-dictionary.md) | a `datadict/<project>.toml` file |
+| `triage` (install with `ki addon install <package>/addons/triage`) | `triage_error`: a stack trace, error text or Sentry issue mapped to methods, routes, controllers, frontend callers, domain and owners; `triage_ticket`: a ticket's likely endpoints, controllers, tables and screens. For people and agents without the code: [triage](triage.md) | `KI_SENTRY_*` / `KI_JIRA_*` only to fetch by id |
 
 `tool-multicall`, `code-grep`, `docs-text` and `code-mode` are part of the AGPL core: free for anyone. `fast-routes`,
-`metrics`, `audit`, `scip` and `datadict`, and the add-ons `co-change`, `api-breaking` and `review`, are paid for
+`metrics`, `audit`, `scip` and `datadict`, and the add-ons `co-change`, `api-breaking`, `triage` and `review`, are paid for
 company use (BSL 1.1, in `addons/`): they need a license or a personal-use declaration ([licenses](licenses.md)).
 
 `ki addon list` shows what is on, `ki addon remove <name>` switches one off. An admin can also switch
