@@ -14,6 +14,8 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+## [0.19.0] — 2026-12-04
+
 ### Added
 - Access from the git host, off by default (`KI_HOST_ACCESS=on`). For every project synced from a `[[source]]`,
   `bin/host_access.py` asks GitHub, GitLab, Bitbucket Cloud and Data Center, or Gitea who may read the
