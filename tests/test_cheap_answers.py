@@ -26,9 +26,17 @@ ALWAYS = {"graph_affected", "contracts_search", "graph_explain", "search"}
 
 
 class AlwaysLoad(unittest.TestCase):
+    @staticmethod
+    def marked() -> set:
+        return {t["name"] for t in ki_core.tools() if (t.get("_meta") or {}).get("anthropic/alwaysLoad")}
+
     def test_the_main_tools_are_loaded_up_front(self):
-        marked = {t["name"] for t in ki_core.tools() if (t.get("_meta") or {}).get("anthropic/alwaysLoad")}
-        self.assertEqual(marked, ALWAYS)
+        # the tools that read code are offered only where the code is: both cases, whatever this machine holds
+        with mock.patch.object(ki_core, "_local_code", lambda: False), \
+                mock.patch.dict(os.environ, {"KI_ADDONS": "none"}):
+            self.assertEqual(self.marked(), ALWAYS)
+        with mock.patch.object(ki_core, "_local_code", lambda: True):
+            self.assertEqual(self.marked(), ALWAYS | {"code_grep", "code_read"})
 
     def test_the_stdio_list_carries_the_mark(self):
         reply = ki_mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})

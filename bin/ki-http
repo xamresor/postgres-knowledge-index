@@ -523,7 +523,8 @@ def handle_message(msg, ident: Identity) -> dict | None:
         return mcp_rpc.handle_message(msg, call=call, instructions=lambda: ki_core.instructions(sorted(ident.projects)),
                                       extra_tools=(USAGE_TOOL,), extra_calls={USAGE_TOOL["name"]: usage},
                                       on_call=on_call, on_initialize=warm_docs,
-                                      log=lambda m: log(f"{m} user={ident.name}"))
+                                      log=lambda m: log(f"{m} user={ident.name}"),
+                                      provenance=lambda text, want, led: ki_core.provenance(text, ident.projects, want, led))
 
 
 def _trusted_proxy(addr: str) -> bool:

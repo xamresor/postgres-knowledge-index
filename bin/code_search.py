@@ -373,11 +373,14 @@ def _owners(db, build, ids: list[str], by_id: dict) -> dict[str, str]:
 
 
 def search(db, build, idx, q: str, projects: set[str] | None, roots: dict, top: int = TOP,
-           docs: list[str] | None = None, functions: int = FUNCTIONS, budget: int | None = None) -> str | None:
+           docs: list[str] | None = None, functions: int = FUNCTIONS, budget: int | None = None,
+           seen=None) -> str | None:
     """The answer text, or None when no symbol matches a question word (the caller says so).
     `docs`: the text of the best docs for the question, in rank order (see doc_seeds). `functions`: how
     many of the best matching functions are shown with their source. `budget`: answer size in characters;
-    the connections go first, then the function bodies are cut."""
+    the connections go first, then the function bodies are cut. `seen(row)` is called once for each symbol
+    the answer prints (a match, a function shown with its source, a connection): the caller's list of what
+    the answer was read from."""
     seeds = doc_seeds(idx, docs, projects) if docs else None
     ranked = _rerank(db, build, rank(idx, q, projects, seeds))
     hits = _pick(ranked, top)
@@ -388,7 +391,7 @@ def search(db, build, idx, q: str, projects: set[str] | None, roots: dict, top: 
     for s, r in hits:
         code = _code_line(_abs(roots, r), r["line"])
         head.append(f"- {r['label']} ({r['type']}, {r['project']}) {_where(roots, r)}" + (f"\n    | {code}" if code else ""))
-    funcs = []
+    funcs, func_rows, conn_rows = [], [], []
     want = max(0, min(int(functions), FUNCTIONS_MAX))
     if want:
         cands = _functions(db, build, idx, ranked, hits, want * 2)
@@ -404,21 +407,32 @@ def search(db, build, idx, q: str, projects: set[str] | None, roots: dict, top: 
             more = last - r["line"] + 1 - len(code)
             funcs.append([f"\n{name}  {_where(roots, r)}-{last}", "```", *code,
                           *([f"... ({more} more lines)"] if more > 0 else []), "```"])
+            func_rows.append(r)
     near = _neighbours(db, build, [r["id"] for _, r in hits[:EXPAND]], by_id)
     conn = []
     for _, r in hits[:EXPAND]:
         if near.get(r["id"]):
             conn.append(f"\nConnections of {r['label']}:")
+            conn_rows.append(None)
             for arrow, rel, o in near[r["id"]]:
                 conn.append(f"  {arrow} {rel} {o['label']} ({o['type']}) {_where(roots, o)}")
+                conn_rows.append(o)
     tail = ["\n(ranked by the question's words in symbol names and paths, and by the names the best docs use; for callers of one symbol "
             "use graph_affected, for an endpoint contracts_search; `functions` sets how many function bodies are shown)"]
     size = lambda parts: sum(len(x) + 1 for x in parts)  # noqa: E731
     if budget:
         while conn and size(head + [x for f in funcs for x in f] + conn + tail) > budget:
             conn.pop()
+            conn_rows.pop()
         while len(funcs) > 1 and size(head + [x for f in funcs for x in f] + conn + tail) > budget:
             funcs.pop()
+            func_rows.pop()
+    if seen:
+        done = set()
+        for r in [r for _, r in hits] + func_rows + [o for o in conn_rows if o]:
+            if r.get("src") and (r["project"], r["src"], r["line"]) not in done:
+                done.add((r["project"], r["src"], r["line"]))
+                seen(r)
     if funcs:
         head.append("\nSource of the best matching functions:")
     return "\n".join(head + [x for f in funcs for x in f] + conn + tail)

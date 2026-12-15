@@ -97,17 +97,49 @@ ALIASES = load_aliases()
 
 
 # --- projects (one qmd collection per project: <COLLECTION>-<name>) ------------------------------
-def _project_blocks(cfg=None) -> list[dict]:
-    """The `[[project]]` tables of ki.projects.toml; [] when the file is missing or broken."""
-    cfg = cfg or paths.config_file("ki.projects.toml")
-    cfg = str(cfg)
+_BLOCKS_CACHE: dict[str, tuple[tuple, list[dict]]] = {}
+
+
+def _mtime(path: str) -> int:
     try:
-        with open(cfg, "rb") as f:
-            data = tomllib.load(f)
-    except (OSError, tomllib.TOMLDecodeError):
-        return []
-    blocks = data.get("project")
-    return [b for b in blocks if isinstance(b, dict)] if isinstance(blocks, list) else []
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return 0
+
+
+def _projects_stamp(cfg=None) -> tuple:
+    """Changes when the config or the synced list changes."""
+    synced = os.path.join(KI, "synced-projects.json")
+    return (_mtime(str(cfg or paths.config_file("ki.projects.toml"))), synced, _mtime(synced))
+
+
+def _project_blocks(cfg=None) -> list[dict]:
+    """The projects of this server: the `[[project]]` tables of ki.projects.toml, then the projects `ki sync`
+    listed from the `[[source]]` blocks (<data>/synced-projects.json), as the build takes them: a
+    hand-written block wins on a name. [] when the config is missing or broken; a broken synced list leaves
+    the hand-written projects. Parsed once per change of either file, not once per call."""
+    cfg = str(cfg or paths.config_file("ki.projects.toml"))
+    synced = os.path.join(KI, "synced-projects.json")
+    stamp = _projects_stamp(cfg)
+    hit = _BLOCKS_CACHE.get(cfg)
+    if hit is None or hit[0] != stamp:
+        try:
+            with open(cfg, "rb") as f:
+                data = tomllib.load(f)
+        except (OSError, tomllib.TOMLDecodeError):
+            return []
+        found = data.get("project")
+        blocks = [b for b in found if isinstance(b, dict)] if isinstance(found, list) else []
+        if data.get("source") and stamp[2]:
+            try:
+                import sync_sources  # noqa: PLC0415
+                own = os.environ.get("KI_SELF_DOCS_NAME") or "ki"
+                blocks += sync_sources.synced_projects(
+                    {**data, "project": blocks}, synced, own if os.path.isdir(os.path.join(KI, "docs")) else "")
+            except Exception:  # noqa: BLE001 — the hand-written projects stay
+                pass
+        hit = _BLOCKS_CACHE[cfg] = (stamp, blocks)
+    return list(hit[1])
 
 
 def load_projects(cfg=None) -> dict[str, list[str]]:
@@ -152,6 +184,28 @@ PROJECTS = load_projects()
 DOC_PROJECTS = {n for n in PROJECTS if _has_docs(n)}
 # The MCP server is started by the consuming session, in that session's directory.
 HOME_PROJECTS = projects_for_dir(os.environ.get("KI_SESSION_DIR") or os.getcwd(), PROJECTS)
+_LOADED, _LOADED_STAMP = PROJECTS, _projects_stamp()
+
+
+def _refresh_projects() -> None:
+    """A running server follows the config and `ki sync`: when either file changed, the known projects are
+    read again, in place (other modules hold the same dict). A list somebody else put there is left alone."""
+    global _LOADED_STAMP
+    if PROJECTS is not _LOADED:
+        return
+    stamp = _projects_stamp()
+    if stamp == _LOADED_STAMP:
+        return
+    fresh = load_projects()
+    if not fresh:              # a config caught half-written or broken: keep what is known
+        _LOADED_STAMP = stamp
+        return
+    PROJECTS.clear()
+    PROJECTS.update(fresh)
+    docs = {n for n in fresh if _has_docs(n)}
+    DOC_PROJECTS.clear()
+    DOC_PROJECTS.update(docs)
+    _LOADED_STAMP = stamp
 
 
 def resolve_collections(args: dict) -> tuple[list[str], str]:
@@ -554,6 +608,508 @@ SOURCE_LINES_MAX = 30       # source lines added to one answer
 SOURCE_LINE_CHARS = 160
 _SITE = re.compile(r"(?:(?<![\w/.-])([A-Za-z0-9][\w.-]*)[ :])?((?:[\w@.-]+/)*[\w@.-]+\.\w+):L(\d+)\b")
 
+# What a call read, reported by the tools themselves (provenance): one ledger per call, in a context
+# variable, so calls side by side do not mix. A tool that is not in LEDGER_TOOLS does not report all it
+# reads: its answer is `partial`, and the code sites of its text are added.
+_LEDGER: contextvars.ContextVar[dict | None] = contextvars.ContextVar("ki_sources", default=None)
+# `search` reports every source on its usual paths and says so itself when one of them cannot (_ledger_gap).
+LEDGER_TOOLS = {"code_grep", "code_read", "file_info", "docs_get", "version", "search"}
+
+
+def new_ledger() -> dict:
+    return {"rows": [], "tools": set(), "paged": False, "wrapped": False, "gap": False}
+
+
+def _ledger_gap() -> None:
+    """A tool says: this answer holds text of a source it could not report (raw text of another program)."""
+    led = _LEDGER.get()
+    if led is not None:
+        led["gap"] = True
+
+
+@contextlib.contextmanager
+def sources_ledger():
+    """Collect what the tools of one call read: `with sources_ledger() as led: text = call_tool(...)`."""
+    led = new_ledger()
+    token = _LEDGER.set(led)
+    try:
+        yield led
+    finally:
+        _LEDGER.reset(token)
+
+
+def note_source(project: str | None, path: str, line: int | None = None, kind: str = "code",
+                coll: str | None = None) -> None:
+    """A tool says: this answer holds text from this file. Nothing when no ledger is open."""
+    led = _LEDGER.get()
+    if led is not None:
+        row = {"project": project, "path": path, "line": line, "kind": kind}
+        if coll:
+            row["_coll"] = coll        # the doc collection: to find the file, never sent
+        led["rows"].append(row)
+
+
+def _note_doc(uri: str, line: int | None = None) -> None:
+    """`qmd://<collection>/<path>` of a doc a tool printed."""
+    m = re.match(r"^qmd://([^/\s]+)/(\S+)$", uri.strip())
+    if m:
+        name = m.group(1)[len(COLLECTION) + 1:] if m.group(1).startswith(COLLECTION + "-") else None
+        note_source(name if name in PROJECTS else None, m.group(2), line, "doc", m.group(1))
+
+
+def _note_hits(hits: list[dict]) -> list[dict]:
+    for h in hits:
+        try:
+            line = int(h.get("line") or 0) or None
+        except (TypeError, ValueError):
+            line = None
+        _note_doc(warm.hit_path(h), line)
+    return hits
+
+
+def _note_grep(out: str) -> str:
+    """The rows of code_grep, each written by the tool as `project:path:line:` at the start of a line: the
+    text of a matched line comes after it and cannot start a row."""
+    for row in out.split("\n"):
+        m = _GREP_SITE.match(row)
+        if m and m.group(1) in PROJECTS:
+            note_source(m.group(1), m.group(2), int(m.group(3)))
+    return out
+
+
+PROVENANCE_KEY = "ki/provenance"     # the `_meta` key of a tool result (docs/tools.md, "Provenance")
+PROVENANCE_SOURCES_MAX = 200
+PROVENANCE_HEADS_TTL = 60.0           # seconds one read of the build's heads serves
+PROVENANCE_WANTS = ("git", "blame", "file", "index")   # the argument `provenance`: one, several, or "all"
+PROVENANCE_FILES_MAX = 50             # files one answer looks at (git, blame, file)
+PROVENANCE_BLAME_LINES_MAX = 30       # lines one answer asks `git blame` about
+PROVENANCE_SECONDS = 10.0             # all the lookups of one answer together
+PROVENANCE_HASH_MAX = 8 * 1024 * 1024  # bytes: a larger file gets no sha256
+PROVENANCE_GIT_TIMEOUT = 5            # seconds one `git log` may take
+# `%G?` of git: the state of the signature of a commit
+_GIT_SIGNATURE = {"G": "good", "U": "good-untrusted", "B": "bad", "X": "expired", "Y": "expired-key",
+                  "R": "revoked-key", "E": "cannot-check", "N": "none"}
+_PROVENANCE_CACHE: dict = {}
+_DOC_ROW = re.compile(r"^qmd://([^/\s]+)/(\S+?):(\d+)(?:\s|$)")
+_PROJECTS_HEAD = re.compile(r"\[projects?: ([^\]\n]*)\]")
+_GREP_SITE = re.compile(r"^([A-Za-z0-9][\w.-]*):((?:[\w@.-]+/)*[\w@.-]+\.\w+):(\d+):")
+_FILE_SITE = re.compile(r"^([A-Za-z0-9][\w.-]*):((?:[\w@.-]+/)*[\w@.-]+\.\w+)$")   # a line of file_info
+_URL_LOGIN = re.compile(r"^(\w[\w+.-]*://)[^/@]*@")
+
+
+def _heads_text() -> str:
+    """What the last build saw (bin/ki-refresh): `git <remote> <ref> <commit>` for a git project and
+    `<checkout> <commit>` for a local one. Postgres: the row `heads` of state_kv; else <data>/logs/heads.txt."""
+    import pg_state  # noqa: PLC0415
+    if pg_state.enabled():
+        return pg_state.kv_get("heads") or ""
+    with open(os.path.join(KI, "logs", "heads.txt"), encoding="utf-8") as f:
+        return f.read()
+
+
+def _heads() -> tuple[dict, dict]:
+    """-> ({(remote, ref): commit}, {checkout folder: commit}), read at most once per PROVENANCE_HEADS_TTL.
+    Heads that cannot be read are empty: the commit is then left out, the rest of the facts stay."""
+    hit = _PROVENANCE_CACHE.get("heads")
+    if hit and time.monotonic() - hit[0] < PROVENANCE_HEADS_TTL:
+        return hit[1]
+    remote, local = {}, {}
+    try:
+        text = _heads_text()
+    except Exception:  # noqa: BLE001 — provenance is an extra, never a reason to fail the answer
+        text = ""
+    for row in text.splitlines():
+        part = row.split(" ")
+        if part[0] == "git" and len(part) == 4:
+            remote[(part[1], part[2])] = part[3]
+        elif len(part) == 2 and part[0].startswith("/"):
+            local[part[0].rstrip("/")] = part[1]
+    _PROVENANCE_CACHE["heads"] = (time.monotonic(), (remote, local))
+    return remote, local
+
+
+def _is_commit(sha) -> bool:
+    return isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40,64}", sha) is not None
+
+
+def _project_facts(block: dict) -> dict:
+    """Channel, remote, branch and commit of one `[[project]]`, as far as the index knows them. A remote
+    loses its login (`https://user:token@host/…`); a local project names no folder of the server."""
+    name = block["name"]
+    remote, local = _heads()
+    git = block.get("git")
+    if isinstance(git, str) and git:
+        branch = block.get("branch") if isinstance(block.get("branch"), str) else ""
+        facts = {"project": name, "channel": "git", "remote": _URL_LOGIN.sub(r"\1", git)}
+        if branch:
+            facts["branch"] = branch
+        sha = remote.get((git, branch or "HEAD"))
+    else:
+        facts = {"project": name, "channel": "local"}
+        found = set()
+        for key in ("code", "docs", "routes", "calls"):
+            value = block.get(key)
+            for root in ([value] if isinstance(value, str) else value if isinstance(value, list) else []):
+                if not isinstance(root, str):
+                    continue
+                tops = [t for t in local if root == t or root.startswith(t + "/")]
+                if tops:
+                    found.add(local[max(tops, key=len)])
+        sha = found.pop() if len(found) == 1 else None
+    if _is_commit(sha):
+        facts["commit"] = sha
+    return facts
+
+
+def _git_last_commit(path: str) -> dict | None:
+    """The last commit that changed one file, read from its checkout now: commit, date, the author the
+    commit claims (anyone can write any name there) and the state of its signature, with the signer when
+    git could check it. None when the file is in no git checkout or git does not answer in time."""
+    try:
+        p = subprocess.run(
+            ["git", "-C", os.path.dirname(path), "log", "-1", "--format=%H%x1f%aI%x1f%an%x1f%ae%x1f%G?%x1f%GS",
+             "--", os.path.basename(path)],
+            capture_output=True, text=True, timeout=PROVENANCE_GIT_TIMEOUT, stdin=subprocess.DEVNULL,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    part = p.stdout.rstrip("\n").split("\x1f")
+    if p.returncode != 0 or len(part) != 6 or not _is_commit(part[0]):
+        return None
+    state = "E" if part[4] == "N" and part[0] in _signed_commits(path, [part[0]]) else part[4]
+    facts = {"commit": part[0], "date": part[1], "author": part[2], "author_email": part[3],
+             "signature": _GIT_SIGNATURE.get(state, "cannot-check")}
+    if part[4] in ("G", "U") and part[5]:
+        facts["signer"] = part[5]
+    return facts
+
+
+def _file_facts(path: str) -> dict | None:
+    """Size, time of the last change (UTC) and sha256 of one file as the server holds it now. The hash
+    ties an approval to the exact content; a file over PROVENANCE_HASH_MAX gets none."""
+    import hashlib  # noqa: PLC0415
+    try:
+        st = os.stat(path)
+        facts = {"size": st.st_size, "modified": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(st.st_mtime))}
+        if st.st_size <= PROVENANCE_HASH_MAX:
+            with open(path, "rb") as f:
+                facts["sha256"] = hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return None
+    return facts
+
+
+def _last_build_lines() -> list[str]:
+    """The newest lines of the build history: builds.log (every build), else refresh.log (the server's
+    ki-refresh); in Postgres the same two kinds of rows of build_log."""
+    import pg_state  # noqa: PLC0415
+    if pg_state.enabled():
+        return pg_state.tail("builds" if pg_state.has_lines("builds") else "refresh", 30)
+    logs = os.path.join(KI, "logs")
+    source = os.path.join(logs, "builds.log")
+    if not os.path.exists(source):
+        source = os.path.join(logs, "refresh.log")
+    with open(source, encoding="utf-8", errors="replace") as f:
+        return f.read().splitlines()[-30:]
+
+
+def _index_facts() -> dict:
+    """The KI version that answers and when the index was last built without a fault (the server's local
+    time, as its log writes it). `built` is left out when the history cannot be read or holds no good build."""
+    hit = _PROVENANCE_CACHE.get("index")
+    if hit and time.monotonic() - hit[0] < PROVENANCE_HEADS_TTL:
+        return hit[1]
+    facts = {"ki": VERSION}
+    try:
+        lines = _last_build_lines()
+    except Exception:  # noqa: BLE001 — an extra, never a reason to fail the answer
+        lines = []
+    for line in reversed(lines):
+        m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) exit=0 ", line)
+        if m:
+            facts["built"] = m.group(1)
+            break
+    _PROVENANCE_CACHE["index"] = (time.monotonic(), facts)
+    return facts
+
+
+def provenance_wants(value) -> set[str]:
+    """The argument `provenance` of a call -> the set of its values. One value, several with commas
+    ("git,file"), or "all". Another value is a bad request."""
+    if value in (None, ""):
+        return set()
+    if not isinstance(value, str):
+        raise ToolError("'provenance' must be string")
+    asked = {v.strip() for v in value.split(",") if v.strip()}
+    if "all" in asked:
+        asked = (asked - {"all"}) | set(PROVENANCE_WANTS)
+    bad = sorted(asked - set(PROVENANCE_WANTS))
+    if bad:
+        raise ToolError(f"'provenance' must be one or more of {', '.join(PROVENANCE_WANTS)} (with commas), "
+                        f"or all: not {', '.join(bad)}")
+    return asked
+
+
+def _git_run(path: str, *argv: str) -> str | None:
+    """One read-only git command in the folder of a file; None when git fails or takes too long."""
+    try:
+        p = subprocess.run(["git", "-C", os.path.dirname(path), *argv], capture_output=True, text=True,
+                           timeout=PROVENANCE_GIT_TIMEOUT, stdin=subprocess.DEVNULL,
+                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
+def _signed_commits(path: str, commits: list[str]) -> set[str]:
+    """Those of the commits that carry a signature. git answers `N` (no signature) also for a signed commit
+    it has no means to check (an SSH signature without a list of allowed signers): "none" would be false
+    there, the state is "cannot-check". Read from the commit's own header, one git call."""
+    if not commits:
+        return set()
+    out = _git_run(path, "rev-list", "--no-walk", "--header", *commits) or ""
+    found = set()
+    for record in out.split("\0"):
+        head = record.lstrip("\n").split("\n\n", 1)[0]
+        if re.search(r"^gpgsig(-sha256)? ", head, re.M):
+            found.add(head.split("\n", 1)[0].strip())
+    return found
+
+
+def _git_blame(path: str, lines: list[int]) -> dict[int, dict]:
+    """Who last changed each of these lines of one file: line -> commit, date, the author the commit claims
+    and the state of its signature; `{"committed": False}` for a line that is in no commit yet. A line the
+    file does not have is left out. One `git blame` and one `git log` for the file, however many lines."""
+    from datetime import datetime, timedelta, timezone  # noqa: PLC0415
+    try:
+        with open(path, "rb") as f:
+            total = sum(1 for _ in f)
+    except OSError:
+        return {}
+    lines = [n for n in lines if 0 < n <= total]
+    if not lines:
+        return {}
+    out = _git_run(path, "blame", "--porcelain", *[x for n in lines for x in ("-L", f"{n},{n}")],
+                   "--", os.path.basename(path))
+    if out is None:
+        return {}
+    at: dict[int, str] = {}
+    info: dict[str, dict] = {}
+    cur = ""
+    for row in out.split("\n"):
+        if row.startswith("\t"):
+            continue                                   # the line itself: never read, never kept
+        m = re.match(r"^([0-9a-f]{40,64}) \d+ (\d+)", row)
+        if m:
+            cur = m.group(1)
+            at[int(m.group(2))] = cur
+            info.setdefault(cur, {})
+        elif cur and row.startswith(("author ", "author-mail ", "author-time ", "author-tz ")):
+            key, _, value = row.partition(" ")
+            info[cur][key] = value
+    real = [c for c in info if set(c) != {"0"}]
+    signed: dict[str, tuple[str, str]] = {}
+    if real:
+        log = _git_run(path, "log", "--no-walk", "--format=%H%x1f%G?%x1f%GS", *real) or ""
+        for row in log.split("\n"):
+            part = row.split("\x1f")
+            if len(part) == 3:
+                signed[part[0]] = (part[1], part[2])
+        unchecked = _signed_commits(path, [c for c, (state, _) in signed.items() if state == "N"])
+        signed = {c: ("E" if c in unchecked else state, who) for c, (state, who) in signed.items()}
+    facts: dict[int, dict] = {}
+    for n, commit in at.items():
+        if set(commit) == {"0"}:
+            facts[n] = {"committed": False}
+            continue
+        c = info[commit]
+        one = {"commit": commit, "author": c.get("author", ""), "author_email": c.get("author-mail", "").strip("<>")}
+        try:
+            tz = c.get("author-tz", "+0000")
+            zone = timezone((1 if tz[0] != "-" else -1) * timedelta(hours=int(tz[1:3]), minutes=int(tz[3:5])))
+            one["date"] = datetime.fromtimestamp(int(c["author-time"]), zone).isoformat()
+        except (KeyError, ValueError, IndexError):
+            pass
+        state, signer = signed.get(commit, ("E", ""))
+        one["signature"] = _GIT_SIGNATURE.get(state, "cannot-check")
+        if state in ("G", "U") and signer:
+            one["signer"] = signer
+        facts[n] = one
+    return facts
+
+
+def _add_file_facts(sources: list[dict], wants: set[str]) -> bool:
+    """`git`, `blame` and `file` of each source whose file the server holds: one lookup per file, at most
+    PROVENANCE_FILES_MAX files, PROVENANCE_BLAME_LINES_MAX blamed lines and PROVENANCE_SECONDS an answer.
+    A path is read only inside a code folder of its project, and never a file the tools hide (.env,
+    generated caches) or one the build leaves out. -> whether a limit left some source without a lookup."""
+    import project_files  # noqa: PLC0415
+    try:
+        roots = code_roots(sorted({s["project"] for s in sources if s["project"] and s["kind"] == "code"}))
+    except Exception:  # noqa: BLE001 — an extra, never a reason to fail the answer
+        return False
+    deadline = time.monotonic() + PROVENANCE_SECONDS
+    known: dict[str, dict] = {}
+    blame: dict[str, list[dict]] = {}
+    blamed, cut = 0, False
+    for src in sources:
+        head, _, rest = src["path"].partition("/")
+        places = [(base, folder, os.path.join(folder, rest)) for base, folder in roots.get(src["project"] or "", [])
+                  if base and base == head and rest]
+        if src["kind"] == "doc":       # the file behind a doc hit, inside its docs root (_doc_file)
+            try:
+                doc = _doc_file(src.get("_coll") or "", src["path"])
+            except Exception:  # noqa: BLE001
+                doc = None
+            places = [(None, os.path.dirname(doc), doc)] if doc else []
+        for _base, folder, cand in places:
+            path, top = os.path.realpath(cand), os.path.realpath(folder)
+            if not path.startswith(top + os.sep) or not os.path.isfile(path):
+                continue
+            rel = os.path.relpath(path, top)
+            if _grep_hidden(src["path"]) or _grep_hidden(rel) or project_files.excluded(rel.split("/")):
+                break
+            if path not in known:
+                if len(known) >= PROVENANCE_FILES_MAX or time.monotonic() >= deadline:
+                    cut = True
+                    break
+                known[path] = {"git": _git_last_commit(path) if "git" in wants else None,
+                               "file": _file_facts(path) if "file" in wants else None}
+            src.update({k: v for k, v in known[path].items() if v})
+            if "blame" in wants and src["line"]:
+                if blamed >= PROVENANCE_BLAME_LINES_MAX:
+                    cut = True
+                else:
+                    blamed += 1
+                    blame.setdefault(path, []).append(src)
+            break
+    for path, srcs in blame.items():
+        if time.monotonic() >= deadline:
+            cut = True
+            break
+        got = _git_blame(path, sorted({s["line"] for s in srcs}))
+        for src in srcs:
+            if src["line"] in got:
+                src["blame"] = got[src["line"]]
+    return cut
+
+
+def _lean(facts: dict) -> dict:
+    """What a user without source access gets of the facts of a file: no hash of the content (it confirms a
+    guess of a small file) and no names (personal data). The commit, its date and its signature stay."""
+    return {k: v for k, v in facts.items() if k in ("commit", "date", "signature", "committed", "size", "modified")}
+
+
+def provenance(text: str, allowed: set[str] | None = None, want: str | None = None,
+               ledger: dict | None = None) -> dict | None:
+    """Where an answer came from, as data for `_meta[PROVENANCE_KEY]` of the tool result: the projects
+    (channel, remote, branch, the commit the last build saw) and the sources. Facts only: KI rates no trust.
+
+    The sources are what the tools of the call reported into `ledger` (sources_ledger). `coverage` says how
+    far to rely on the list: `complete` = every tool reported, the list is the ledger and nothing else;
+    `partial` = some tool does not report, the code sites of the text are added; `code-sites` = no ledger
+    (a later page of an answer), the code sites of the text only. A code site of the text can be quoted
+    text that only looks like one, and a quoted doc is not among them.
+
+    `allowed`: the caller's projects; the facts and sources of another project are left out. `want`: the
+    argument `provenance` of the call (provenance_wants): "git" adds the last commit of each source file,
+    "blame" the commit of the source line, "file" the file's size, time and sha256, all where the server
+    holds the file; "index" the KI version and the time of the last build. A user without source access
+    gets no hash and no names. None when the answer names nothing."""
+    import code_guard  # noqa: PLC0415
+
+    def seen_ok(project: str | None) -> bool:
+        return _full(allowed) or (project is not None and project in allowed)
+
+    reported = ledger is not None and not ledger["paged"] and bool(ledger["tools"] or ledger.get("wrapped"))
+    complete = reported and ledger["tools"] <= LEDGER_TOOLS and not ledger.get("gap")
+    head = [n for found in _PROJECTS_HEAD.findall(text) for n in (x.strip() for x in found.split(","))
+            if n in PROJECTS and seen_ok(n)]
+    only = head[0] if len(set(head)) == 1 else None
+    sources, seen, cut = [], set(), False
+
+    def add(row: dict) -> None:
+        nonlocal cut
+        if row["project"] is not None and (row["project"] not in PROJECTS or not seen_ok(row["project"])):
+            return                                    # a project the caller may not see
+        if row["project"] is None and row["kind"] == "doc" and not _full(allowed):
+            return                                    # a doc of no known project: only for a full caller
+        key = (row["project"], row["path"], row["line"], row["kind"])
+        if key in seen:
+            return
+        if len(sources) >= PROVENANCE_SOURCES_MAX:
+            cut = True
+            return
+        seen.add(key)
+        sources.append(dict(row))
+
+    for row in (ledger["rows"] if reported else []):
+        add(row)
+    for row in ([] if complete else text.split("\n")):
+        m = _GREP_SITE.match(row)
+        if m and m.group(1) in PROJECTS:
+            add({"project": m.group(1), "path": m.group(2), "line": int(m.group(3)), "kind": "code"})
+            continue
+        m = _FILE_SITE.match(row)
+        if m and m.group(1) in PROJECTS:
+            add({"project": m.group(1), "path": m.group(2), "line": None, "kind": "code"})
+            continue
+        m = _DOC_ROW.match(row)
+        if m:                                     # the head line of a doc hit, as the docs search writes it
+            name = m.group(1)[len(COLLECTION) + 1:] if m.group(1).startswith(COLLECTION + "-") else None
+            add({"project": name if name in PROJECTS else None, "path": m.group(2), "line": int(m.group(3)),
+                 "kind": "doc", "_coll": m.group(1)})
+            continue
+        for m in _SITE.finditer(row):
+            add({"project": m.group(1) if m.group(1) in PROJECTS else only, "path": m.group(2),
+                 "line": int(m.group(3)), "kind": "code"})
+    named = sorted(set(head) | {s["project"] for s in sources if s["project"]})
+    if not named and not sources:
+        return None
+    blocks = {b.get("name"): b for b in _project_blocks()}
+    out = {"version": 1,
+           "coverage": "complete" if complete else "partial" if reported else "code-sites",
+           "projects": [_project_facts(blocks[n]) if n in blocks else {"project": n} for n in named],
+           "sources": sources}
+    if cut:
+        out["sources_cut"] = True
+    try:
+        wants = provenance_wants(want)
+    except ToolError:      # the call itself refuses a bad value (_call_tool); here it adds nothing
+        wants = set()
+    if wants & {"git", "blame", "file"} and sources and _add_file_facts(sources, wants):
+        out["files_cut"] = True
+    lean = not code_guard.source_allowed()
+    for src in sources:
+        src.pop("_coll", None)
+        if lean:
+            for key in ("git", "blame", "file"):
+                if key in src:
+                    src[key] = _lean(src[key])
+    if "index" in wants:
+        out["index"] = _index_facts()
+    return out
+
+
+def provenance_want(name: str, args) -> str | None:
+    """What a call asks to know about its sources: its argument `provenance`; `file_info` is about one file,
+    so it always says everything. Read before the call: the call takes the argument out."""
+    if name == "file_info":
+        return "all"
+    return args.get("provenance") if isinstance(args, dict) else None
+
+
+def with_provenance(result: dict, text: str, allowed: set[str] | None = None, fn=None,
+                    want: str | None = None, ledger: dict | None = None) -> dict:
+    """A tool result with `_meta[PROVENANCE_KEY]` when the answer names a source. `want`: the argument
+    `provenance` of the call; `ledger`: what its tools reported (sources_ledger). `fn(text, want, ledger)`
+    replaces the default (a server that knows its caller). A fault here never fails the answer."""
+    try:
+        facts = fn(text, want, ledger) if fn else provenance(text, allowed, want, ledger)
+    except Exception:  # noqa: BLE001
+        return result
+    return {**result, "_meta": {**(result.get("_meta") or {}), PROVENANCE_KEY: facts}} if facts else result
+
 
 def with_source_lines(text: str) -> str:
     """For a server that runs on the machine of the code (ki-mcp): under each `path:Lnnn` of a graph answer,
@@ -685,21 +1241,13 @@ def _grep_glob(args: dict) -> str:
 READ_MAX, READ_LINE_MAX = 400, 400
 
 
-def code_read(args: dict, allowed: set[str] | None) -> str:
-    """Lines of one file of the indexed code, read where it lives. Only the code folders of the projects
-    the caller may see; never a file code_grep hides (.env, Laravel's generated caches) or one the build
-    leaves out."""
+def _find_code_file(want: str, allowed: set[str] | None) -> tuple[str, str, str] | None:
+    """A path as the tools print it (`project:path`, a path inside a code folder, or a full path on the
+    server) -> (project, the path as answers write it, the file on disk). Only inside the code folders of
+    the projects the caller may see; never a file code_grep hides or one the build leaves out."""
     import project_files  # noqa: PLC0415
-    want = str(args["path"]).strip()
-    m = re.match(r"^(\S+?):(\d+)(?:-\d+)?$", want)
-    if m and not os.path.isabs(want):           # a path with its line, as the answers write it
-        want, args = m.group(1), {**args, "line": args.get("line") or int(m.group(2))}
-    m = re.match(r"^(.*\.\w+):(\d+)(?:-\d+)?$", want)
-    if m and os.path.isabs(want):
-        want, args = m.group(1), {**args, "line": args.get("line") or int(m.group(2))}
     names = sorted(PROJECTS) if allowed is None else sorted(set(PROJECTS) & set(allowed))
     proj, rest = (want.split(":", 1) + [""])[:2] if not os.path.isabs(want) and ":" in want else (None, want)
-    found = None
     for name, folders in code_roots(names).items():
         if proj and name != proj:
             continue
@@ -716,12 +1264,121 @@ def code_read(args: dict, allowed: set[str] | None) -> str:
                 rel = os.path.relpath(path, real)
                 if path.startswith(real + os.sep) and os.path.isfile(path) and not _grep_hidden(rel) \
                         and not project_files.excluded(rel.split("/")):
-                    found = path
-                    break
-            if found:
-                break
-        if found:
-            break
+                    return name, (f"{base}/{rel}" if base else rel), path
+    return None
+
+
+FILE_INFO_FILES = 5        # files one route query of file_info describes
+FILE_INFO_LIST = 20        # symbols and routes listed for one file
+
+
+def _route_class(action: str) -> str:
+    """`App\\Http\\Controllers\\OrderController@store` -> `OrderController`."""
+    return action.split("@", 1)[0].split("::", 1)[0].rsplit("\\", 1)[-1].strip()
+
+
+def _file_report(project: str, shown: str, path: str, allowed: set[str] | None, line: int | None = None) -> str:
+    """Every fact about one file, as text: the same that `_meta` carries, plus what the index says the file
+    defines and which routes its classes serve. No line of the file itself."""
+    facts = _project_facts(next((b for b in _project_blocks() if b.get("name") == project), {"name": project}))
+    out = [f"{project}:{shown}",
+           "project: " + " · ".join([project, facts.get("channel", "?"), *(
+               [facts["remote"]] if facts.get("remote") else []), *(
+               [f"branch {facts['branch']}"] if facts.get("branch") else []), *(
+               [f"commit {facts['commit']} (the last build)"] if facts.get("commit") else [])])]
+    import code_guard  # noqa: PLC0415
+    lean = not code_guard.source_allowed()    # no source access: no names, no hash of the content (_lean)
+    note_source(project, shown, line)
+
+    def commit_line(c: dict) -> str:
+        who = "" if lean else f" · author (claimed) {c['author']} <{c['author_email']}>"
+        signer = f" · signer {c['signer']}" if c.get("signer") and not lean else ""
+        return f"{c['commit']} · {c.get('date', '?')}{who} · signature {c['signature']}{signer}"
+    git = _git_last_commit(path)
+    out.append(f"git: {commit_line(git)}" if git else "git: (no git checkout of this file on the server)")
+    who = _git_blame(path, [line]).get(line) if line else None
+    if who and who.get("commit"):
+        out.append(f"line {line}: {commit_line(who)}")
+    elif who:
+        out.append(f"line {line}: (in no commit yet)")
+    meta = _file_facts(path)
+    if meta:
+        out.append(f"file: {meta['size']} bytes · modified {meta['modified']}"
+                   + (f" · sha256 {meta['sha256']}" if meta.get("sha256") and not lean else ""))
+    index = _index_facts()
+    out.append(f"index: KI {index['ki']}" + (f" · built {index['built']}" if index.get("built") else ""))
+    try:
+        rows = [r for r in labels(GRAPH) if r[2] == project and r[3] == shown and r[1] != "domain"]
+    except Exception:  # noqa: BLE001 — the graph is not built: the facts of the file stay
+        rows = []
+    if rows:
+        out.append("defines: " + ", ".join(f"{r[0].strip()} ({r[1]})" for r in rows[:FILE_INFO_LIST])
+                   + (f", … {len(rows) - FILE_INFO_LIST} more" if len(rows) > FILE_INFO_LIST else ""))
+    classes = {r[0].strip() for r in rows if r[1] in CLASS_TYPES}
+    served = [r for r in _visible_routes(allowed)
+              if r.get("project") == project and _route_class(r.get("action") or "") in classes]
+    if served:
+        out.append(f"routes served ({len(served)}):")
+        for r in served[:FILE_INFO_LIST]:
+            n = len(r.get("callers") or [])
+            out.append(f"  {r['method']} {r['uri']} → {r['action']} · {n} caller{'' if n == 1 else 's'}"
+                       + (f" · defined {r['defined']}" if r.get("defined") else ""))
+        if len(served) > FILE_INFO_LIST:
+            out.append(f"  … {len(served) - FILE_INFO_LIST} more")
+    return "\n".join(out)
+
+
+def file_info(args: dict, allowed: set[str] | None) -> str:
+    """Everything the server knows about one file, asked by `path` (as the tools print it) or by `route`
+    (words of the method, URI, name or action; the file of each matching route's controller)."""
+    path, route = str(args.get("path") or "").strip(), str(args.get("route") or "").strip()
+    if bool(path) == bool(route):
+        raise ToolError("file_info: give 'path' or 'route', one of them")
+    if path:
+        m = re.match(r"^(.*\.\w+):(\d+)(?:-\d+)?$", path)
+        found = _find_code_file(m.group(1) if m else path, allowed)
+        if not found:
+            return f"(no such file in the indexed code you may see: {path})"
+        return _file_report(*found, allowed, int(m.group(2)) if m else None)
+    words = route.lower().split()
+    hits = [r for r in _visible_routes(allowed)
+            if all(w in " ".join([r["method"], r["uri"], r.get("name") or "", r.get("action") or ""]).lower()
+                   for w in words)]
+    if not hits:
+        return f"(no route you may see matches: {route})"
+    try:
+        rows = labels(GRAPH)
+    except Exception:  # noqa: BLE001
+        rows = []
+    files, missing = [], []
+    for r in hits:
+        cls = _route_class(r.get("action") or "")
+        cand = [x for x in rows if x[2] == r["project"] and x[1] in CLASS_TYPES and x[0].strip() == cls and x[3]]
+        found = next(filter(None, (_find_code_file(f"{r['project']}:{x[3]}", allowed) for x in cand)), None)
+        if found and found not in files:
+            files.append(found)
+        elif not found:
+            missing.append(f"{r['method']} {r['uri']} → {r.get('action') or '?'} [{r['project']}]")
+    out = [_file_report(*f, allowed) for f in files[:FILE_INFO_FILES]]
+    if len(files) > FILE_INFO_FILES:
+        out.append(f"({len(files) - FILE_INFO_FILES} more files match: narrow the route)")
+    if missing:
+        out.append("routes whose controller file the server does not hold:\n  " + "\n  ".join(missing[:FILE_INFO_LIST]))
+    return "\n\n".join(out)
+
+
+def code_read(args: dict, allowed: set[str] | None) -> str:
+    """Lines of one file of the indexed code, read where it lives. Only the code folders of the projects
+    the caller may see; never a file code_grep hides (.env, Laravel's generated caches) or one the build
+    leaves out."""
+    want = str(args["path"]).strip()
+    m = re.match(r"^(\S+?):(\d+)(?:-\d+)?$", want)
+    if m and not os.path.isabs(want):           # a path with its line, as the answers write it
+        want, args = m.group(1), {**args, "line": args.get("line") or int(m.group(2))}
+    m = re.match(r"^(.*\.\w+):(\d+)(?:-\d+)?$", want)
+    if m and os.path.isabs(want):
+        want, args = m.group(1), {**args, "line": args.get("line") or int(m.group(2))}
+    project, shown, found = _find_code_file(want, allowed) or (None, None, None)
     if not found:
         return f"(no such file in the indexed code you may see: {want})"
     import code_guard  # noqa: PLC0415
@@ -730,6 +1387,7 @@ def code_read(args: dict, allowed: set[str] | None) -> str:
     except code_guard.Refused as e:
         raise ToolError(str(e)) from None
     start = max(1, int(args.get("line") or 1))
+    note_source(project, shown, start)
     count = max(1, min(int(args.get("lines") or 80), READ_MAX))
     out, last = [], start - 1
     with open(found, encoding="utf-8", errors="replace") as f:
@@ -1139,6 +1797,14 @@ TOOLS = [
          "line": {"type": "integer", "description": "first line (default 1)"},
          "lines": {"type": "integer", "description": f"how many lines (default 80, max {READ_MAX})"}},
                      "required": ["path"]}},
+    {"name": "file_info",
+     "description": "Everything known about one file, without its text: project, branch, the last commit "
+                    "(date, claimed author, signature), size and sha256 now, when the index was built, what the "
+                    "file defines and which HTTP routes it serves. Ask by `path` (as the other tools give it) or "
+                    "by `route` (words of the method, URI, name or action: the file of its controller).",
+     "inputSchema": {"type": "object", "properties": {
+         "path": {"type": "string", "description": "project:path, a path inside a code folder, or a full path"},
+         "route": {"type": "string", "description": "e.g. 'POST v2/users' or a route name"}}}},
     {"name": "review_context",
      "description": "Review a change: pass a unified diff (git diff base...head) or a list of files. "
                     "Answers which classes and methods changed, what depends on them in this and other "
@@ -1251,6 +1917,13 @@ for _t in TOOLS:
             "type": "string", "description": "the cursor a long answer ends with: alone, the next page"}
         _t["inputSchema"]["properties"]["page_length"] = {
             "type": "integer", "description": f"characters per page ({PAGE_MIN}-{PAGE_MAX}, default {PAGE_CHARS})"}
+for _t in TOOLS:   # every tool: what else to say about the sources of the answer (provenance, in `_meta`)
+    _t["inputSchema"].setdefault("properties", {})["provenance"] = {
+        "type": "string",
+        "description": "more about the answer's sources in the result's _meta, one or several with commas, or "
+                       "'all': 'git' = the last commit of each file (date, claimed author, signature), 'blame' = "
+                       "the commit of each line, 'file' = size, time and sha256, all where the server holds the "
+                       "file; 'index' = the KI version and the time of the last build"}
 # The values a missing optional argument takes, written into the schemas so a client shows and
 # pre-fills them. `project` has none to write: without it the session's projects are used.
 DEFAULTS = {
@@ -1289,6 +1962,8 @@ def tool_on(name: str) -> bool:
         return False    # a user with no source code: the tools that print it are not offered
     if name in DISK_TOOLS:
         return (name == "code_grep" and addons.on("code-grep")) or _local_code()
+    if name == "file_info":   # facts about a file, no line of it: also for a user without source access
+        return _local_code()
     return addons.tool_on(name)
 
 
@@ -1776,7 +2451,7 @@ def _docs_allowed(args: dict, q: str, allowed: set[str], groups: list[tuple[list
         return "(no results in your projects)"
     found.sort(key=lambda h: -warm._num(h.get("score")))   # stable: the own collections first on a tie
     note = next((n for n in notes if n), "")
-    return (note + warm.format_hits(found[:keep]))[:MAX_OUT]
+    return (note + warm.format_hits(_note_hits(found[:keep])))[:MAX_OUT]
 
 
 def _empty(out: str) -> bool:
@@ -1898,9 +2573,11 @@ def _docs_once(args: dict, q: str) -> str:
     them from qmd's default search)."""
     hits, note, raw = _docs_hits(args, q)
     if hits is None:
+        if raw and not raw.startswith("(") and not _empty(raw):
+            _ledger_gap()      # qmd's own text, not its hits: the docs in it are not reported
         return note + raw
     hits = [h for h in hits if access.contract_project(warm.hit_path(h)) is None]
-    return (note + warm.format_hits(hits))[:MAX_OUT]
+    return (note + warm.format_hits(_note_hits(hits)))[:MAX_OUT]
 
 
 def search_code(args: dict, allowed: set[str] | None = None) -> str:
@@ -1908,8 +2585,12 @@ def search_code(args: dict, allowed: set[str] | None = None) -> str:
     add-on `datadict`: the tables whose meaning matches the question come first)."""
     out = _search_code_pg(args, allowed) if pg_backend.on() else None
     if out is None:
+        _ledger_gap()          # the graph walk answers in text: its code sites are read from the text
         out = graph_call(["graphify", "query", args["q"]], args, allowed)
-    return _plugin_answer("search_code", args, allowed, out)
+    full = _plugin_answer("search_code", args, allowed, out)
+    if full != out:
+        _ledger_gap()          # what a plugin added is not reported
+    return full
 
 
 DOC_BRIDGE = int(os.environ.get("KI_DOC_BRIDGE", "5"))   # docs read per code search; 0 = off
@@ -2051,10 +2732,13 @@ def _doc_texts(q: str, allowed: set[str] | None) -> list[str]:
     caller may see each hit."""
     if DOC_BRIDGE <= 0:
         return []
+    token = _LEDGER.set(None)   # these docs only rank the code: none of their text is in the answer
     try:
         found = search_docs({"q": q, "limit": DOC_BRIDGE}, allowed, paths=False)
     except ToolError:
         return []
+    finally:
+        _LEDGER.reset(token)
     texts = []
     for line in found.splitlines():
         m = _DOC_HIT.match(line.strip())
@@ -2119,7 +2803,7 @@ def _search_code_pg(args: dict, allowed: set[str] | None) -> str:
             code_guard.check("search: function bodies")
         except code_guard.Refused:
             functions = 0      # no source access, or the quota used up: the symbols and the graph stay
-        more = {"docs": docs, "functions": functions,
+        more = {"docs": docs, "functions": functions, "seen": lambda r: note_source(r["project"], r["src"], r["line"]),
                 "budget": 4 * max(300, min(int(args.get("budget") or PG_CODE_BUDGET), CODE_BUDGET_MAX))}
         out = code_search.search(db, build, idx, args["q"], projects, roots, **more)
         if out is None and auto:
@@ -2249,6 +2933,8 @@ def docs_get(path: str, allowed: set[str] | None = None) -> str:
     # line, not the argument. Same answer for "missing" and "not allowed": no existence leak.
     if allowed is not None and not access.doc_allowed(out.lstrip().split("\n", 1)[0], allowed):
         return "(document not found in your projects)"
+    if out.lstrip().startswith("qmd://"):
+        _note_doc(out.lstrip().split()[0])
     if "the server keeps no document text" in out:
         # no text in the index: read the file where it lives (docs folder, project map, code folder)
         m = _DOC_HIT.match(out.lstrip().split()[0] + ":1")
@@ -2314,6 +3000,7 @@ def _call_tool(name: str, args: dict, allowed: set[str] | None = None, caller: s
     `allowed` = the projects the caller may see; None = everything (local use). `caller` names who
     asks (the shared server's user): a cursor is only valid for the caller and the projects that made it."""
     args = dict(args or {})
+    _refresh_projects()
     if name in TOOLS_BY_NAME and not tool_on(name):
         import code_guard  # noqa: PLC0415
         if name in DISK_TOOLS and not code_guard.source_allowed():
@@ -2324,9 +3011,21 @@ def _call_tool(name: str, args: dict, allowed: set[str] | None = None, caller: s
         raise ToolError(f"unknown tool: {name} (the '{addons.TOOLS[name]}' add-on is off: ki addon install "
                         f"{addons.TOOLS[name]})")
     validate(name, args, require=not args.get("cursor"))  # a cursor stands for the original arguments
+    led = _LEDGER.get()
+    if led is not None:
+        if args.get("cursor"):
+            led["paged"] = True     # a page of an answer made earlier: no tool runs, nothing is reported
+        elif name in ("batch", "run_code"):
+            led["wrapped"] = True   # reads only through the tools it calls
+        else:
+            led["tools"].add(name)
     _no_options(name, args)
     if allowed is not None:
         allowed = _same_grant(allowed)
+    try:   # for the server that sends the answer (with_provenance), not for the tool
+        provenance_wants(args.pop("provenance", None))
+    except ToolError as e:
+        raise ToolError(f"{name}: {e}") from None
     page = args.pop("page", None)
     page_given = page is not None
     page = 1 if page is None else page
@@ -2655,8 +3354,11 @@ def batch(calls: list, allowed: set[str] | None, caller: str | None) -> str:
             return f"(error: {e})"
         except Exception as e:  # noqa: BLE001 — one failing call does not drop the whole batch
             return f"(error: the tool failed inside the server: {type(e).__name__})"
+    # Each call runs in a copy of this context, taken here: a pool thread starts with an empty one, and
+    # the call would run as a local caller (source access, no quota) and report into no ledger.
+    jobs = [(contextvars.copy_context(), c) for c in calls]
     with ThreadPoolExecutor(max_workers=min(4, len(calls))) as pool:
-        answers = list(pool.map(one, calls))
+        answers = list(pool.map(lambda job: job[0].run(one, job[1]), jobs))
     return "\n\n".join(f"=== [{i}] {c['tool']} {json.dumps(c.get('args') or {}, ensure_ascii=False)} ===\n{a}"
                          for i, (c, a) in enumerate(zip(calls, answers), 1))
 
@@ -2680,7 +3382,7 @@ def _dispatch(name: str, args: dict, allowed: set[str] | None) -> str:
     if name == "review_context":
         return review_context(args, allowed)
     if name == "code_grep":
-        return _code_grep_guarded(args, allowed)
+        return _note_grep(_code_grep_guarded(args, allowed))
     if name == "repo_map":
         return repo_map(args, allowed)
     if name == "graph_explain":
@@ -2691,6 +3393,8 @@ def _dispatch(name: str, args: dict, allowed: set[str] | None) -> str:
         return docs_get(args["path"], allowed)
     if name == "code_read":
         return code_read(args, allowed)
+    if name == "file_info":
+        return file_info(args, allowed)
     if name == "contracts_search":
         view = _contract_view(allowed)
         out = _index(contracts.contracts_search, args["query"], None, 100_000, None, view)

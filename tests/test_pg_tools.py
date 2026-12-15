@@ -370,7 +370,10 @@ class RealGraphTools(_Tools):
                 with self.subTest(tool=tool, args=args, allowed=allowed):
                     t0 = time.monotonic()
                     want, got = self.both(tool, args, allowed)
-                    self.assertEqual(got, want)
+                    if _own_code_search(tool, args):   # Postgres mode has its own code search: other text
+                        _check_own_code_search(self, got, args, allowed, want)
+                    else:
+                        self.assertEqual(got, want)
                     self.assertLess(time.monotonic() - t0, 120)
 
 

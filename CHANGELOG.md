@@ -14,6 +14,45 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+### Added
+- Provenance as data. A tool result carries `_meta["ki/provenance"]`: the projects of the answer (channel `git`
+  or `local`, the remote without its login, the branch, the commit the last build saw) and its sources, code
+  and docs. The tools report what they read into a ledger of the call; `coverage` says whether the list is
+  exact (`complete`: `code_grep`, `code_read`, `file_info`, `docs_get`, and `search` on the Postgres backend),
+  reported plus the code sites of the
+  text (`partial`), or the code sites of the text only (`code-sites`). The text of the answer is the same.
+  Facts only: no trust level. A caller gets the facts of the projects it may see; a user without source access
+  gets no names and no hash. For a gateway that rates what an agent reads (`docs/tools.md`, "Provenance";
+  `ki_core.provenance`, tests in `tests/test_provenance*.py`, `tests/test_file_info.py`).
+- Every tool takes the argument `provenance`, one value or several with commas, or `all`: `git` adds the last
+  commit of each source file (commit, date, claimed author and e-mail, the state of the signature, the signer
+  of a good one), `blame` the commit of the source's line, `file` its size, time and sha256, `index` the KI version and the time of the last good
+  build. Read at answer time and stored nowhere. What the server does not have is left out.
+- `file_info`: everything known about one file without its text, asked by `path` or by `route` (the file of
+  the route's controller): project, branch, build commit, the last commit of the file, size and sha256, the
+  time of the last build, what the file defines, the routes it serves. The facts are also in `_meta`.
+
+### Security
+- A call inside `batch` ran without its user: the pool thread started with an empty context, so the call was
+  taken for a local caller. A user without source access could read code through
+  `batch` → `code_read` / `code_grep`, and the daily quota of code lines did not count there. Each call of a
+  batch now runs in a copy of the caller's context.
+
+### Fixed
+- The server did not know the projects `ki sync` lists from a code host (`[[source]]`): it read only the
+  hand-written `[[project]]` blocks, so a synced project was "unknown project" in the `project` argument and
+  had no remote, branch or commit in the provenance. It now reads `<data>/synced-projects.json` as the build
+  does (a hand-written block wins on a name). A running server reads its projects again when the config or
+  the synced list changes: no restart after `ki sync`.
+- Tests that compared with this machine's own data: `test_pg_tools` (real graph) now checks the code search
+  of the Postgres backend as the fixture test does; on a qmd patched to join words with OR, `test_pg_docs` checks that
+  the Postgres hits are inside qmd's wider list, in its order.
+- A commit with an SSH signature that git cannot check (no list of allowed signers) was reported as
+  `signature: none`, as git itself says; it is `cannot-check` now, read from the commit's header.
+- `ki.projects.toml` is parsed once per change of the file, not on each call that needs a project block.
+- Three tests read the checkout's own data folder and failed on a machine with a local build
+  (`test_code_grep`, `test_cheap_answers`): they now state whether the server has the code.
+
 ## [0.19.0] — 2026-12-04
 
 ### Added

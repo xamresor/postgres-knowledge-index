@@ -55,14 +55,18 @@ def _log(msg: str) -> None:
 
 
 def handle_message(msg, *, call, instructions, extra_tools=(), extra_calls=None, on_call=None,
-                   on_initialize=None, log=_log) -> dict | None:
+                   on_initialize=None, log=_log, provenance=None) -> dict | None:
     """One JSON-RPC message -> answer (None for a notification). Never raises.
 
     `call(name, args) -> text` runs a core tool (ToolError = an error answer). `instructions()` is the
     text of `initialize`. `extra_tools` are schemas besides the core's, answered by
-    `extra_calls[name](args) -> text`. `on_call(name, args, ok, seconds)` counts a core tool call."""
+    `extra_calls[name](args) -> text`. `on_call(name, args, ok, seconds)` counts a core tool call.
+    `provenance(text, want, ledger) -> dict | None` (`want`: the call's argument `provenance`; `ledger`:
+    what the tools of the call reported, ki_core.sources_ledger) names the sources of a core tool's answer for the result's `_meta`
+    (ki_core.provenance with the caller's projects); without it the result carries none."""
     try:
-        return _handle(msg, call, instructions, extra_tools, extra_calls or {}, on_call, on_initialize, log)
+        return _handle(msg, call, instructions, extra_tools, extra_calls or {}, on_call, on_initialize, log,
+                       provenance)
     except Exception as e:  # noqa: BLE001 — one bad message must not drop the connection
         log(f"rpc: internal error {type(e).__name__}: {str(e)[:200]}")
         if not isinstance(msg, dict) or "id" not in msg:
@@ -70,7 +74,8 @@ def handle_message(msg, *, call, instructions, extra_tools=(), extra_calls=None,
         return rpc_error(msg.get("id"), -32603, "internal error")
 
 
-def _handle(msg, call, instructions, extra_tools, extra_calls, on_call, on_initialize, log) -> dict | None:
+def _handle(msg, call, instructions, extra_tools, extra_calls, on_call, on_initialize, log,
+            provenance=None) -> dict | None:
     if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
         return rpc_error(msg.get("id") if isinstance(msg, dict) else None, -32600, "invalid request")
     method, mid = msg.get("method"), msg.get("id")
@@ -116,9 +121,12 @@ def _handle(msg, call, instructions, extra_tools, extra_calls, on_call, on_initi
             return rpc_error(mid, -32602, f"unknown tool: {name}")
         if not isinstance(args, dict):
             return rpc_error(mid, -32602, "arguments must be an object")
+        want = ki_core.provenance_want(name, args)   # read now: the call takes it out of the arguments
         t0 = time.monotonic()  # ki_core limits the processes at once (KI_MAX_*_JOBS, bounded wait)
+        led = None
         try:
-            text, err = call(name, args), False
+            with ki_core.sources_ledger() as led:     # what the tools of this call read
+                text, err = call(name, args), False
         except ki_core.ToolError as e:
             text, err = f"(error: {e})", True
         except Exception as e:  # noqa: BLE001 — a fault in a tool is an error answer, not a dropped socket
@@ -126,7 +134,10 @@ def _handle(msg, call, instructions, extra_tools, extra_calls, on_call, on_initi
             text, err = f"(error: the tool failed inside the server: {type(e).__name__})", True
         if on_call:
             on_call(name, args, not err, time.monotonic() - t0)
-        return rpc_result(mid, {"content": [{"type": "text", "text": text}], "isError": err})
+        result = {"content": [{"type": "text", "text": text}], "isError": err}
+        if provenance and not err:
+            result = ki_core.with_provenance(result, text, fn=provenance, want=want, ledger=led)
+        return rpc_result(mid, result)
     return rpc_error(mid, -32601, f"method not found: {method}")
 
 

@@ -670,11 +670,19 @@ class AgainstQmd(_Db):
 
     def test_whole_sentence_keyword_search(self):
         """One lex line with several words: qmd joins them with AND."""
+        # A qmd patched to join the words with OR (a local build for better recall) answers a word that is
+        # nowhere with the docs of the other word. There its list is wider: ours must be inside it, in its
+        # order, and "nothing matches" must stay empty.
+        joins_with_or = bool(self.qmd_hits("lex: alpha zzqqneverwritten"))
         for q in ("permission webhook", "doc-search port", "alpha port 8893", "nothing matches this"):
-            want = self.qmd_hits(f"lex: {q}")
-            got = pg_docs.search(self.db, [{"type": "lex", "query": q}], [], 10)
+            want = [h["file"][len("qmd://"):] for h in self.qmd_hits(f"lex: {q}")]
+            got = [h["file"] for h in pg_docs.search(self.db, [{"type": "lex", "query": q}], [], 10)]
             with self.subTest(q=q):
-                self.assertEqual([h["file"] for h in got], [h["file"][len("qmd://"):] for h in want])
+                if joins_with_or:
+                    self.assertEqual(got, [f for f in want if f in got])
+                    self.assertEqual(bool(got), bool(want))
+                else:
+                    self.assertEqual(got, want)
 
     def test_paths_and_docids_equal_qmds_index(self):
         con = sqlite3.connect(self.env["INDEX_PATH"])

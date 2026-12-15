@@ -94,6 +94,10 @@ class CodeGrepOffByDefault(unittest.TestCase):
         p = mock.patch.dict(os.environ, {"KI_ADDONS": "none"})
         p.start()
         self.addCleanup(p.stop)
+        # a server without the code: not the checkout's own data folder, which may hold a developer's build
+        q = mock.patch.object(ki_core, "_local_code", lambda: False)
+        q.start()
+        self.addCleanup(q.stop)
 
     def test_not_listed(self):
         self.assertNotIn("code_grep", [t["name"] for t in ki_core.tools()])

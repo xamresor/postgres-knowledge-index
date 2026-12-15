@@ -12,6 +12,7 @@
 | `search` | docs and code by meaning: the best classes and functions with `file:line`, the source of the best few functions (`functions`, default 2), and the docs with the file to open and the matching lines |
 | `code_grep` | exact text with a regular expression: config keys, SQL, error messages, full lists |
 | `code_read` | lines of one code file, for when the answer needs the code itself |
+| `file_info` | everything known about one file, without its text: asked by `path` or by `route` |
 | `repo_map` | a first look at a project: what most of the code leans on; with `unused`, dead-code candidates |
 
 **No checkout needed.** `code_grep` and `code_read` read the code where the server keeps it (a local server: your
@@ -332,3 +333,97 @@ project's name and version from `pyproject.toml`, or the KI project name and `0.
 The other indexers need the runtime of their language (`scip-php`: PHP and `vendor/`; `scip-go`: the Go
 toolchain; `scip-java`: a JVM and the project's build). Run them where the project builds, in its CI, and
 put the file at `<data>/scip/<project>.<name>.scip`.
+
+## Provenance: where an answer came from, as data
+
+A tool result carries `_meta["ki/provenance"]` when its answer names a project or a `path:line`. The text of
+the answer does not change. A gateway or a firewall in front of an agent can then decide by rules how far to
+trust what the agent just read, without parsing prose.
+
+```json
+{"content": [{"type": "text", "text": "shop-api:app/Order.php:12: class Order"}],
+ "isError": false,
+ "_meta": {"ki/provenance": {
+   "version": 1,
+   "projects": [{"project": "shop-api", "channel": "git", "remote": "https://git.example.com/shop/api.git",
+                 "branch": "main", "commit": "1111111111111111111111111111111111111111"}],
+   "sources": [{"project": "shop-api", "path": "app/Order.php", "line": 12}]}}}
+```
+
+- **`projects`**: each project the answer names. `channel` is `git` (a `[[project]]` with `git`) or `local`
+  (folders on the server). `remote` is the git remote without its login. `branch` is the configured branch.
+  `commit` is the commit the last build saw; it is left out when the build did not learn it.
+- **`sources`**: each `path:line` of the answer, at most 200 (`sources_cut: true` when there were more).
+  `project` is `null` when the answer names several projects and the line does not say which.
+- **Facts only.** KI does not rate trust: there is no trust level. The reader of these fields decides.
+- **`coverage` says how far to rely on the list.** The sources are what the tools of the call reported they
+  read, not what the text looks like.
+
+  | `coverage` | Meaning |
+  |---|---|
+  | `complete` | every tool of the call reported what it read: `code_grep`, `code_read`, `file_info`, `docs_get`, `search` (see below), and a `batch` or `run_code` of only these. Every source of the answer is in the list, and text quoted inside the answer adds nothing to it |
+  | `partial` | some tool does not report all it reads: the graph tools, `contracts_search`, `connections`, `repo_map`, `review_context`. Their answers hold names and places, not the text of files. The list holds what was reported plus the code sites and doc hits the text names |
+  | `code-sites` | no report: a later page of a long answer. Only the code sites and doc hits the text names |
+
+  `search` is `complete` when its docs half answered with hits (the usual case) and its code half is the code
+  search of the Postgres backend. It is `partial` on the file backend (the code half is a graph walk that
+  answers in text), when qmd answered in plain text instead of hits, and when a plugin added to the answer.
+
+  A code site read from the text can be quoted text that only looks like `project:path:line:`, and a quoted doc
+  is not among them. So only `complete` supports "every source of this answer is in the list".
+- **`kind`** is `code` or `doc`. A doc is named by its path inside the project's docs; with `provenance` it gets
+  `git` and `file` like a code file, where the server holds the file.
+- **`projects`** are those of the sources and of the answer's own `[projects: …]` line. A project name that
+  only occurs as a word in the text is not listed.
+- **Access.** A caller gets the facts and sources of the projects it may see, and of no other. A local project
+  never names a folder of the server here.
+- An error answer and an answer that names nothing carry no `_meta`.
+
+**One file, asked directly: `file_info`.** Give `path` (as the other tools print it: `project:path`, a path
+inside a code folder, or a full path on the server) or `route` (words of the method, URI, name or action, e.g.
+`POST v2/orders`: the file of the controller of each matching route, at most 5 files). A path with a line
+(`project:path:12`) also says who last changed that line. The answer lists the
+project with its branch and build commit, the last commit of the file, its size and sha256, the time of the
+last build, what the file defines and which routes its classes serve with the number of callers. The same
+facts are in `_meta["ki/provenance"]`, as with `provenance: "all"`. No line of the file is printed, so a user
+without source access may call it. It is offered where the server holds the code.
+
+**More on request: the argument `provenance`.** Every tool takes it: one value, several with commas
+(`"git,file"`), or `"all"`. What the server has is added; what it does not have is left out, with no error.
+
+| Value | Adds | Where |
+|---|---|---|
+| `git` | the last commit that changed the file: `commit`, `date`, `author`, `author_email`, `signature`, `signer` | `git` of each source |
+| `blame` | the commit that last changed the source's line, with the same fields as `git`; `{"committed": false}` for a line in no commit yet | `blame` of each source that has a line |
+| `file` | the file as the server holds it now: `size`, `modified` (UTC), `sha256` | `file` of each source |
+| `index` | the KI version that answers (`ki`) and the time of the last good build (`built`, the server's local time) | `index` of the whole answer |
+
+```json
+{"project": "shop-api", "path": "app/Order.php", "line": 12,
+ "git": {"commit": "0a0029ad86bdc58cb96ff164bd0637e5188068d7", "date": "2026-12-01T10:00:00+02:00",
+         "author": "Ann Dev", "author_email": "ann@example.com", "signature": "none"},
+ "file": {"size": 23, "modified": "2026-12-01T08:00:00Z",
+          "sha256": "9f2c…"}}
+```
+
+- **`author` is a claim.** A commit carries whatever name and e-mail its writer typed. Treat it as checked only
+  when `signature` is `good`; then `signer` names who signed. The other values of `signature`: `good-untrusted`
+  (a valid signature by a key git does not trust), `bad`, `expired`, `expired-key`, `revoked-key`,
+  `cannot-check` (git has no key to check with), `none`. git itself says "no signature" for a commit with an
+  SSH signature when the repository names no list of allowed signers; KI reads the commit's header and says
+  `cannot-check` there, so `none` means the commit carries no signature.
+- **`sha256` ties a decision to the content.** An approval given for one hash does not cover the file after it
+  changes. A file over 8 MB gets no hash.
+- **What is there is added.** A file the server does not hold (a git project without the `code-grep` add-on, a
+  doc, a path outside the project's code folders) gets neither `git` nor `file`. `git` also needs the folder to
+  be a git checkout.
+- **Read at answer time, stored nowhere.** The names and e-mails are personal data of your developers: they
+  come from your repository on your server, only when a call asks, and only for the projects the caller may see.
+- **A user without source access** (the "No source code" box, `KI_NO_SOURCE=1`) gets the commit, its date and
+  the state of its signature, the size and the time of the file, but no `author`, `author_email`, `signer` and
+  no `sha256`: a hash confirms a guess of the content of a small file. The same in `file_info`.
+- **Hidden files stay hidden.** A file the tools never show (`.env*`, `bootstrap/cache/`) or the build leaves out
+  gets no `git`, `blame` or `file`, also when a text names it.
+- **Limits.** At most 50 files, 30 blamed lines and 10 seconds an answer, 5 seconds a git command
+  (`files_cut: true` when a limit left a source without a lookup).
+  The argument is not kept by a cursor: send it again with the next page. Another value is a bad request.
