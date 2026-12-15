@@ -14,6 +14,8 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+## [0.20.0] — 2026-12-15
+
 ### Added
 - Provenance as data. A tool result carries `_meta["ki/provenance"]`: the projects of the answer (channel `git`
   or `local`, the remote without its login, the branch, the commit the last build saw) and its sources, code
