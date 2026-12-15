@@ -14,6 +14,26 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+## [0.20.1] — 2026-12-15
+
+### Added
+- **`bench/provenance_eval.py`: a check of the source list on your own index.** It calls the real tools and
+  reads each answer twice: the list in `_meta["ki/provenance"]`, and the paths the text shows. Four numbers
+  per tool: `complete`, `true` (a listed source is a real file of its project), `found` (a path the answer
+  shows is in the list), `project`. No model, no question file needed. The fixes below came from its first run.
+- **A doc of no project names its collection.** A source of kind `doc` without a `project` (the server's own
+  `docs/`) carries `collection`, so a reader knows where `server.md` is.
+
+### Fixed
+- **A place got the project of the call, not its own.** `graph_affected` with `project` named also prints the
+  callers in the frontend; the list gave them the named project. The project of a place is now the one whose
+  code folder holds the file. When several other projects hold a file with that path, `project` is `null`.
+- **Rows the list did not read.** `- README.md [documents] app/README.md` (a `documents` row outside the code
+  folders is a `doc`), `Source: app/X.php` without a line, the namesakes of `graph_explain`
+  (`(method, shop-api app/X.php)`), the rows of `problems` (`[web] unknown-route web/lib/x.ts:L306`) and of
+  `repo_map` for all projects (the project comes from the `## web:` heading).
+- **`provenance: git` on the server's own docs added nothing**: the file was not found.
+
 ## [0.20.0] — 2026-12-15
 
 ### Added

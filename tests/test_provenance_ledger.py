@@ -64,6 +64,32 @@ class Ledger(Base):
         self.assertEqual(facts["sources"], [{"project": "shop-api", "path": "guides/refunds.md", "line": None,
                                              "kind": "doc"}])
 
+    def test_a_doc_of_no_project_names_its_collection(self):
+        # found by bench/provenance_eval.py: `server.md` without a project says nothing about where it is
+        with mock.patch.object(ki_core, "run", lambda cmd, **kw: DOC.replace("ki-shop-api", "ki")):
+            facts = _call("docs_get", {"path": "qmd://ki/guides/refunds.md"})["_meta"]["ki/provenance"]
+        self.assertEqual(facts["sources"], [{"project": None, "path": "guides/refunds.md", "line": None,
+                                             "kind": "doc", "collection": "ki"}])
+
+    def test_the_file_of_the_servers_own_docs_is_found(self):
+        # the build indexes <data>/docs as the collection `ki-ki` (KI_SELF_DOCS_NAME); no project block names it
+        docs = os.path.join(self.tmp.name, "docs")
+        os.makedirs(docs)
+        with open(os.path.join(docs, "server.md"), "w") as f:
+            f.write("# The shared server\n")
+        with mock.patch.object(ki_core, "KI", self.tmp.name):
+            self.assertEqual(ki_core._doc_file("ki-ki", "server.md"), os.path.realpath(os.path.join(docs, "server.md")))
+            self.assertIsNone(ki_core._doc_file("ki-ki", "../api/app/Order.php"))
+            self.assertIsNone(ki_core._doc_file("ki-other", "server.md"))
+
+    def test_a_documents_row_outside_the_code_folders_is_a_doc(self):
+        text = ("[projects: shop-api]\n\nAffected nodes for Order\n"
+                "- PLAN.md [documents] refactor/PLAN.md\n- README.md [documents] app/README.md")
+        with mock.patch.object(ki_core, "_dispatch_tool", lambda name, a, al: text):
+            facts = _call("graph_affected", {"symbol": "Order", "project": "shop-api"})["_meta"]["ki/provenance"]
+        self.assertEqual({(s["path"], s["kind"]) for s in facts["sources"]},
+                         {("refactor/PLAN.md", "doc"), ("app/README.md", "code")})
+
     def test_code_read_reports_the_file_it_read(self):
         facts = _call("code_read", {"path": "shop-api:app/Order.php"})["_meta"]["ki/provenance"]
         self.assertEqual(facts["coverage"], "complete")
@@ -311,6 +337,78 @@ class IndexTools(Base):
                          ("complete", ["shop-api", "web"]))
         facts = self.facts("problems", {}, PROBLEMS)
         self.assertEqual((facts["coverage"], [p["project"] for p in facts["projects"]]), ("complete", ["billing"]))
+
+    def test_a_place_in_the_folder_of_another_project_gets_that_project(self):
+        # found by bench/provenance_eval.py: `graph_affected` with `project` named printed the frontend's call
+        # sites, and the list gave them the project of the call
+        text = ("[projects: shop-api]\n\nAffected nodes for Order\n"
+                "- .pay() [calls] app/Models/Order.php:L20\n"
+                "- fetchOrders() [http_request] web/lib/orders-api.ts:L17\n"
+                "- job() [calls] tools/job.py:L3")
+        roots = {"shop-api": [("app", "/srv/shop/app")], "web": [("web", "/srv/web")], "billing": [("src", "/srv/b/src")]}
+        with mock.patch.object(ki_core, "code_roots", lambda names: {n: roots[n] for n in names if n in roots}):
+            facts = self.facts("graph_affected", {"symbol": "Order", "project": "shop-api"}, text)
+        self.assertEqual(self.places(facts), {("shop-api", "app/Models/Order.php", 20),
+                                              ("web", "web/lib/orders-api.ts", 17),
+                                              ("shop-api", "tools/job.py", 3)})   # nobody else's folder: stays
+        self.assertEqual([p["project"] for p in facts["projects"]], ["shop-api", "web"])
+
+    def test_two_projects_with_the_same_folder_name_are_told_apart_by_the_file(self):
+        # found on a real index: the API and its Nuxt frontend both keep their code in `app/`
+        front = os.path.join(self.tmp.name, "front", "app")
+        os.makedirs(os.path.join(front, "pages"))
+        with open(os.path.join(front, "pages", "new.vue"), "w") as f:
+            f.write("<template/>\n")
+        api = os.path.join(self.tmp.name, "api", "app")              # holds Order.php (setUp)
+        roots = {"shop-api": [("app", api)], "web": [("app", front)]}
+        text = ("[projects: shop-api]\n\n- Order [references] app/Order.php:L2\n"
+                "- save() [http_request] app/pages/new.vue:L9\n- gone() [calls] app/Gone.php:L1")
+        with mock.patch.object(ki_core, "code_roots", lambda names: {n: roots[n] for n in names if n in roots}):
+            facts = self.facts("graph_affected", {"symbol": "Order", "project": "shop-api"}, text)
+        self.assertEqual(self.places(facts), {("shop-api", "app/Order.php", 2), ("web", "app/pages/new.vue", 9),
+                                              ("shop-api", "app/Gone.php", 1)})     # in no folder: stays
+        other = os.path.join(self.tmp.name, "admin", "app")          # a second frontend with the same file
+        os.makedirs(os.path.join(other, "pages"))
+        with open(os.path.join(other, "pages", "new.vue"), "w") as f:
+            f.write("<template/>\n")
+        roots["billing"] = [("app", other)]
+        with mock.patch.object(ki_core, "code_roots", lambda names: {n: roots[n] for n in names if n in roots}):
+            facts = self.facts("graph_affected", {"symbol": "Order", "project": "shop-api"}, text)
+        self.assertIn((None, "app/pages/new.vue", 9), self.places(facts))     # two could own it: no project named
+
+    def test_a_place_keeps_the_project_of_its_row_when_the_folders_are_unknown(self):
+        text = "[projects: shop-api]\n\n- fetchOrders() [http_request] web/lib/orders-api.ts:L17"
+        with mock.patch.object(ki_core, "code_roots", lambda names: {}):
+            facts = self.facts("graph_affected", {"symbol": "Order", "project": "shop-api"}, text)
+        self.assertEqual(self.places(facts), {("shop-api", "web/lib/orders-api.ts", 17)})
+
+    def test_a_row_that_ends_with_a_file_names_it(self):
+        text = ("[projects: shop-api]\n\nAffected nodes for Order\n"
+                "- README.md [documents] app/README.md\n- ORDERS.md [documents] inf")
+        facts = self.facts("graph_affected", {"symbol": "Order", "project": "shop-api"}, text)
+        self.assertEqual(self.places(facts), {("shop-api", "app/README.md", None)})
+
+    def test_graph_explain_names_a_source_without_a_line_and_the_namesakes(self):
+        text = ("[projects: shop-api]\n\nNode: Order\n  ID:        shop-api::app_models_order\n"
+                "  Source:    app/Models/Order.php\n\n"
+                "(Also named like this, not shown: .order() (method, billing src/Cart.php); "
+                ".order() (method, shop-api app/Models/Basket.php). Ask for one by its node ID or as Class.method.)")
+        facts = self.facts("graph_explain", {"symbol": "Order"}, text)
+        self.assertEqual(self.places(facts), {("shop-api", "app/Models/Order.php", None),
+                                              ("billing", "src/Cart.php", None),
+                                              ("shop-api", "app/Models/Basket.php", None)})
+
+    def test_repo_map_of_all_projects_takes_the_project_from_each_heading(self):
+        text = ("[projects: all]\n\n## shop-api: 2 files, 9 symbols\nmost depended on:\n"
+                "- Order (app/Models/Order.php) — 14 dependents\n\n"
+                "## billing: 1 files, 3 symbols\nmost depended on:\n- Invoice (src/Invoice.php) — 2 dependents")
+        facts = self.facts("repo_map", {}, text)
+        self.assertEqual(self.places(facts), {("shop-api", "app/Models/Order.php", None),
+                                              ("billing", "src/Invoice.php", None)})
+
+    def test_a_problem_row_gives_its_project_to_its_place(self):
+        facts = self.facts("problems", {}, "Problems: web/unknown-route 1\n\n[web] unknown-route web/lib/orders-api.ts:L306")
+        self.assertEqual(self.places(facts), {("web", "web/lib/orders-api.ts", 306)})
 
     def test_a_limited_caller_gets_only_its_places(self):
         facts = self.facts("graph_routes", {"from": "OrderController", "to": "Invoice"}, PATH, {"shop-api"})

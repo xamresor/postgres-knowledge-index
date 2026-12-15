@@ -673,8 +673,11 @@ def _note_hits(hits: list[dict]) -> list[dict]:
 
 _PATH = r"(?:(?:\([\w@.-]+\)|[\w@.\[\]+~-]+)/)*[\w@.\[\]+~-]+\.\w+"      # also `app/[id]/(shop)/page.tsx`
 _ROW_SITE = re.compile(r"(?:(?<![\w/.-])([A-Za-z0-9][\w.-]*)[ :])?(?<![\w/@.\[\]+~-])(" + _PATH + r"):L(\d+)\b")
-_ROW_SOURCE = re.compile(r"^\s*Source:\s+(" + _PATH + r") L(\d+)\s*$")
-_ROW_FILE = re.compile(r"\((" + _PATH + r")\)")
+_ROW_SOURCE = re.compile(r"^\s*Source:\s+(" + _PATH + r")(?: L(\d+))?\s*$")
+# `(app/X.php)`, and `(method, shop-api app/X.php)` of the namesakes graph_explain does not show
+_ROW_FILE = re.compile(r"(?:\(|(?<![\w/.-])([A-Za-z0-9][\w.-]*) )(" + _PATH + r")\)")
+_ROW_TAIL = re.compile(r"\[(\w+)\] (" + _PATH + r")\s*$")          # `- README.md [documents] app/README.md`
+_ROW_HEADING = re.compile(r"^## ([A-Za-z0-9][\w.-]*):")     # repo_map: the rows below are of this project
 _ROW_OWNER = re.compile(r"^\s*- ([A-Za-z0-9][\w.-]*):")
 _ROW_PROJECTS = (re.compile(r"^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|ANY) \S.*\(([A-Za-z0-9][\w.-]*)\)\s*$"),
                  re.compile(r"^\[([A-Za-z0-9][\w.-]*)\] "),
@@ -685,10 +688,44 @@ def _note_index(out: str) -> str:
     """The places and projects in the rows of an index tool's answer. The rows are written by the tool from
     the index, so reading them here is the tool's own report; what a program prints around a call
     (`run_code`) never comes through here. A place without a project of its own gets the project of its
-    row (`- web:fetch()  (web/lib/x.ts:L17)`), else the one project of the `[projects: …]` line."""
+    row (`- web:fetchOrders()  (web/lib/x.ts:L17)`, `[web] unknown-route ...`), else of the heading above it
+    (`## web: ...`), else the one project of the `[projects: ...]` line. A place whose file is not in
+    a code folder of that project and is in one of exactly one other project is of the other project
+    (`graph_affected` with `project` named also prints the callers in the frontend); without the files, the
+    name of the first folder decides the same way. A `documents` row outside the code folders is a doc."""
     led = _LEDGER.get()
     if led is None:
         return out
+    folders: dict[str, dict] = {}
+
+    def place(project: str | None, path: str, line: int | None, documents: bool = False) -> None:
+        if not folders:
+            try:
+                found = code_roots(sorted(PROJECTS))
+            except Exception:  # noqa: BLE001 - unknown folders: the project of the row stays
+                found = {}
+            folders.update({n: {b: f for b, f in rows if b} for n, rows in found.items()})
+            folders.setdefault("", {})                # read once, also when nothing is known
+        top, _, rest = path.partition("/")
+
+        def holds(name: str) -> bool:
+            folder = folders.get(name, {}).get(top)
+            return bool(folder and rest) and os.path.isfile(os.path.join(folder, rest))
+
+        if not (project and holds(project)):
+            owners = [n for n in folders if n and n != project and holds(n)]      # by the file itself
+            if len(owners) != 1 and (not project or (folders.get(project) and top not in folders[project])):
+                owners = [n for n, names in folders.items() if n and top in names]    # by the folder name
+            if len(owners) == 1:
+                project = owners[0]
+                led.setdefault("projects", set()).add(project)
+            elif len(owners) > 1 and all(holds(n) for n in owners):
+                project = None                        # the file of several projects, not of this one: not known
+            elif documents and project and folders.get(project) and top not in folders[project]:
+                note_source(project, path, line, "doc", f"{COLLECTION}-{project}")    # a doc of the project
+                return
+        note_source(project, path, line)
+
     head = [n for found in _PROJECTS_HEAD.findall(out) for n in (x.strip() for x in found.split(",")) if n in PROJECTS]
     only = head[0] if len(set(head)) == 1 else None
     for row in out.split("\n"):
@@ -696,7 +733,10 @@ def _note_index(out: str) -> str:
         if ident and ident.group(1) in PROJECTS:
             only = ident.group(1)
             led.setdefault("projects", set()).add(only)
-        owner = _ROW_OWNER.match(row)
+        heading = _ROW_HEADING.match(row)
+        if heading and heading.group(1) in PROJECTS:
+            only = heading.group(1)
+        owner = _ROW_OWNER.match(row) or _ROW_PROJECTS[1].match(row)
         base = owner.group(1) if owner and owner.group(1) in PROJECTS else only
         for rx in _ROW_PROJECTS:
             m = rx.match(row)
@@ -705,14 +745,16 @@ def _note_index(out: str) -> str:
                     led.setdefault("projects", set()).add(name)
         m = _ROW_SOURCE.match(row)
         if m:
-            note_source(base, m.group(1), int(m.group(2)))
+            place(base, m.group(1), int(m.group(2)) if m.group(2) else None)
         lined = set()
         for m in _ROW_SITE.finditer(row):
             lined.add(m.group(2))
-            note_source(m.group(1) if m.group(1) in PROJECTS else base, m.group(2), int(m.group(3)))
-        for m in _ROW_FILE.finditer(row):
-            if m.group(1) not in lined and "/" in m.group(1):
-                note_source(base, m.group(1), None)
+            place(m.group(1) if m.group(1) in PROJECTS else base, m.group(2), int(m.group(3)))
+        for m in list(_ROW_FILE.finditer(row)) + list(_ROW_TAIL.finditer(row)):
+            path = m.group(m.lastindex)
+            if path not in lined and "/" in path:
+                named = m.group(1) if m.re is _ROW_FILE and m.group(1) in PROJECTS else base
+                place(named, path, None, m.re is _ROW_TAIL and m.group(1) == "documents")
     return out
 
 
@@ -1133,7 +1175,9 @@ def provenance(text: str, allowed: set[str] | None = None, want: str | None = No
         out["files_cut"] = True
     lean = not code_guard.source_allowed()
     for src in sources:
-        src.pop("_coll", None)
+        coll = src.pop("_coll", None)
+        if coll and not src["project"]:
+            src["collection"] = coll      # a doc of no project: the doc collection says where it is
         if lean:
             for key in ("git", "blame", "file"):
                 if key in src:
@@ -2761,6 +2805,8 @@ def _doc_file(coll: str, rel: str) -> str | None:
         root, docs_only = code[int(num) - 1], True
     else:
         root, rest = (block or {}).get("docs"), rel
+        if block is None and name == (os.environ.get("KI_SELF_DOCS_NAME") or "ki"):
+            root = os.path.join(KI, "docs")      # the server's own docs/, which the build indexes under that name
     if not isinstance(root, str) or not os.path.isdir(root):
         return None
     base = os.path.realpath(root)

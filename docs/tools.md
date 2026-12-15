@@ -354,7 +354,12 @@ trust what the agent just read, without parsing prose.
   (folders on the server). `remote` is the git remote without its login. `branch` is the configured branch.
   `commit` is the commit the last build saw; it is left out when the build did not learn it.
 - **`sources`**: each `path:line` of the answer, at most 200 (`sources_cut: true` when there were more).
-  `project` is `null` when the answer names several projects and the line does not say which.
+  `project` is `null` when the answer names several projects and the line does not say which, or when
+  several projects hold a file with that path. A place printed by a call that names one project can belong
+  to another (a caller in the frontend): its `project` is the one whose code folder holds the file. A doc
+  of no project (the server's own `docs/`) carries `collection` instead.
+- **Check it on your own index:** `bench/provenance_eval.py` calls the real tools and compares the list with
+  the paths each answer shows (`complete`, `true`, `found`, `project` per tool; exit code 1 below the bar).
 - **Facts only.** KI does not rate trust: there is no trust level. The reader of these fields decides.
 - **`coverage` says how far to rely on the list.** The sources are what the tools of the call reported they
   read, not what the text looks like.
