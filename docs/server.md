@@ -175,7 +175,9 @@ Sign-in goes through the login webhook with its second factor, then
 an HttpOnly, SameSite=Strict session cookie and a CSRF token on every form. The session ends after 15
 minutes without a request (`KI_ADMIN_SESSION_IDLE`) and after 8 hours in any case; an agent is not affected. Every request checks
 the token of the session again (cached `KI_AUTH_CACHE_SECONDS`): a removed token or a new password ends the
-session, and an admin who lost the right keeps only the pages of a member. Pages: status
+session, and an admin who lost the right keeps only the pages of a member. The **Tools** page runs any
+tool by hand: you type the arguments as JSON and see the text an agent would get, how the call ended and its
+`_meta`. The call runs as you, with your projects, and is counted in Usage and in the audit events. Pages: status
 (version, graph, the last builds, warm helpers, a rebuild button: it runs `ki-refresh --force` and says
 "A build is already running" when another build holds the lock, exit code 75), index (charts: graph make-up,
 storage per index, documents and embedded chunks per project, build times, answer time per tool,

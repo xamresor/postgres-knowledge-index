@@ -1,0 +1,396 @@
+[
+ {
+  "id": "J1",
+  "kind": "trace",
+  "cwd": "src",
+  "q": "In the web app, a user opens the email screen of an invoice and presses send. Follow that action until the customer's contacts are emailed, and say what the server records or announces afterwards.",
+  "must": [
+   "useHandleSend",
+   "Mailer",
+   "EmailController",
+   "SendEmailRequest",
+   "EmailObject",
+   "entityEmailEvent",
+   "InvoiceWasEmailed",
+   "EntityWasEmailed"
+  ],
+  "gold_notes": "UI: ui/src/pages/invoices/email/components/Mailer.tsx:98 calls useHandleSend (ui/src/common/hooks/emails/useHandleSend.ts:39) -> request('POST', endpoint('/api/v1/emails')) with body, entity, entity_id, subject, template, cc_email. Route api/routes/api.php:296 emails -> EmailController::send (api/app/Http/Controllers/EmailController.php:49), validated by Http/Requests/Email/SendEmailRequest. send() builds Services/Email/EmailObject (l.62), marks entity sent via service()->markSent() (l.103), per invitation with a valid contact calls Email::dispatch($mo, $company) (l.106; job class api/app/Services/Email/Email.php, handle at :124), then Invoice::entityEmailEvent (Models/Invoice.php:724; fires InvoiceWasEmailed for template 'invoice'/'custom1-3', InvoiceReminderWasEmailed for reminder1-3/endless). After the loop: last_sent_date saved, event(new EntityWasEmailed(...,'invoice')) (EmailController.php:122) and webhook sendEvent(Webhook::EVENT_SENT_INVOICE) l.123. Verifactu branch: markSent()->sendVerifactu(). Failure path: InvoiceWasEmailedAndFailed from Services/Email/Email.php:1037. Listener map: Providers/EventServiceProvider.php (InvoiceWasEmailed -> InvoiceEmailActivity). Near-miss: pages/quotes/edit/components/EmailHistory.tsx calls /api/v1/emails/entityHistory (history, not send)."
+ },
+ {
+  "id": "J2",
+  "kind": "trace",
+  "cwd": "src",
+  "q": "A bookkeeper records a manual payment against an invoice in the web app and saves the form. Follow it from the submit button to the balance changes that get stored, and what else happens (receipt, activity, notifications).",
+  "must": [
+   "create/hooks/useSave",
+   "PaymentController",
+   "StorePaymentRequest",
+   "PaymentRepository",
+   "applyPayment",
+   "Paymentable",
+   "PaymentWasCreated",
+   "updatePaidToDate|updatePaymentBalance"
+  ],
+  "gold_notes": "UI: ui/src/pages/payments/create/hooks/useSave.ts:44 POST /api/v1/payments?email_receipt=:email with idempotency_key; afterwards $refetch(['payments','credits','invoices','clients']). Route api/routes/api.php:335 resource payments -> PaymentController::store (api/app/Http/Controllers/PaymentController.php:209) with StorePaymentRequest; calls PaymentRepository::save (api/app/Repositories/PaymentRepository.php:58) -> private applyPayment (l.185): client->service()->updatePaidToDate (~l.209-217), creates Paymentable rows for invoices (~l.270-278), then invoice->service()->markSent()->applyPayment($payment,$amount) (~l.282-285) -> InvoiceService::applyPayment (Services/Invoice/InvoiceService.php:109) -> Services/Invoice/ApplyPayment.php::run (status PAID/PARTIAL, updateBalance, payment->ledger()->updatePaymentBalance, client balance). Credits branch ~l.309-335. Receipt: payment->service()->sendEmail() (Services/Payment/SendEmail.php -> Jobs/Payment/EmailPayment) when email_receipt=true (Repository ~l.339-343); then event(new PaymentWasCreated) (~l.345) with listeners PaymentCreatedActivity, PaymentNotification, PaymentBalanceActivity (Providers/EventServiceProvider.php:370-374). Controller also fires event('eloquent.created: App\\Models\\Payment') l.216. Note: InvoiceWasPaid is NOT fired on this path (it is fired in MarkPaid, ApplyPaymentAmount, AutoBillInvoice, Credit/ApplyPayment, MatchBankTransactions, BaseDriver)."
+ },
+ {
+  "id": "J3",
+  "kind": "trace",
+  "cwd": "src",
+  "q": "A user clicks 'start' on a paused repeating invoice in the web app. Trace what the browser sends and what the server changes.",
+  "must": [
+   "useToggleStartStop",
+   "RecurringInvoiceController",
+   "UpdateRecurringInvoiceRequest",
+   "triggeredActions",
+   "RecurringService",
+   "STATUS_ACTIVE",
+   "RecurringInvoiceWasUpdated",
+   "next_send_date"
+  ],
+  "gold_notes": "UI: ui/src/pages/recurring-invoices/common/hooks.tsx:288-318 useToggleStartStop -> PUT /api/v1/recurring_invoices/:id?start=true (l.297) with the whole recurringInvoice body, then $refetch(['recurring_invoices']) and toast started_recurring_invoice. (Near-miss: ui/src/pages/recurring-expenses/common/hooks.tsx:493 has a same-named hook for recurring expenses.) Route api/routes/api.php:382 resource recurring_invoices -> RecurringInvoiceController::update (api/app/Http/Controllers/RecurringInvoiceController.php:381) with UpdateRecurringInvoiceRequest; repository save (BaseRepository), then $recurring_invoice->service()->triggeredActions($request)->save() -> Services/Recurring/RecurringService.php:113 triggeredActions: start=true calls start() (l.55): no-op if remaining_cycles==0 or is_deleted, restores if trashed, setStatus(RecurringInvoice::STATUS_ACTIVE); also recomputes next_send_date from next_send_date_client (l.129-131). Then event(new RecurringInvoiceWasUpdated) (controller l.391). Stop = stop() at RecurringService.php:39 sets STATUS_PAUSED. The controller also has an action() route (l.503, performAction case 'start' l.535) not used by this hook."
+ },
+ {
+  "id": "J4",
+  "kind": "impact",
+  "cwd": "src",
+  "q": "If the system stopped keeping, per invoice, the flag that says automatic charging is switched on, what would break or change across the server and the web app?",
+  "must": [
+   "AutoBillCron",
+   "AutoBillInvoice",
+   "SendRecurring",
+   "RecurringInvoiceToInvoiceFactory",
+   "RefundPayment",
+   "InvoiceTransformer",
+   "useInvoiceColumns",
+   "invoices/edit/components/Settings"
+  ],
+  "gold_notes": "Field invoices.auto_bill_enabled. Backend readers/writers: Jobs/Cron/AutoBillCron.php:58,95,143 (queries only invoices with flag true); Services/Invoice/AutoBillInvoice.php:222 (disables after MAX_TRIES); Jobs/RecurringInvoice/SendRecurring.php:94,98,121,132 (sets from recurring auto_bill always/off, gates AutoBill::dispatch); Factory/RecurringInvoiceToInvoiceFactory.php:67 (copies from recurring invoice); Services/Invoice/InvoiceService.php:642 (set true when client setting auto_bill_standard_invoices); Services/Payment/RefundPayment.php:411 (disables after refund); Transformers/InvoiceTransformer.php:213 (API field); Models/Invoice.php:216 fillable; Subscription flows set it on RECURRING invoices (SubscriptionService.php:113,204,1073,1107); Export/CSV/InvoiceExport, Export/Decorators/InvoiceDecorator; Services/Chart/CashFlowForecastService, AnalyticsQueries, Template/TemplateMock. UI: ui/src/common/interfaces/invoice.ts:80, pages/invoices/edit/components/Settings.tsx:77-79 (toggle), pages/invoices/common/hooks/useInvoiceColumns.tsx:96,331-335 (list column), common/constants/exports/invoice-map.ts, pages/clients/common/components/BulkUpdatesAction.tsx:89 (this is a client field, near-miss). Near-misses: Services/Payment/UpdateInvoicePayment.php:143 sets the flag on a recurring invoice, not an invoice; auto_bill (always/optin/optout/off) on recurring invoices is a different field."
+ },
+ {
+  "id": "J5",
+  "kind": "impact",
+  "cwd": "src",
+  "q": "If the behaviour of 'mark an invoice as paid' (the step that creates a payment for the whole balance on its own) changed, which user actions, automatic processes and integrations would be affected?",
+  "must": [
+   "MarkPaid",
+   "TriggeredActions",
+   "InvoiceController",
+   "AutoBillInvoice",
+   "useMarkPaid",
+   "useCustomBulkActions",
+   "SubscriptionService|ChangePlanInvoice|ZeroCostProduct",
+   "QbInvoice"
+  ],
+  "gold_notes": "Core: api/app/Services/Invoice/MarkPaid.php (send_email_on_mark_paid l.163, event InvoiceWasPaid l.195), reached via InvoiceService::markPaid. Callers: Services/Invoice/TriggeredActions.php:48 (PUT invoices/{id}?paid=true); Http/Controllers/InvoiceController.php:819 (bulk action 'mark_paid', case l.814) and :430 (locked invoices still allowed to be marked paid); Services/Invoice/AutoBillInvoice.php:73; Services/Subscription/ChangePlanInvoice.php:49, ZeroCostProduct.php:47, SubscriptionService.php:995; Livewire/BillingPortalPurchasev2.php:718; Services/Quickbooks/Models/QbInvoice.php:104,267 (and QbQuote.php:225 for quotes); console data generators (DemoMode.php:428, CreateTestData.php:539, CreateAnalyticsTestData.php:352). UI: ui/src/pages/invoices/edit/hooks/useMarkPaid.ts:30 (PUT /api/v1/invoices/:id?paid=true), pages/invoices/edit/components/Actions.tsx:333-345, pages/invoices/common/hooks/useCustomBulkActions.tsx:258 (bulk 'mark_paid' to /api/v1/invoices/bulk), common/queries/invoices.ts:95,117, common/hooks/useCommonActions.ts:31,55. Near-miss: credits have their own mark_paid (CreditController.php:654, Services/Credit/TriggeredActions.php:66, ui credits/common/hooks/useMarkPaid.ts)."
+ },
+ {
+  "id": "J6",
+  "kind": "impact",
+  "cwd": "src",
+  "q": "If the way a payment refund is processed on the server changed, which screens and which automatic processes besides the refund form would be affected?",
+  "must": [
+   "Refund\\.tsx",
+   "PaymentController",
+   "RefundPaymentRequest",
+   "RefundPayment",
+   "SubscriptionService",
+   "ChargeRefunded",
+   "LawPayWebhook",
+   "EmailRefundPayment"
+  ],
+  "gold_notes": "Entry: Payment::refund (Models/Payment.php:411) -> PaymentService::refundPayment (Services/Payment/PaymentService.php:110) -> Services/Payment/RefundPayment.php::run (l.47; chain calculateTotalRefund, updateCreditables, processGatewayRefund (l.116-122 calls company_gateway->driver()->refund), setStatus, updatePaymentables, adjustInvoices, save; EmailRefundPayment::dispatch l.76). Callers of Payment::refund: Http/Controllers/PaymentController.php:712 (route api.php:336 POST payments/refund, RefundPaymentRequest), Services/Subscription/SubscriptionService.php:1329, PaymentDrivers/Stripe/Jobs/ChargeRefunded.php:161 (via_webhook=true), PaymentDrivers/LawPay/Jobs/LawPayWebhook.php:187. UI: ui/src/pages/payments/refund/Refund.tsx:73 posts /api/v1/payments/refund?&email_receipt=:email[&gateway_refund=true]. Side effects: RefundPayment.php:411 disables auto_bill_enabled on refunded invoices. Also documented in openapi/paths/payments.yaml and MCP.md. Near-miss: event PaymentWasRefunded exists (Events/Payment, EventServiceProvider.php:389) but is never fired (verified by grep); Utils/Traits/Payment/Refundable.php:179 is a separate older trait."
+ },
+ {
+  "id": "J7",
+  "kind": "cross-repo",
+  "cwd": "src",
+  "q": "Which screens of the web app let an admin set up work that the system should do later on a timetable (periodic reports, client statements, payment plans), which server controller and classes accept it, and what later executes it?",
+  "must": [
+   "TaskSchedulerController",
+   "SchedulerService",
+   "CompanyTaskRunner",
+   "EmailStatementService|EmailReport",
+   "PaymentSchedule",
+   "settings/schedules",
+   "queries/schedules|schedules\\.ts",
+   "InvoiceOutstandingTasksService"
+  ],
+  "gold_notes": "API: api/routes/api.php:429-430 task_schedulers resource + bulk -> Http/Controllers/TaskSchedulerController.php (store l.58, update l.78, bulk l.92) using SchedulerRepository, model Models/Scheduler.php (template column). UI: ui/src/common/queries/schedules.ts (lines 26-91: create, list, show, bulk), pages/settings/schedules/{index/Schedules.tsx:51-52, create/Create.tsx:109, edit/Edit.tsx:68}, components EmailRecord/EmailReport/EmailStatement/InvoiceOutstandingTasks/PaymentSchedule.tsx, and pages/invoices/edit/components/PaymentSchedule.tsx:345 (POST task_schedulers with template 'payment_schedule'); useRefetch.tsx:244. Execution: Kernel.php schedule TaskScheduler job hourlyAt(10) -> Jobs/Ninja/TaskScheduler.php (selects due schedulers, dispatches CompanyTaskRunner per company, Jobs/Ninja/CompanyTaskRunner.php:69 scheduler->service()->runTask()) -> Services/Scheduler/SchedulerService.php:32-59 dispatches by template name: email_record, email_statement, email_report, invoice_outstanding_tasks, payment_schedule -> Services/Scheduler/{EmailRecord,EmailStatementService,EmailReport,InvoiceOutstandingTasksService,PaymentSchedule}.php. DataMapper/Schedule/* hold parameter shapes."
+ },
+ {
+  "id": "J8",
+  "kind": "cross-repo",
+  "cwd": "src",
+  "q": "In the web app, where does an admin connect, edit, test and clone a payment provider for the company, which server controller serves those calls, and what does the server do for the 'test' and 'import customers' buttons?",
+  "must": [
+   "CompanyGatewayController",
+   "company-gateways",
+   "useHandleCreate",
+   "useHandleUpdate",
+   "Credentials",
+   "TestCompanyGatewayRequest",
+   "importCustomers",
+   "CompanyGatewayTransformer"
+  ],
+  "gold_notes": "API routes api/routes/api.php:248-253: resource company_gateways, bulk, {id}/test, {id}/clone, {id}/import_customers -> Http/Controllers/CompanyGatewayController.php (clone l.639 replicates and appends a label; test l.647 returns company_gateway->driver()->auth(); importCustomers l.654 dispatches driver()->importCustomers() after response). BaseDriver::auth returns 'ok' (PaymentDrivers/BaseDriver.php:762) and BaseDriver::importCustomers is empty (:767); StripePaymentDriver overrides at :1082/:1202. Requests: Http/Requests/CompanyGateway/*; Transformers/CompanyGatewayTransformer.php. UI: common/queries/company-gateways.ts:30-92 (list/show/create/bulk), pages/settings/gateways/create/hooks/useHandleCreate.ts:52 (POST), edit/hooks/useHandleUpdate.ts:43 (PUT), common/hooks/useActions.tsx:47 (import_customers) and :58 (clone), create/components/Credentials.tsx:94 (test), pages/invoices/wizard/common/components/StepReview.tsx:145 (checks an active gateway exists), common/hooks/useRefetch.tsx:48."
+ },
+ {
+  "id": "J9",
+  "kind": "cross-repo",
+  "cwd": "src",
+  "q": "The dashboard shows lists of overdue invoices, upcoming invoices, upcoming and expired quotes, and upcoming repeating invoices. Which web components request those lists, and which server filters turn the query words into database conditions?",
+  "must": [
+   "PastDueInvoices",
+   "UpcomingInvoices",
+   "UpcomingQuotes",
+   "ExpiredQuotes",
+   "UpcomingRecurringInvoices",
+   "InvoiceFilters",
+   "QuoteFilters",
+   "RecurringInvoiceFilters"
+  ],
+  "gold_notes": "UI (ui/src/pages/dashboard/components): PastDueInvoices.tsx:113 (/api/v1/invoices?...overdue=true&without_deleted_clients=true), UpcomingInvoices.tsx:113 (upcoming=true), UpcomingQuotes.tsx:100 (/api/v1/quotes?...client_status=upcoming), ExpiredQuotes.tsx:100 (client_status=expired), UpcomingRecurringInvoices.tsx:119 (/api/v1/recurring_invoices?...client_status=active&sort=next_send_date_client|asc), RecentPayments.tsx:124 (payments, near-miss/other widget). Backend: Filters/InvoiceFilters.php: upcoming() l.167, overdue() l.200, client_status l.42; Filters/QuoteFilters.php:75 client_status -> Utils/Traits/FiltersQuoteStatus.php:19 filterQuoteStatus; Filters/RecurringInvoiceFilters.php:76 client_status (draft/active/paused/completed -> status_id); Filters/QueryFilters.php:511 without_deleted_clients (client relation not deleted). Controllers: InvoiceController::index, QuoteController::index, RecurringInvoiceController::index (l.109) with those filters; results transformed by InvoiceTransformer/QuoteTransformer/RecurringInvoiceTransformer, shown through the shared DataTable component."
+ },
+ {
+  "id": "J10",
+  "kind": "how-it-works",
+  "cwd": "src",
+  "q": "How does the system automatically turn a repeating-invoice template into real invoices, send them, and decide when to stop or what the next date is?",
+  "must": [
+   "RecurringInvoicesCron",
+   "SendRecurring",
+   "RecurringInvoiceToInvoiceFactory",
+   "stop_on_unpaid_recurring",
+   "nextSendDate",
+   "remainingCycles",
+   "AutoBill",
+   "EmailEntity"
+  ],
+  "gold_notes": "Kernel.php:73 schedules Jobs/Cron/RecurringInvoicesCron hourly. RecurringInvoicesCron.php::handle (l.40+): selects STATUS_ACTIVE, not deleted, remaining_cycles != 0, next_send_date <= now, client and company active, account not flagged; skips when company->stop_on_unpaid_recurring and an earlier invoice (status 2/3, balance>0) exists; calls (new SendRecurring(...))->handle() (single DB and multi-DB branches). Jobs/RecurringInvoice/SendRecurring.php::handle (l.57+): RecurringInvoiceToInvoiceFactory::create, date in client timezone, due_date via calculateDueDate (Models/RecurringInvoice.php:763), recurring_id set; if client auto_email_invoice -> markSent/applyNumber/fillDefaults/adjustInventory; auto_bill always/off sets auto_bill_enabled (l.94-98); createRecurringInvitations; next_send_date = nextSendDate() (Models/RecurringInvoice.php:455), next_send_date_client (:491), remaining_cycles = remainingCycles() (:604), setCompleted() when 0 (:615); fires InvoiceWasCreated (l.118); AutoBill::dispatch (Jobs/Cron/AutoBill.php) when auto_bill_enabled and auto_bill_date on_send_date/on_due_date; else sendRecurringEmails -> EntityWasEmailed + entityEmailEvent + EmailEntity::dispatch per invitation (Jobs/Entity/EmailEntity.php); webhook EVENT_SENT_INVOICE."
+ },
+ {
+  "id": "J11",
+  "kind": "how-it-works",
+  "cwd": "src",
+  "q": "How does an approved or sent quote become an invoice, what is copied, what status does the quote get, and which client settings change the process?",
+  "must": [
+   "QuoteService",
+   "ConvertQuote",
+   "CloneQuoteToInvoiceFactory",
+   "auto_convert_quote",
+   "STATUS_CONVERTED",
+   "shared_invoice_quote_counter",
+   "auto_archive_quote",
+   "QuoteWasApproved"
+  ],
+  "gold_notes": "Services/Quote/QuoteService.php: approve() l.142 sets STATUS_APPROVED, applyNumber; if client setting auto_convert_quote -> convertToInvoice() (l.217) then invoice markSent; fires QuoteWasApproved (l.159). convert() l.62: throws QuoteConversion if quote->invoice_id set; (new ConvertQuote($client))->run($quote); then auto_archive_quote archives (l.74). Services/Quote/ConvertQuote.php::run: Factory/CloneQuoteToInvoiceFactory::create, design from invoice_design_id, createConversionInvitations (copies can_sign), shared_invoice_quote_counter harvests quote number (GeneratesConvertedQuoteCounter), InvoiceRepository::save, fillDefaults/adjustInventory, quote->invoice_id and status_id = Quote::STATUS_CONVERTED (Models/Quote.php:211), CopyDocs job for documents. API entry: QuoteController action 'convert'/'convert_to_invoice' (l.755) and bulk (l.574-580 requires isConvertable). Workflow settings UI: ui/src/pages/settings/workflow-settings/components/Quotes.tsx (auto_convert_quote)."
+ },
+ {
+  "id": "J12",
+  "kind": "how-it-works",
+  "cwd": "src",
+  "q": "When an online payment provider tells our system by a web callback that a customer's payment went through, how does the system find the right company and provider, verify the call, and end up with a recorded payment on the invoice?",
+  "must": [
+   "PaymentWebhookController",
+   "PaymentWebhookRequest",
+   "processWebhookRequest",
+   "PaymentIntentWebhook",
+   "createPayment",
+   "UpdateInvoicePayment",
+   "PaymentHash",
+   "webhookSecret"
+  ],
+  "gold_notes": "Route api/routes/api.php:525 payment_webhook/{company_key}/{company_gateway_id} -> Http/Controllers/PaymentWebhookController.php (returns 200 if gateway missing/trashed, else $company_gateway->driver()->processWebhookRequest($request)); Http/Requests/Payments/PaymentWebhookRequest.php:44 getCompanyGateway resolves DB by company key. Also api.php:529 payment_notification_webhook and :553 ppcp/webhook. Each driver implements processWebhookRequest (19 driver files define it). Stripe: StripePaymentDriver.php:809 verifies Stripe-Signature with config webhookSecret (l.812-831), dispatches by event type (payment_intent.succeeded -> Stripe/Jobs/PaymentIntentWebhook delayed 5s; payment_intent.processing -> PaymentIntentProcessingWebhook; partially_funded; payment_failed/charge.failed -> PaymentIntentFailureWebhook; charge.refunded -> ChargeRefunded; refund.failed -> RefundFailed). PaymentIntentWebhook::handle (l.78) finds PaymentHash (l.188), driver->setPaymentHash, driver->createPayment($data, STATUS_COMPLETED) (l.280/355/385), SystemLogger entries. BaseDriver::createPayment (PaymentDrivers/BaseDriver.php:303) dedupes by transaction_reference, creates Payment, attachInvoices, applyCredits, payment->service()->updateInvoicePayment($payment_hash) (Services/Payment/UpdateInvoicePayment.php), fires PaymentWasCreated, optional receipt email, subscription follow-up."
+ },
+ {
+  "id": "J13",
+  "kind": "locate",
+  "cwd": "src",
+  "q": "Where does the system decide that an invoice is frozen against edits (after it is sent, after it is paid, or after its month ends), where can the business choose that, and how does the web app react?",
+  "must": [
+   "isLocked",
+   "lock_invoices",
+   "when_sent",
+   "end_of_month",
+   "InvoiceTransformer",
+   "is_locked",
+   "workflow-settings"
+  ],
+  "gold_notes": "Backend rule: Models/Invoice.php:679 Invoice::isLocked() reads client setting lock_invoices: off / when_sent (status>=SENT) / when_paid (PAID or PARTIAL) / end_of_month. Enforced in Http/Controllers/InvoiceController.php:430-437 update(): locked -> 422 with texts.locked_invoice unless only 'paid=true' action; Jobs/Util/ReminderJob.php:146 (late fee goes on a new invoice instead); exposed as is_locked by Transformers/InvoiceTransformer.php:227 (when include is_locked). Old deprecated rule: Http/ValidationRules/Invoice/LockedInvoiceRule.php (unused: grep shows no other reference). Setting UI: ui/src/pages/settings/workflow-settings/components/Invoices.tsx:156-168 (lock_invoices), interfaces/company.interface.ts:116. UI reaction: ui/src/pages/invoices/Invoice.tsx:80,181,222,248 (disable editing/save, banner), common/queries/invoices.ts:39 (&is_locked=true), pages/invoices/common/components/InvoicePayment.tsx:43."
+ },
+ {
+  "id": "J14",
+  "kind": "locate",
+  "cwd": "src",
+  "q": "Where is it decided that a payment method is not offered to a customer because the invoice amount is under the minimum or over the maximum the merchant configured for that provider, and where does the merchant set those limits?",
+  "must": [
+   "validGatewayForAmount",
+   "PaymentMethod",
+   "min_limit",
+   "max_limit",
+   "FeesAndLimits",
+   "LimitsAndFees",
+   "ValidCompanyGatewayFeesAndLimitsRule"
+  ],
+  "gold_notes": "Backend: Services/Client/PaymentMethod.php:253 private validGatewayForAmount (called at :157 and :191) (min_limit/max_limit, -1 means none; amount -1 skips) used while building payment_urls; Models/Client.php:919 public validGatewayForAmount (same test; used by Services/Invoice/AutoBillInvoice.php:542 when picking a gateway to auto-charge); data shape DataMapper/FeesAndLimits.php:17,19 (min_limit/max_limit default -1); config validation Http/ValidationRules/ValidCompanyGatewayFeesAndLimitsRule.php; OpenAPI Http/Controllers/OpenAPI/FeesAndLimitsSchema.php. UI where set: ui/src/pages/settings/gateways/create/components/LimitsAndFees.tsx, create/hooks/useHandleMethodToggle.ts, common/interfaces/company-gateway.ts (min_limit/max_limit)."
+ },
+ {
+  "id": "J15",
+  "kind": "locate",
+  "cwd": "src",
+  "q": "Where is the extra charge for late payment (a fixed amount or a percentage) added to an overdue invoice when a reminder goes out, and where does the business configure it?",
+  "must": [
+   "ReminderJob",
+   "calcLateFee",
+   "setLateFee",
+   "addFeeToNewInvoice",
+   "late_fee_amount1",
+   "late_fee_percent1",
+   "TemplatesAndReminders"
+  ],
+  "gold_notes": "Live scheduled path: Kernel.php:67 ReminderJob hourly -> Jobs/Util/ReminderJob.php: sendReminderForInvoice (l.116) picks template via Invoice::calculateTemplate (Utils/Traits/MakesReminders.php:99), calcLateFee (l.271, reads late_fee_amount1-3/late_fee_percent1-3/late_fee_endless_*), setLateFee (l.311, fee = amount + percent of partial or balance, adds a line item type_id 5, notes texts.late_fee_added); if invoice->isLocked() -> addFeeToNewInvoice (l.189, l.144-148). Older duplicates with the same private methods: Jobs/Ninja/SendReminders.php:246,286 and Console/Commands/SendRemindersCron.php:107,147 (signature ninja:send-reminders; not referenced from Kernel). Config: DataMapper/CompanySettings.php, DataMapper/Settings/SettingsData.php, Services/Client/MapSettings.php; UI ui/src/pages/settings/templates-and-reminders/TemplatesAndReminders.tsx:270-281 (late_fee_amount${index}, late_fee_percent${index}, plus quote_late_fee_* variants), common/constants/blank-company-settings.ts."
+ },
+ {
+  "id": "J16",
+  "kind": "complete",
+  "cwd": "src",
+  "q": "List every source file of the web app that talks to the server's payments endpoints (reading, creating, changing, refunding, bulk actions or uploading payment documents).",
+  "must": [
+   "common/hooks/useRefetch",
+   "common/queries/payments",
+   "clients/show/pages/Payments",
+   "dashboard/components/RecentPayments",
+   "useUnappliedPayments",
+   "payments/apply/Apply",
+   "PaymentSlider",
+   "payments/common/hooks/useActions",
+   "payments/common/hooks/useCustomBulkActions",
+   "payments/create/hooks/useSave",
+   "payments/documents/Documents",
+   "payments/edit/hooks/useSave",
+   "payments/index/Payments",
+   "pages/payments/Payment\\.tsx",
+   "payments/refund/Refund"
+  ],
+  "gold_notes": "Gold (15), all under ui/src, found with grep '/api/v1/payments' over ts/tsx excluding tests: (1) common/hooks/useRefetch.tsx:80,131,165,188; (2) common/queries/payments.ts:32,62,93,110; (3) pages/clients/show/pages/Payments.tsx:39,47; (4) pages/dashboard/components/RecentPayments.tsx:124; (5) pages/invoices/edit/hooks/useUnappliedPayments.ts:23-28; (6) pages/payments/apply/Apply.tsx:91; (7) pages/payments/common/components/PaymentSlider.tsx:373 (upload); (8) pages/payments/common/hooks/useActions.tsx:119; (9) pages/payments/common/hooks/useCustomBulkActions.tsx:61; (10) pages/payments/create/hooks/useSave.ts:44; (11) pages/payments/documents/Documents.tsx:52; (12) pages/payments/edit/hooks/useSave.ts:49; (13) pages/payments/index/Payments.tsx:130,138,215; (14) pages/payments/Payment.tsx:152 (bulkUrl); (15) pages/payments/refund/Refund.tsx:73. Rejected near-misses: pages/payments/routes.tsx:62,79 (only assigned('/api/v1/payments/:id') permission check, no call); pages/invoices/edit/components/{UnappliedPayments,Actions}.tsx and invoices/common/* (navigate to /payments/... UI routes, not API); invoices/edit/components/EInvoice.tsx:125 and Verifactu.tsx:86 (include=payments on invoices API); reports/useReports.ts (reports endpoints). Backend counterpart: routes api.php:335-338."
+ },
+ {
+  "id": "J17",
+  "kind": "complete",
+  "cwd": "src",
+  "q": "List every payment provider integration the server ships, one for each provider that a company can connect to take online payments.",
+  "must": [
+   "AuthorizePaymentDriver",
+   "BlockonomicsPaymentDriver",
+   "BraintreePaymentDriver",
+   "BTCPayPaymentDriver",
+   "CBAPowerBoardPaymentDriver",
+   "CheckoutComPaymentDriver",
+   "ChipInAsiaPaymentDriver",
+   "CustomPaymentDriver",
+   "EwayPaymentDriver",
+   "FortePaymentDriver",
+   "GoCardlessPaymentDriver",
+   "HelcimPaymentDriver",
+   "LawPayPaymentDriver",
+   "MolliePaymentDriver",
+   "PayFastPaymentDriver",
+   "PayPalPPCPPaymentDriver",
+   "PayPalRestPaymentDriver",
+   "PaytracePaymentDriver",
+   "PaywarePaymentDriver",
+   "RazorpayPaymentDriver",
+   "RotessaPaymentDriver",
+   "SquarePaymentDriver",
+   "StripeConnectPaymentDriver",
+   "StripePaymentDriver",
+   "WePayPaymentDriver"
+  ],
+  "gold_notes": "Gold (25): the concrete *PaymentDriver.php files directly under api/app/PaymentDrivers/: AuthorizePaymentDriver, BlockonomicsPaymentDriver, BraintreePaymentDriver, BTCPayPaymentDriver, CBAPowerBoardPaymentDriver, CheckoutComPaymentDriver, ChipInAsiaPaymentDriver, CustomPaymentDriver, EwayPaymentDriver, FortePaymentDriver, GoCardlessPaymentDriver, HelcimPaymentDriver, LawPayPaymentDriver, MolliePaymentDriver, PayFastPaymentDriver, PayPalPPCPPaymentDriver, PayPalRestPaymentDriver, PaytracePaymentDriver, PaywarePaymentDriver, RazorpayPaymentDriver, RotessaPaymentDriver, SquarePaymentDriver, StripeConnectPaymentDriver, StripePaymentDriver, WePayPaymentDriver. All extend BaseDriver (class lines verified; PayPalPPCP and PayPalRest extend PayPal/PayPalBasePaymentDriver, StripeConnect extends StripePaymentDriver). Resolution: Models/CompanyGateway.php:222 driver_class builds 'App\\PaymentDrivers\\'.provider.'PaymentDriver'. Rejected near-misses: AbstractPaymentDriver.php (abstract root), BaseDriver.php (shared base), PayPal/PayPalBasePaymentDriver.php:31 (shared PayPal base, not a selectable provider), Sample/PaymentDriver.php:24 (template), Stripe/*.php and other subfolders (payment-method helpers, jobs), Factory/*CustomerFactory.php."
+ },
+ {
+  "id": "J18",
+  "kind": "complete",
+  "cwd": "src",
+  "q": "List every kind of invoice-related event that the server code actually raises somewhere (not merely defines), covering payment, emailing, auto-charging, viewing and lifecycle changes.",
+  "must": [
+   "InvoiceAutoBillFailed",
+   "InvoiceAutoBillSuccess",
+   "InvoiceReminderWasEmailed",
+   "InvoiceWasArchived",
+   "InvoiceWasCancelled",
+   "InvoiceWasCreated",
+   "InvoiceWasDeleted",
+   "InvoiceWasEmailed(?!AndFailed)",
+   "InvoiceWasEmailedAndFailed",
+   "InvoiceWasPaid",
+   "InvoiceWasReversed",
+   "InvoiceWasUpdated",
+   "InvoiceWasViewed"
+  ],
+  "gold_notes": "Gold (13) = classes in api/app/Events/Invoice/ that are dispatched via event(new ...): InvoiceAutoBillFailed (Services/Invoice/AutoBillInvoice.php:181), InvoiceAutoBillSuccess (AutoBillInvoice.php:195), InvoiceReminderWasEmailed (Models/Invoice.php:732-742), InvoiceWasArchived (Services/Invoice/InvoiceService.php:668,680), InvoiceWasCancelled (Services/Invoice/HandleCancellation.php:57,126), InvoiceWasCreated (Http/Controllers/InvoiceController.php:257, Jobs/RecurringInvoice/SendRecurring.php:118, Services/EDocument/Imports/SelfBilledInvoice.php:142, console commands), InvoiceWasDeleted (Services/Invoice/MarkInvoiceDeleted.php:65, written with a leading backslash), InvoiceWasEmailed (Models/Invoice.php:729,747), InvoiceWasEmailedAndFailed (Services/Email/AdminEmail.php:686, Email.php:1037, Jobs/Mail/NinjaMailerJob.php:379), InvoiceWasPaid (MarkPaid.php:195, AutoBillInvoice.php:333,420, ApplyPaymentAmount.php:112, Credit/ApplyPayment.php:179, Jobs/Bank/MatchBankTransactions.php:448, PaymentDrivers/BaseDriver.php:290), InvoiceWasReversed (HandleReversal.php:129), InvoiceWasUpdated (Services/Payment/UpdateInvoicePayment.php:221, Invoice/MarkSent.php:65, Credit/ApplyPayment.php:175, InvoiceController.php:451), InvoiceWasViewed (ClientPortal/InvitationController.php:174, ClientPortal/InvoiceController.php:70). Rejected: InvoiceWasMarkedSent and InvoiceWasRestored (defined in Events/Invoice and registered in Providers/EventServiceProvider.php:495,528 but no 'new' anywhere in app/), InvoiceWasEmailed commented use at Console/Commands/SendRemindersCron.php:92, and same-named-looking RecurringInvoiceWas*/QuoteWas*/PaymentWas* events. Also listener only InvoicePaidActivity for InvoiceWasPaid (EventServiceProvider.php:504)."
+ },
+ {
+  "id": "J19",
+  "kind": "complete",
+  "cwd": "src",
+  "q": "List every source file of the web app that reads or changes quotes on the server (lists, single quote, create/save, approve, mark sent, bulk actions, uploads), including screens of other areas that pull in quotes.",
+  "must": [
+   "common/hooks/useRefetch",
+   "components/quotes/QuoteSelector",
+   "clients/show/pages/Quotes",
+   "dashboard/components/ExpiredQuotes",
+   "dashboard/components/UpcomingQuotes",
+   "projects/show/components/ProjectQuotes",
+   "purchase-orders/common/hooks",
+   "quotes/common/components/QuoteSlider",
+   "quotes/common/hooks\\.tsx",
+   "quotes/common/hooks/useApprove",
+   "quotes/common/hooks/useBulkAction",
+   "quotes/common/hooks/useCustomBulkActions",
+   "quotes/common/hooks/useMarkSent",
+   "quotes/common/queries",
+   "quotes/edit/components/Documents",
+   "quotes/edit/components/History",
+   "quotes/index/Quotes",
+   "pages/quotes/Quote\\.tsx",
+   "schedules/common/components/EmailRecord"
+  ],
+  "gold_notes": "Gold (19), ui/src, grep '/api/v1/quotes' in ts/tsx without tests: common/hooks/useRefetch.tsx:32,122,161,184,212; components/quotes/QuoteSelector.tsx:38; pages/clients/show/pages/Quotes.tsx:39,49; pages/dashboard/components/ExpiredQuotes.tsx:100; pages/dashboard/components/UpcomingQuotes.tsx:100; pages/projects/show/components/ProjectQuotes.tsx:64-65; pages/purchase-orders/common/hooks.tsx:289-290; pages/quotes/common/components/QuoteSlider.tsx:184-189,768; pages/quotes/common/hooks.tsx:309,386,671; pages/quotes/common/hooks/useApprove.ts:29; useBulkAction.ts:55; useCustomBulkActions.tsx:237; useMarkSent.ts:29; pages/quotes/common/queries.ts:24-48; pages/quotes/edit/components/Documents.tsx:55; pages/quotes/edit/components/History.tsx:63-68; pages/quotes/index/Quotes.tsx:123,132,198; pages/quotes/Quote.tsx:184 (bulkUrl prop); pages/settings/schedules/common/components/EmailRecord.tsx:185. Rejected near-misses: pages/quotes/routes.tsx:84,122 (assigned() permission check only); pages/quotes/edit/components/EmailHistory.tsx:37 (queryKey contains '/api/v1/quotes' but request goes to /api/v1/emails/entityHistory); pages/reports/common/useReports.ts:296,341 (reports/quotes report endpoint); pages/quotes/edit/components/Activities.tsx (activities API). Uncertainty: pages/quotes/Quote.tsx and index/Quotes.tsx pass the URL to shared components rather than calling request() themselves."
+ },
+ {
+  "id": "J20",
+  "kind": "complete",
+  "cwd": "src",
+  "q": "List every background job class that the server's built-in timetable runs by itself (hourly, daily, weekly and so on), whether always or only on self-hosted or hosted installs. Jobs that are switched off do not count.",
+  "must": [
+   "VersionCheck",
+   "QueueSize",
+   "ReminderJob",
+   "QuoteReminderJob",
+   "RecurringInvoicesCron",
+   "TaskScheduler",
+   "InvoiceTaxSummary",
+   "TransactionReport",
+   "CleanStaleInvoiceOrder",
+   "CompanySizeCheck",
+   "UpdateExchangeRates",
+   "SubscriptionCron",
+   "RecurringExpensesCron",
+   "SchedulerCheck",
+   "DiskCleanup",
+   "SystemMaintenance",
+   "QuoteCheckExpired",
+   "AutoBillCron",
+   "InvoiceCheckLateWebhook",
+   "InvoiceCheckOverdue",
+   "BankTransactionSync",
+   "EInvoicePullDocs",
+   "AdjustEmailQuota",
+   "CheckACHStatus",
+   "MailWebhookSync"
+  ],
+  "gold_notes": "Gold (25) = job classes passed to $schedule->job(new X()) and not commented out in api/app/Console/Kernel.php:55-175: VersionCheck, QueueSize, ReminderJob, QuoteReminderJob, RecurringInvoicesCron, TaskScheduler, InvoiceTaxSummary, TransactionReport, CleanStaleInvoiceOrder, CompanySizeCheck, UpdateExchangeRates, SubscriptionCron, RecurringExpensesCron, SchedulerCheck, DiskCleanup, SystemMaintenance, QuoteCheckExpired, AutoBillCron, InvoiceCheckLateWebhook, InvoiceCheckOverdue, BankTransactionSync, EInvoicePullDocs, AdjustEmailQuota, CheckACHStatus, MailWebhookSync. Always: l.58-142 (EInvoicePullDocs only if Ninja::isSelfHost(), l.149); hosted only (l.153-): AdjustEmailQuota, CheckACHStatus, MailWebhookSync. Rejected: DailyTaskDigestCron (commented out, 'Disabled until daily task digest delivery is implemented') and FranceEReportingCron (commented out); non-job scheduled commands (queue:prune-batches, ninja:check-data x3, ninja:s3-cleanup, queue:work, queue:restart) and the closure updating is_scheduler_running; other classes in Jobs/Cron (AutoBill, which is dispatched by SendRecurring/AutoBillCron, not scheduled). routes/console.php defines no schedule."
+ }
+]

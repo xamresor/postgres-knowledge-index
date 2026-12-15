@@ -391,7 +391,7 @@ trust what the agent just read, without parsing prose.
   sources; `_meta` holds them all). A call without the argument gets its text unchanged.
 - **Access.** A caller gets the facts and sources of the projects it may see, and of no other. A local project
   never names a folder of the server here.
-- An error answer and an answer that names nothing carry no `_meta`.
+- An error answer and an answer that names nothing carry no provenance.
 
 **One file, asked directly: `file_info`.** Give `path` (as the other tools print it: `project:path`, a path
 inside a code folder, or a full path on the server) or `route` (words of the method, URI, name or action, e.g.
@@ -407,7 +407,7 @@ without source access may call it. It is offered where the server holds the code
 
 | Value | Adds | Where |
 |---|---|---|
-| `git` | the last commit that changed the file: `commit`, `date`, `author`, `author_email`, `signature`, `signer` | `git` of each source |
+| `git` | the last commit that changed the file: `commit`, `date`, `author`, `author_email`, `signature`, `signer`; and `state` when the file on disk is not that commit's | `git` of each source |
 | `blame` | the commit that last changed the source's line, with the same fields as `git`; `{"committed": false}` for a line in no commit yet | `blame` of each source that has a line |
 | `file` | the file as the server holds it now: `size`, `modified` (UTC), `sha256` | `file` of each source |
 | `index` | the KI version that answers (`ki`) and the time of the last good build (`built`, the server's local time) | `index` of the whole answer |
@@ -426,6 +426,10 @@ without source access may call it. It is offered where the server holds the code
   `cannot-check` (git has no key to check with), `none`. git itself says "no signature" for a commit with an
   SSH signature when the repository names no list of allowed signers; KI reads the commit's header and says
   `cannot-check` there, so `none` means the commit carries no signature.
+- **`state` says the file on disk is not its last commit.** `modified`: the file differs from the commit
+  (staged or not). `untracked`: git never saw the file; then `git` holds `state` and nothing else. No `state`
+  means the file is as committed. A project the server clones itself is always as committed. A project indexed
+  from a developer's folder can hold text nobody reviewed: this field says so.
 - **`sha256` ties a decision to the content.** An approval given for one hash does not cover the file after it
   changes. A file over 8 MB gets no hash.
 - **What is there is added.** A file the server does not hold (a git project without the `code-grep` add-on, a
@@ -441,3 +445,55 @@ without source access may call it. It is offered where the server holds the code
 - **Limits.** At most 50 files, 30 blamed lines and 10 seconds an answer, 5 seconds a git command
   (`files_cut: true` when a limit left a source without a lookup).
   The argument is not kept by a cursor: send it again with the next page. Another value is a bad request.
+
+## How a call ended
+
+A reader of the text can mix up "nothing there" and "the call failed": both are one line in brackets. A
+program in front of the agent cannot read prose at all. So a result that is not a plain answer says how it
+ended in `_meta["ki/outcome"]`:
+
+```json
+{"content": [{"type": "text", "text": "(no results in your projects)"}],
+ "isError": false,
+ "_meta": {"ki/outcome": {"version": 1, "status": "empty"}}}
+```
+
+| `status` | Meaning | `isError` |
+|---|---|---|
+| (no `ki/outcome`) | a plain answer | `false` |
+| `empty` | the tool ran and found nothing the caller may see | `false` |
+| `timeout` | the tool ran out of time; ask again or ask for less | `false` |
+| `bad-request` | the call was wrong: a missing argument, a bad value, a project the caller cannot name | `true` |
+| `error` | a tool failed inside the server; the server log has the cause | `true` or `false` |
+
+- **"Not there" and "not for you" are the same.** A project, a file or a document that does not exist ends the
+  same way as one the caller may not see. That is on purpose: a guess must learn nothing.
+- **Only a whole answer counts.** A long answer with a note in brackets at its end is a plain answer.
+- **A stale index is not an end.** KI answers from the last build. To learn its age, ask with
+  `provenance: "index"`.
+- The text of the answer does not change.
+
+## Receipt: prove later what KI answered
+
+Off by default. Set `KI_RECEIPT_KEY` (a secret of 32 characters or more) in the environment of the server, and
+every tool result carries `_meta["ki/receipt"]`:
+
+```json
+{"ki/receipt": {"version": 1, "tool": "code_grep", "status": "ok", "time": "2026-12-15T15:04:05Z",
+                "ki": "0.20.2", "text_sha256": "…", "provenance_sha256": "…", "key": "5f0c2a91b3de", "mac": "…"}}
+```
+
+- `text_sha256`: the hash of the text the caller got, as sent. `provenance_sha256`: the hash of
+  `_meta["ki/provenance"]`, when the answer has one. `status`: how the call ended (see above).
+- `mac`: HMAC-SHA256 over the other fields with the server's key. `key` names the key without showing it, so
+  you can change keys and still know which one made a receipt.
+- **Check a saved answer:** `KI_RECEIPT_KEY=… bin/ki-receipt answer.json`. It takes a tool result or the whole
+  JSON-RPC answer, prints `ok` or what is wrong (`text changed`, `provenance changed`, `bad mac`,
+  `another key`, `no receipt`) and exits with 0, 1 or 2.
+- **What it is for.** Your agent approved a payment because of what it read. A month later someone asks what
+  the index told it. Store the results with their receipts in your own log, and you can show that the text was
+  not edited afterwards.
+- **What it is not.** A MAC is made with one secret key, so whoever holds the key can make a receipt. It
+  convinces the owner of the key, not a third party. It does not show that the model read the answer. KI
+  keeps no copy of the answers or the receipts.
+- A later page of a long answer has a receipt of its own.

@@ -173,5 +173,21 @@ class LocalMcpAndAdmin(unittest.TestCase):
         self.assertIsNone(ki_api.mcp({"jsonrpc": "2.0", "method": "notifications/initialized"}))
         self.assertEqual(ki_api.mcp({"jsonrpc": "2.0", "id": 4, "method": "nope"})["error"]["code"], -32601)
 
+    def test_the_tools_page_runs_a_tool_as_the_local_caller(self):
+        from unittest import mock
+        import admin
+        tools = ki_api.ki_core.tools()
+        with mock.patch.object(ki_api.ki_core, "call_tool", lambda n, a: f"{n} ok"):
+            status, ran, note = admin.run_tool({"tool": "version", "args": ""}, tools, ki_api.mcp)
+        self.assertEqual((status, note), (200, ""))
+        self.assertEqual(ran["result"]["content"][0]["text"], "version ok")
+        page = admin.tools_page("", ki_api.CSRF, tools, ran).decode()
+        self.assertIn("version ok", page)
+        self.assertIn("ended: ok", page)
+        sent = []
+        self.assertEqual(admin.run_tool({"tool": "nope", "args": "{}"}, tools, sent.append)[0], 400)
+        self.assertEqual(admin.run_tool({"tool": "version", "args": "[1]"}, tools, sent.append)[0], 400)
+        self.assertEqual(sent, [])                               # nothing was called
+
     def test_admin_form_token_is_per_process_and_long(self):
         self.assertGreaterEqual(len(ki_api.CSRF), 24)

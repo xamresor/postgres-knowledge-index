@@ -14,6 +14,30 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+## [0.20.2] — 2026-12-15
+
+### Added
+- **How a call ended, as data.** A result that is not a plain answer carries `_meta["ki/outcome"]` with one
+  word: `empty` (the tool found nothing the caller may see), `timeout`, `bad-request` or `error`. A plain answer
+  carries nothing. A thing that is not there and a thing the caller may not see end the same way. The text
+  does not change (`docs/tools.md`, "How a call ended"; `ki_core.outcome`).
+- **Receipt of an answer.** With `KI_RECEIPT_KEY` set (32 characters or more), every tool result carries
+  `_meta["ki/receipt"]`: the hash of the text the caller got, the hash of its provenance, the tool, the end,
+  the time, and an HMAC with the server's key. `bin/ki-receipt` checks a saved answer. Off without the key.
+  It convinces the owner of the key, not a third party (`docs/tools.md`, "Receipt").
+- **`provenance: "git"` says when a file on disk is not its last commit**: `state` is `modified` or
+  `untracked`; left out when the file is as committed. For a project indexed from a developer's folder.
+- **Tools page in `/admin`.** Run any tool by hand: the arguments as JSON, then the text an agent would get,
+  how the call ended and its `_meta`. The call runs as the signed-in admin, through the same code as an MCP
+  call, and is counted in Usage and in the audit events. No script on the page.
+- **`docs/threat-model.md`**: what KI defends against, what it leaves to you and what it cannot do.
+- **`bench/reproduce/`**: the 20 questions of the Invoice Ninja test, the commits of the code and the steps to
+  run it yourself, with the numbers of our run and the one correction we made to them.
+
+### Changed
+- An error answer now has `_meta` (with `ki/outcome`); before it had none. It still has no provenance.
+- `SECURITY.md` named 0.18 as the supported version; it is 0.20.
+
 ## [0.20.1] — 2026-12-15
 
 ### Added

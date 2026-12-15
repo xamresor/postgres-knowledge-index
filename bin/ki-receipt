@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Check a saved tool answer against its receipt (docs/tools.md, "Receipt").
+
+    KI_RECEIPT_KEY=... bin/ki-receipt [answer.json]      # or the JSON on stdin
+
+The JSON is a tool result (`{"content": [...], "_meta": {...}}`) or the whole JSON-RPC answer around it.
+Prints `ok` with the tool, the end and the time of the answer, or what is wrong. Exit code: 0 the answer
+is the one this server gave, 1 it is not, 2 the check could not run (no key, no JSON)."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+
+def main() -> int:
+    if len(sys.argv) > 2 or (len(sys.argv) == 2 and sys.argv[1] in ("-h", "--help")):
+        print(__doc__)
+        return 2
+    if len(os.environ.get("KI_RECEIPT_KEY", "")) < 32:
+        print("no key: set KI_RECEIPT_KEY to the key of the server that gave the answer (32 characters or more)")
+        return 2
+    try:
+        raw = open(sys.argv[1], encoding="utf-8").read() if len(sys.argv) == 2 else sys.stdin.read()
+        data = json.loads(raw)
+    except (OSError, ValueError) as e:
+        print(f"cannot read the answer: {e}")
+        return 2
+    if isinstance(data, dict) and isinstance(data.get("result"), dict):
+        data = data["result"]
+    import ki_core  # noqa: PLC0415
+    verdict = ki_core.receipt_check(data)
+    rec = (data.get("_meta") or {}).get(ki_core.RECEIPT_KEY) or {} if isinstance(data, dict) else {}
+    if verdict == "ok":
+        print(f"ok  tool {rec.get('tool')} · {rec.get('status')} · {rec.get('time')} · KI {rec.get('ki')}")
+        return 0
+    print(verdict)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

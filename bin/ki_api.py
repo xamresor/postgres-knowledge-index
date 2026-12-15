@@ -24,7 +24,7 @@ Endpoints — the MCP shape plus ergonomic aliases:
                                                    with --token these files need the token too
     POST /mcp         MCP JSON-RPC (initialize, tools/list, tools/call): an MCP client over HTTP; the
                                                    message rules and batch limits of bin/mcp_rpc.py
-    GET  /admin, /admin/index, /admin/usage     -> the admin pages, local mode only (no token, loopback):
+    GET  /admin, /admin/index, /admin/usage, /admin/tools -> the admin pages, local mode only (no token, loopback):
                                                    no sign-in, this machine is the trust boundary
 
 Serving the dashboard from here is what lets the page search docs: the page and the API share one
@@ -233,6 +233,12 @@ def make_handler(host: str, token: str | None):
                             ki_core.LOCAL_USAGE.event("local", action, done)
                     self._page(status, admin.settings_page(base, CSRF, note, bad=status != 200))
                     return
+                if path == "/admin/tools/run":       # one call as the local caller: every project
+                    status, ran, note = admin.run_tool(form, ki_core.tools(), mcp)
+                    if status == 200 and ki_core.LOCAL_USAGE is not None:
+                        ki_core.LOCAL_USAGE.event("local", "run tool", ran["tool"])
+                    self._page(status, admin.tools_page(base, CSRF, ki_core.tools(), ran, note))
+                    return
                 self.send_response(302)
                 self.send_header("Location", "/admin")
                 self.send_header("Content-Length", "0")
@@ -248,6 +254,8 @@ def make_handler(host: str, token: str | None):
                 self._page(200, admin.clients_page(base, CSRF, {}, "Local mode: no browser sign-in."))
             elif path == "/admin/settings":
                 self._page(200, admin.settings_page(base, CSRF))
+            elif path == "/admin/tools":
+                self._page(200, admin.tools_page(base, CSRF, ki_core.tools()))
             elif (tab := next((t for t in admin.plugin_tabs() if path == f"/admin{t[1]}"
                                or path.startswith(f"/admin{t[1]}/")), None)) is not None:
                 # a page of a plugin (bin/plugins.py; the paid add-on audit): read-only here, GET only

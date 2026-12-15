@@ -577,7 +577,7 @@ def page(title: str, body: str, base: str = "", tab: str = "", csrf: str = "", r
     """`member`: the signed-in person is no admin and sees only the own tokens and the how-to."""
     nav = ""
     if csrf:
-        tabs = [("Status", ""), ("Index", "/index"), ("Usage", "/usage"),
+        tabs = [("Status", ""), ("Index", "/index"), ("Usage", "/usage"), ("Tools", "/tools"),
                 ("Clients", "/clients"), ("Settings", "/settings"), ("How to", "/howto")]
         import feedback
         if feedback.enabled():
@@ -1375,6 +1375,94 @@ def change_license(form: dict) -> tuple[int, str, str]:
             raise
         return 503, f"Not saved: {e}.", ""
     return 400, "Nothing to do.", ""
+
+
+TOOL_ARGS_MAX = 20000      # characters of JSON arguments the Tools page takes
+
+
+def tool_example(tool: dict) -> str:
+    """The arguments to start from, as JSON: every required one with an empty value of its type."""
+    schema = tool.get("inputSchema") or {}
+    props = schema.get("properties") or {}
+    empty = {"string": "", "integer": 0, "number": 0, "boolean": False, "array": [], "object": {}}
+    return json.dumps({k: empty.get((props.get(k) or {}).get("type"), "") for k in schema.get("required") or []},
+                      indent=1)
+
+
+def tool_args(text: str) -> dict | None:
+    """The arguments typed on the Tools page: a JSON object, or None."""
+    try:
+        got = json.loads(text) if text.strip() else {}
+    except ValueError:
+        return None
+    return got if isinstance(got, dict) else None
+
+
+def run_tool(form: dict, tools: list[dict], send) -> tuple[int, dict | None, str]:
+    """One run from the Tools page -> (HTTP status, `ran` for tools_page, a note). `send(message)` answers
+    one MCP `tools/call` message as the person who pressed Run (the server's own handle_message), so the
+    run goes through the same code as a call from an agent. Nothing is sent for an unknown tool or for
+    arguments that are not a JSON object."""
+    name, typed = str(form.get("tool", "")), str(form.get("args", ""))[:TOOL_ARGS_MAX]
+    if name not in {t.get("name") for t in tools}:
+        return 400, None, "No such tool on this server."
+    args = tool_args(typed)
+    if args is None:
+        return 400, {"tool": name, "args": typed}, 'The arguments must be a JSON object, for example {"q": "orders"}.'
+    t0 = time.monotonic()
+    reply = send({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}) or {}
+    took = time.monotonic() - t0
+    result = reply.get("result")
+    if not isinstance(result, dict):      # a protocol error: show it as the answer it is
+        text = str((reply.get("error") or {}).get("message", "no answer"))
+        result = {"content": [{"type": "text", "text": f"(error: {text})"}], "isError": True}
+    return 200, {"tool": name, "args": typed, "result": result, "seconds": took}, ""
+
+
+def tools_page(base: str, csrf: str, tools: list[dict], ran: dict | None = None, note: str = "") -> bytes:
+    """Run any tool by hand and see what an agent would get: the text, how the call ended and `_meta`.
+    `ran`: {tool, args (the text typed), result (the tool result as sent), seconds} of the call just made.
+    The call runs as the signed-in admin, through the same code as an MCP call, and is counted in Usage."""
+    ran = ran or {}
+    msg = f'<div class="note bad">{esc(note)}</div>' if note else ""
+    out = ""
+    result = ran.get("result")
+    if isinstance(result, dict):
+        text = "\n".join(c.get("text", "") for c in result.get("content") or [] if isinstance(c, dict))
+        meta = result.get("_meta") or {}
+        ended = (meta.get(ki_core.OUTCOME_KEY) or {}).get("status", "ok")
+        head = (f'<p><b>{esc(ran.get("tool", ""))}</b> · ended: {esc(ended)} · isError: '
+                f'{"true" if result.get("isError") else "false"} · {ran.get("seconds", 0):.2f} s · '
+                f'{len(text):,} characters</p>')
+        out = panel("Answer", head + f"<pre>{esc(text)}</pre>"
+                    + (f"<details><summary>_meta</summary><pre>{esc(json.dumps(meta, indent=1, ensure_ascii=False))}"
+                       f"</pre></details>" if meta else '<p class="muted">No <code>_meta</code>.</p>'))
+    rows = []
+    for t in tools:
+        name = t.get("name", "")
+        schema = t.get("inputSchema") or {}
+        need = set(schema.get("required") or [])
+        args = "".join(
+            f"<tr><td><code>{esc(k)}</code>{' *' if k in need else ''}</td><td>{esc(v.get('type', ''))}</td>"
+            f"<td>{esc(v.get('description', ''))}"
+            + (f" Default: <code>{esc(json.dumps(v['default']))}</code>." if "default" in v else "")
+            + (f" One of: <code>{esc(', '.join(map(str, v['enum'])))}</code>." if v.get("enum") else "") + "</td></tr>"
+            for k, v in (schema.get("properties") or {}).items() if isinstance(v, dict))
+        table = f"<table><tr><th>argument</th><th>type</th><th></th></tr>{args}</table>" if args else ""
+        typed = ran.get("args", "") if ran.get("tool") == name else tool_example(t)
+        form = (f'<form method="post" action="{base}/admin/tools/run">'
+                f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+                f'<input type="hidden" name="tool" value="{esc(name)}">'
+                f'<p><textarea name="args" rows="5" cols="70" maxlength="{TOOL_ARGS_MAX}" spellcheck="false" '
+                f'aria-label="arguments of {esc(name)} as JSON">{esc(typed)}</textarea></p>'
+                f'<p><button class="primary">Run {esc(name)}</button></p></form>')
+        rows.append(f'<details{" open" if ran.get("tool") == name else ""}><summary><code>{esc(name)}</code></summary>'
+                    f'<p class="muted">{esc(t.get("description", ""))}</p>{table}{form}</details>')
+    intro = ('<p class="muted">Each tool runs as you, with your projects and your rights, through the same code '
+             'as a call from an agent. The call is counted in Usage. Arguments are a JSON object; * marks a '
+             'required one.</p>')
+    return page("KI admin · tools", f"<main>{msg}{out}" + panel("Run a tool", intro + "".join(rows)) + "</main>",
+                base, "Tools", csrf)
 
 
 @_outage_page("KI admin · feedback", "Feedback")

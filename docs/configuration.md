@@ -253,6 +253,7 @@ people who may read a repository on the host see its project in the KI ([the sha
 | `KI_LICENSE` | stored key | A license key (`KI1.…`) for the paid add-ons. Set, it wins over the key stored with `ki license set` or on the Settings page ([licenses](licenses.md)). |
 | `KI_LICENSE_PERSONAL` | — | Your name: declares personal, non-commercial use, like `ki license personal "<name>"`, for a setup configured only by environment (Docker). A stored declaration wins. Nothing checks it ([licenses](licenses.md)). |
 | `KI_VECTOR_KEY` | unset | Postgres only. A secret in `.env`. Rotates every stored and query doc-search vector with a secret orthogonal matrix, so a stolen database cannot be read back through the open embedding model. Changing it needs `ki build`. See [vector key](vector-key.md). |
+| `KI_RECEIPT_KEY` | unset | A secret of 32 characters or more, in `.env`. Set, every tool result carries a keyed receipt in `_meta["ki/receipt"]`, and `bin/ki-receipt` checks a saved answer against it ([tools](tools.md#receipt-prove-later-what-ki-answered)). A shorter value gives no receipt. Changing the key does not break old answers: each receipt names its key. |
 | `KI_FEEDBACK_URL` | `https://admin.sereda.lv/ki/feedback` | Where the Feedback page of `/admin` posts a message (text, contact, KI version, nothing else). `off` hides the page and its tab. |
 | `KI_BATCH_MAX` | `10` | Calls in one `batch`. |
 | `KI_RUN_SECONDS` | `20` | Seconds a `run_code` program may run. The time of its `ki()` calls counts; a call that is already running finishes first. |

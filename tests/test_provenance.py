@@ -135,7 +135,7 @@ class Servers(Base):
         self.assertEqual(reply["result"]["content"][0]["text"], self.ANSWER)
 
     def test_no_meta_without_provenance_or_on_an_error(self):
-        plain = mcp_rpc.handle_message(self.CALL, call=lambda name, args: "(no match)", instructions=lambda: "",
+        plain = mcp_rpc.handle_message(self.CALL, call=lambda name, args: "2 routes", instructions=lambda: "",
                                        provenance=lambda text, want, led=None: ki_core.provenance(text, None, want, led))
         self.assertNotIn("_meta", plain["result"])
 
@@ -143,7 +143,7 @@ class Servers(Base):
             raise ki_core.ToolError("shop-api:app/Order.php:12 is not a pattern")
         failed = mcp_rpc.handle_message(self.CALL, call=bad, instructions=lambda: "", provenance=lambda text, want, led=None: ki_core.provenance(text, None, want, led))
         self.assertTrue(failed["result"]["isError"])
-        self.assertNotIn("_meta", failed["result"])
+        self.assertNotIn("ki/provenance", failed["result"]["_meta"])     # only how it ended (ki/outcome)
 
     def test_a_fault_in_provenance_never_fails_the_answer(self):
         def broken(text, want, led=None):

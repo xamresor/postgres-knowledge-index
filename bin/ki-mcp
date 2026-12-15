@@ -98,7 +98,7 @@ def handle(req: dict) -> dict | None:
         p = req.get("params")
         if not isinstance(p, dict):
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "params must be an object"}}
-        facts = None
+        facts, fault = None, None
         want = ki_core.provenance_want(p.get("name", ""), p.get("arguments"))
         led = None
         try:
@@ -113,13 +113,15 @@ def handle(req: dict) -> dict | None:
         except ki_core.ToolError as e:
             # A bad call is the caller's bug: report it as tool output (an agent can read and
             # retry) rather than as a protocol error it cannot see; isError marks it as such.
-            text, err = f"(bad request: {e})", True
+            text, err, fault = f"(bad request: {e})", True, "bad-request"
         except Exception as e:  # noqa: BLE001 — a fault inside a tool: an error answer, the server lives on
             sys.stderr.write(f"ki-mcp: tool failed: {type(e).__name__}: {str(e)[:200]}\n")
-            text, err = f"(error: the tool failed inside the server: {type(e).__name__})", True
+            text, err, fault = f"(error: the tool failed inside the server: {type(e).__name__})", True, "error"
         result = {"content": [{"type": "text", "text": text}], "isError": err}
         if facts is not None and not err:
             result = ki_core.with_provenance(result, facts, want=want, ledger=led)
+        # how the call ended when not with a plain answer, and a receipt when the server has a key
+        result = ki_core.finish_result(result, p.get("name", ""), facts if facts is not None else text, fault)
         return {"jsonrpc": "2.0", "id": mid, "result": result}
     if method == "ping":
         return {"jsonrpc": "2.0", "id": mid, "result": {}}

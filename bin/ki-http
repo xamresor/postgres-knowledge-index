@@ -860,6 +860,9 @@ class Handler(BaseHTTPRequestHandler):
                                                     message="" if sent else str(form.get("message", "")),
                                                     contact="" if sent else str(form.get("contact", ""))))
                 return
+            if path == "/admin/tools/run":
+                self._admin_run_tool(base, session, form)
+                return
             if path == "/admin/clients/revoke":
                 cid = str(form.get("client_id", ""))
                 try:
@@ -879,6 +882,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send_page(200, admin.usage_page(base, session["csrf"], USAGE, q))
         elif path == "/admin/feedback":
             self._send_page(200, admin.feedback_page(base, session["csrf"]))
+        elif path == "/admin/tools":
+            self._send_page(200, admin.tools_page(base, session["csrf"], self._admin_tools()))
         elif path == "/admin/clients":
             self._send_page(200, admin.clients_page(base, session["csrf"], self._clients()))
         elif path == "/admin/index":
@@ -894,6 +899,24 @@ class Handler(BaseHTTPRequestHandler):
             self._send_howto_file(path[len("/admin/howto/"):])
         else:
             self._send(404, {"error": "not found"})
+
+    @staticmethod
+    def _admin_tools() -> list[dict]:
+        return [*ki_core.tools(), USAGE_TOOL]
+
+    def _admin_run_tool(self, base: str, session: dict, form: dict) -> None:
+        """The Tools page: one tool call as the signed-in admin, through the same code as an MCP call
+        (handle_message: the caller's projects, the usage log, provenance, how it ended)."""
+        try:
+            ident = self.auth.check(f"Bearer {session['token']}")
+        except AuthError:
+            self._redirect(f"{base}/admin/login")
+            return
+        tools = self._admin_tools()
+        status, ran, note = admin.run_tool(form, tools, lambda msg: handle_message(msg, ident))
+        if status == 200:
+            _audit(admin_name(session["user"]), "run tool", ran["tool"])
+        self._send_page(status, admin.tools_page(base, session["csrf"], tools, ran, note))
 
     def _clients(self) -> dict:
         """The registered OAuth clients, copied under the lock of bin/oauth.py (none with KI_OAUTH=off)."""

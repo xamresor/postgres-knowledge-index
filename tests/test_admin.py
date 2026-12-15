@@ -17,6 +17,8 @@ from unittest import mock
 
 from _kitest import BIN  # noqa: F401
 
+from html import escape as html_escape
+
 import admin
 import ki_core
 from test_oauth import TOKEN, FakeApi, ki_http  # the same fake webhooks: password, then a code
@@ -103,11 +105,88 @@ class Admin(unittest.TestCase):
         self.assertIn("HttpOnly", headers["Set-Cookie"])
         self.assertIn("SameSite=Strict", headers["Set-Cookie"])
         for path, word in (("", "Knowledge base"), ("/index", "Storage"), ("/usage", "Usage"),
-                           ("/clients", "Sign-in clients"), ("/howto", "Connect an agent")):
+                           ("/tools", "Run a tool"), ("/clients", "Sign-in clients"), ("/howto", "Connect an agent")):
             status, headers, page = self.req(c, "GET", f"{self.base}/admin{path}")
             self.assertEqual(status, 200, path)
             self.assertIn(word, page)
             self.assertNotIn("<script", page)
+
+    # ---- /admin/tools: run any tool by hand and see what an agent would get
+
+    def run_tool(self, c, tool, args, csrf=None):
+        return self.req(c, "POST", f"{self.base}/admin/tools/run",
+                        {"csrf": self.csrf(c) if csrf is None else csrf, "tool": tool, "args": args})
+
+    def test_the_tools_page_lists_every_tool_with_a_form(self):
+        c = self.client()
+        self.sign_in(c, self.base)
+        status, _, page = self.req(c, "GET", f"{self.base}/admin/tools")
+        self.assertEqual(status, 200)
+        self.assertIn('class="on">Tools<', page)
+        for t in ki_core.tools():
+            self.assertIn(f'name="tool" value="{t["name"]}"', page)
+        self.assertIn('name="tool" value="usage"', page)               # the server's own tool too
+        self.assertIn("&quot;q&quot;: &quot;&quot;", page)             # search: its required argument, to fill in
+        self.assertIn("as you", page)
+        self.assertNotIn("<script", page)
+
+    def test_a_tool_runs_and_shows_what_an_agent_gets(self):
+        c = self.client()
+        self.sign_in(c, self.base)
+        status, _, page = self.run_tool(c, "version", "{}")
+        self.assertEqual(status, 200)
+        self.assertIn(ki_core.VERSION, page)
+        self.assertIn("ended: ok", page)
+        self.assertIn("<details open", page)                           # the tool that ran stays open
+
+    def test_a_bad_call_shows_how_it_ended(self):
+        c = self.client()
+        self.sign_in(c, self.base)
+        status, _, page = self.run_tool(c, "search", "{}")
+        self.assertEqual(status, 200)
+        self.assertIn("ended: bad-request", page)
+        self.assertIn("ki/outcome", page)                              # the `_meta` of the result, as sent
+        self.assertIn("{}", page)                                      # the arguments stay in the form
+
+    def test_arguments_that_are_not_a_json_object_are_refused_before_the_call(self):
+        c = self.client()
+        self.sign_in(c, self.base)
+        for bad in ("{q: 1}", "[1]", '"x"'):
+            status, _, page = self.run_tool(c, "search", bad)
+            self.assertEqual(status, 400, bad)
+            self.assertIn("JSON object", page)
+            self.assertIn(html_escape(bad), page)
+
+    def test_an_unknown_tool_is_refused(self):
+        c = self.client()
+        self.sign_in(c, self.base)
+        status, _, page = self.run_tool(c, "rm_rf", "{}")
+        self.assertEqual(status, 400)
+        self.assertIn("No such tool", page)
+
+    def test_a_run_needs_the_form_token_and_a_session(self):
+        c = self.client()
+        self.sign_in(c, self.base)
+        self.assertEqual(self.run_tool(c, "version", "{}", csrf="wrong")[0], 403)
+        status, headers, _ = self.req(self.client(), "POST", f"{self.base}/admin/tools/run",
+                                      {"csrf": "x", "tool": "version", "args": "{}"})
+        self.assertEqual(status, 302)
+
+    def test_a_run_is_in_the_audit_events(self):
+        c = self.client()
+        self.sign_in(c, self.base)
+        seen = []
+        with mock.patch.object(ki_http, "_audit", lambda *a: seen.append(a)):
+            self.run_tool(c, "version", "{}")
+        self.assertIn(("ann", "run tool", "version"), seen)
+
+    def test_the_answer_is_shown_as_text_never_as_markup(self):
+        c = self.client()
+        self.sign_in(c, self.base)
+        with mock.patch.object(ki_core, "call_tool", lambda *a, **k: "<script>alert(1)</script>"):
+            _, _, page = self.run_tool(c, "version", "{}")
+        self.assertNotIn("<script", page)
+        self.assertIn("&lt;script&gt;", page)
 
     def test_howto_page_gives_the_address_of_this_server(self):
         c = self.client()

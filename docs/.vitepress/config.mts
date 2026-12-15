@@ -44,6 +44,7 @@ const DESCRIPTIONS: Record<string, string> = {
   'privacy.md': 'What personal data the Knowledge Index site and license server handle, and why.',
   'refunds.md': 'Refund policy for Knowledge Index licenses: a full refund within 14 days of the first payment.',
   'security.md': 'Security and data flow of Knowledge Index: what it stores, what leaves your server, sign-in, audit, signed images, and short questionnaire answers.',
+  'threat-model.md': 'Threat model of Knowledge Index: what it defends against, what it leaves to you, and what it cannot do.',
   'dpa.md': 'A draft Data Processing Agreement for Knowledge Index, and when a self-hosted install needs one.',
 }
 const NOINDEX = new Set(['account.md'])
@@ -154,6 +155,7 @@ export default defineConfig({
         { text: 'Retention and SIEM export', link: '/privacy-retention' },
         { text: 'Access protocol', link: '/access-protocol' },
         { text: 'Security and data flow', link: '/security' },
+        { text: 'Threat model', link: '/threat-model' },
       ] },
       { text: 'Writing docs', items: [
         { text: 'Documentation guide', link: '/documentation-guide' },

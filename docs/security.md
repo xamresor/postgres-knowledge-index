@@ -4,7 +4,8 @@ This page is for the security and procurement teams of a company that wants to t
 what KI stores, what leaves your server and what does not, how people sign in, and how to check the image you run.
 At the end are short answers to the usual security questionnaire.
 
-How to report a vulnerability: [SECURITY.md](../SECURITY.md).
+How to report a vulnerability: [SECURITY.md](../SECURITY.md). What KI defends against and what it does not, on
+one page: [threat model](threat-model.md).
 
 ## The short version
 

@@ -123,21 +123,22 @@ def _handle(msg, call, instructions, extra_tools, extra_calls, on_call, on_initi
             return rpc_error(mid, -32602, "arguments must be an object")
         want = ki_core.provenance_want(name, args)   # read now: the call takes it out of the arguments
         t0 = time.monotonic()  # ki_core limits the processes at once (KI_MAX_*_JOBS, bounded wait)
-        led = None
+        led, fault = None, None
         try:
             with ki_core.sources_ledger() as led:     # what the tools of this call read
                 text, err = call(name, args), False
         except ki_core.ToolError as e:
-            text, err = f"(error: {e})", True
+            text, err, fault = f"(error: {e})", True, "bad-request"
         except Exception as e:  # noqa: BLE001 — a fault in a tool is an error answer, not a dropped socket
             log(f"call tool={name} failed: {type(e).__name__}: {str(e)[:200]}")
-            text, err = f"(error: the tool failed inside the server: {type(e).__name__})", True
+            text, err, fault = f"(error: the tool failed inside the server: {type(e).__name__})", True, "error"
         if on_call:
             on_call(name, args, not err, time.monotonic() - t0)
         result = {"content": [{"type": "text", "text": text}], "isError": err}
         if provenance and not err:
             result = ki_core.with_provenance(result, text, fn=provenance, want=want, ledger=led)
-        return rpc_result(mid, result)
+        # how the call ended when not with a plain answer, and a receipt when the server has a key
+        return rpc_result(mid, ki_core.finish_result(result, name, text, fault))
     return rpc_error(mid, -32601, f"method not found: {method}")
 
 

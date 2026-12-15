@@ -2,7 +2,8 @@
 
 Knowledge Index (KI) runs on your own servers. This file says which versions get security fixes and how to
 report a vulnerability. How data moves, what is stored and the short answers to a security questionnaire are in
-[docs/security.md](docs/security.md).
+[docs/security.md](docs/security.md). What KI defends against and what it does not:
+[docs/threat-model.md](docs/threat-model.md).
 
 ## Supported versions
 
@@ -10,8 +11,8 @@ KI is at `0.x`. Security fixes go into the latest minor release only. Upgrade to
 
 | Version | Security fixes |
 |---|---|
-| 0.18.x (latest) | yes |
-| older than 0.18 | no |
+| 0.20.x (latest) | yes |
+| older than 0.20 | no |
 
 The Docker image `ghcr.io/xamresor/postgres-knowledge-index` gets the fix in the next tagged release. The
 `:latest` tag follows `main` and may get it earlier.

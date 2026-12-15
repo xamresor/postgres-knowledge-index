@@ -28,6 +28,8 @@ import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 import contextlib
 import contextvars
 import fnmatch
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -877,6 +879,25 @@ def _git_last_commit(path: str) -> dict | None:
     return facts
 
 
+def _git_tree_state(path: str) -> str | None:
+    """How the file on disk stands to its last commit: "modified" (differs from it, staged or not),
+    "untracked" (git never saw it), "" (as committed). None when it is in no checkout or git does not answer."""
+    out = _git_run(path, "status", "--porcelain=v1", "--ignored=no", "--", os.path.basename(path))
+    if out is None:
+        return None
+    row = out.split("\n")[0] if out.strip() else ""
+    return "" if not row else "untracked" if row.startswith("??") else "modified"
+
+
+def _git_facts(path: str) -> dict | None:
+    """`git` of a source: its last commit, plus `state` when the file on disk is not that commit's."""
+    facts = _git_last_commit(path)
+    state = _git_tree_state(path)
+    if state:
+        facts = {**(facts or {}), "state": state}
+    return facts
+
+
 def _file_facts(path: str) -> dict | None:
     """Size, time of the last change (UTC) and sha256 of one file as the server holds it now. The hash
     ties an approval to the exact content; a file over PROVENANCE_HASH_MAX gets none."""
@@ -1066,7 +1087,7 @@ def _add_file_facts(sources: list[dict], wants: set[str]) -> bool:
                 if len(known) >= PROVENANCE_FILES_MAX or time.monotonic() >= deadline:
                     cut = True
                     break
-                known[path] = {"git": _git_last_commit(path) if "git" in wants else None,
+                known[path] = {"git": _git_facts(path) if "git" in wants else None,
                                "file": _file_facts(path) if "file" in wants else None}
             src.update({k: v for k, v in known[path].items() if v})
             if "blame" in wants and src["line"]:
@@ -1090,7 +1111,7 @@ def _add_file_facts(sources: list[dict], wants: set[str]) -> bool:
 def _lean(facts: dict) -> dict:
     """What a user without source access gets of the facts of a file: no hash of the content (it confirms a
     guess of a small file) and no names (personal data). The commit, its date and its signature stay."""
-    return {k: v for k, v in facts.items() if k in ("commit", "date", "signature", "committed", "size", "modified")}
+    return {k: v for k, v in facts.items() if k in ("commit", "date", "signature", "committed", "size", "modified", "state")}
 
 
 def provenance(text: str, allowed: set[str] | None = None, want: str | None = None,
@@ -1187,6 +1208,99 @@ def provenance(text: str, allowed: set[str] | None = None, want: str | None = No
     return out
 
 
+OUTCOME_KEY = "ki/outcome"           # the `_meta` key: how a call ended, when not with a plain answer
+RECEIPT_KEY = "ki/receipt"           # the `_meta` key: a keyed receipt of the answer (KI_RECEIPT_KEY)
+RECEIPT_KEY_MIN = 32                 # characters: a shorter KI_RECEIPT_KEY gives no receipt
+_EMPTY_ANSWER = re.compile(r"^\((?:no |nothing |document not found)[^\n]*\)$")
+_ERROR_ANSWER = re.compile(r"^\(error: [^\n]*\)$")
+
+
+def outcome(text: str, fault: str | None = None) -> str:
+    """How a call ended, as one word. `fault`: the server caught an exception ("bad-request" = the call was
+    wrong, "error" = a tool failed inside the server). Else by the answer, and only when the whole answer is
+    one line in brackets: "empty" = the tool ran and found nothing the caller may see (a thing that is not
+    there and a thing the caller may not see end the same way: no existence leak), "timeout", "error".
+    Everything else is "ok"."""
+    if fault:
+        return fault
+    body = (text or "").strip()
+    if body == "(timed out)":
+        return "timeout"
+    if _ERROR_ANSWER.match(body):
+        return "error"
+    if _EMPTY_ANSWER.match(body):
+        return "empty"
+    return "ok"
+
+
+def _result_text(result: dict) -> str:
+    return "\n".join(c.get("text", "") for c in result.get("content") or []
+                     if isinstance(c, dict) and c.get("type") == "text")
+
+
+def _canon(value) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _receipt_key(key: str | None = None) -> bytes | None:
+    key = os.environ.get("KI_RECEIPT_KEY", "") if key is None else key
+    return key.encode("utf-8") if len(key) >= RECEIPT_KEY_MIN else None
+
+
+def _receipt_body(result: dict, tool: str, status: str, when: str, key: bytes) -> dict:
+    body = {"version": 1, "tool": tool, "status": status, "time": when, "ki": VERSION,
+            "text_sha256": hashlib.sha256(_result_text(result).encode("utf-8")).hexdigest()}
+    facts = (result.get("_meta") or {}).get(PROVENANCE_KEY)
+    if facts is not None:
+        body["provenance_sha256"] = hashlib.sha256(_canon(facts)).hexdigest()
+    body["key"] = hmac.new(key, b"ki-receipt-key-id", hashlib.sha256).hexdigest()[:12]
+    return body
+
+
+def finish_result(result: dict, tool: str, raw: str, fault: str | None = None) -> dict:
+    """The last step of every tool result, on both servers. `raw`: the tool's own answer, before a server
+    added notes to it. Adds `_meta[OUTCOME_KEY]` when the call did not end with a plain answer, and
+    `_meta[RECEIPT_KEY]` when the server has a KI_RECEIPT_KEY: the hash of the text the caller gets, the
+    hash of its provenance, the tool, the end, the time, and a MAC over them (receipt_check). A fault here
+    never fails the answer."""
+    try:
+        status = outcome(raw, fault)
+        meta = dict(result.get("_meta") or {})
+        if status != "ok":
+            meta[OUTCOME_KEY] = {"version": 1, "status": status}
+        key = _receipt_key()
+        if key:
+            body = _receipt_body({**result, "_meta": meta}, str(tool), status,
+                                 time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), key)
+            meta[RECEIPT_KEY] = {**body, "mac": hmac.new(key, _canon(body), hashlib.sha256).hexdigest()}
+        return {**result, "_meta": meta} if meta else result
+    except Exception:  # noqa: BLE001
+        return result
+
+
+def receipt_check(result: dict, key: str | None = None) -> str:
+    """Check a saved tool result against its receipt with the server's key: "ok", or what is wrong
+    ("no receipt", "no key", "another key", "bad mac", "text changed", "provenance changed")."""
+    rec = (result.get("_meta") or {}).get(RECEIPT_KEY) if isinstance(result, dict) else None
+    if not isinstance(rec, dict) or not isinstance(rec.get("mac"), str):
+        return "no receipt"
+    secret = _receipt_key(key)
+    if not secret:
+        return "no key"
+    if rec.get("key") != hmac.new(secret, b"ki-receipt-key-id", hashlib.sha256).hexdigest()[:12]:
+        return "another key"
+    body = {k: v for k, v in rec.items() if k != "mac"}
+    if not hmac.compare_digest(rec["mac"], hmac.new(secret, _canon(body), hashlib.sha256).hexdigest()):
+        return "bad mac"
+    if rec.get("text_sha256") != hashlib.sha256(_result_text(result).encode("utf-8")).hexdigest():
+        return "text changed"
+    facts = (result.get("_meta") or {}).get(PROVENANCE_KEY)
+    have = hashlib.sha256(_canon(facts)).hexdigest() if facts is not None else None
+    if rec.get("provenance_sha256") != have:
+        return "provenance changed"
+    return "ok"
+
+
 def provenance_want(name: str, args) -> str | None:
     """What a call asks to know about its sources: its argument `provenance`; `file_info` is about one file,
     so it always says everything. Read before the call: the call takes the argument out."""
@@ -1229,9 +1343,12 @@ def provenance_text(facts: dict) -> str:
     def commit(c: dict) -> str:
         if c.get("committed") is False:
             return "in no commit yet"
+        if "commit" not in c:
+            return f"working copy {c.get('state', '?')}"
         who = f" · author (claimed) {c['author']} <{c.get('author_email', '')}>" if c.get("author") else ""
         return (f"commit {str(c.get('commit', ''))[:12]} · {c.get('date', '?')}{who}"
-                f" · signature {c.get('signature', '?')}" + (f" · signer {c['signer']}" if c.get("signer") else ""))
+                f" · signature {c.get('signature', '?')}" + (f" · signer {c['signer']}" if c.get("signer") else "")
+                + (f" · working copy {c['state']}" if c.get("state") else ""))
     index = facts.get("index") or {}
     head = f"[provenance: coverage {facts['coverage']}"
     if index:
