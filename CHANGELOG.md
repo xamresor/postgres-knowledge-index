@@ -18,7 +18,7 @@ The single source of truth for the current version is the `VERSION` file. It is 
 - Provenance as data. A tool result carries `_meta["ki/provenance"]`: the projects of the answer (channel `git`
   or `local`, the remote without its login, the branch, the commit the last build saw) and its sources, code
   and docs. The tools report what they read into a ledger of the call; `coverage` says whether the list is
-  exact (`complete`: `code_grep`, `code_read`, `file_info`, `docs_get`, and `search` on the Postgres backend),
+  exact (`complete`: every tool of the core; the index tools report the places and projects of their rows),
   reported plus the code sites of the
   text (`partial`), or the code sites of the text only (`code-sites`). The text of the answer is the same.
   Facts only: no trust level. A caller gets the facts of the projects it may see; a user without source access
@@ -33,12 +33,23 @@ The single source of truth for the current version is the `VERSION` file. It is 
   time of the last build, what the file defines, the routes it serves. The facts are also in `_meta`.
 
 ### Security
+- A user with a daily quota of code lines could pass it inside one `batch`: its calls ran side by side and
+  each was checked before any had read. With a quota the calls of a batch now run in turn.
 - A call inside `batch` ran without its user: the pool thread started with an empty context, so the call was
   taken for a local caller. A user without source access could read code through
   `batch` → `code_read` / `code_grep`, and the daily quota of code lines did not count there. Each call of a
   batch now runs in a copy of the caller's context.
 
 ### Fixed
+- The commit of a project in the provenance came from the heads of `ki-refresh`: a server built with
+  `ki build` or `ki update` alone named no commit, and after a failed build the refresh heads named a commit
+  the index did not hold. The build now records the commits it indexed when its graph is done
+  (`<data>/logs/build-heads.txt`, or the row `build_heads` in Postgres), and the server reads those. After
+  the upgrade the commits appear with the next build.
+- A call that asks with `provenance` gets the facts as a short text block under its answer as well: no client
+  is documented to show `_meta` of a tool result to the model.
+- Code sites with `[id]` and `(group)` folders (`web/app/[category]/(shop)/page.tsx:L15`) are read whole in the
+  provenance of an answer.
 - The server did not know the projects `ki sync` lists from a code host (`[[source]]`): it read only the
   hand-written `[[project]]` blocks, so a synced project was "unknown project" in the `project` argument and
   had no remote, branch or commit in the provenance. It now reads `<data>/synced-projects.json` as the build

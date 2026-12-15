@@ -67,6 +67,11 @@ OWN_TEMP=0
 BUILD_ERRORS=""
 BUILD_START=""
 BUILD_KIND=""
+# The commit of each project this build indexed: `git <remote> <ref> <commit>` for a git project,
+# `<checkout> <commit>` for a local one. Written when the graph is built (keep_graph): the server names it
+# as the commit of a project in the provenance of an answer (ki_core._heads).
+BUILD_HEADS=""
+GRAPH_BUILT=0
 # Seconds per build step: `step "title"` closes the open step, prints its time and opens the next one.
 STEP_NAME=""
 STEP_START=0
@@ -103,6 +108,13 @@ keep_graph() {
     fi
     if [ -n "$steps" ] && { [ -z "${KI_DATABASE_URL:-}" ] || ! "$py" "$KI/bin/pg_state.py" log steps "$steps"; }; then
       echo "$steps" >>"$KI_DATA/logs/build-steps.log"
+    fi
+  fi
+  if [ "$GRAPH_BUILT" = 1 ]; then    # what the index now holds: the commits this build read
+    local hpy="${KI_PG_PYTHON:-}"
+    [ -n "$hpy" ] || { [ -x "$KI/.venv/bin/python" ] && hpy="$KI/.venv/bin/python"; } || hpy="$PY"
+    if [ -z "${KI_DATABASE_URL:-}" ] || ! printf '%s\n' "$BUILD_HEADS" | "$hpy" "$KI/bin/pg_state.py" build-heads set; then
+      printf '%s\n' "$BUILD_HEADS" >"$KI_DATA/logs/build-heads.txt" || true
     fi
   fi
   # The temporary folders of this build (only a run that holds the build lock made them).
@@ -495,6 +507,7 @@ prepare_git() {
         continue
       fi
       echo "  [$name] kept repository $git${branch:+ ($branch)} at $(git -C "$top" rev-parse --short HEAD)"
+      BUILD_HEADS+="git $git ${branch:-HEAD} $(git -C "$top" rev-parse HEAD)"$'\n'
       continue
     fi
     rm -rf -- "$CACHE/repos/$name"      # the box was unticked: the kept repository goes
@@ -533,6 +546,7 @@ prepare_git() {
       continue
     fi
     echo "  [$name] checked out $git${branch:+ ($branch)} at $(git --git-dir="$mirror" rev-parse --short refs/ki/head)"
+    BUILD_HEADS+="git $git ${branch:-HEAD} $(git --git-dir="$mirror" rev-parse refs/ki/head)"$'\n'
     cg="$CACHE/code-grep/$name"
     if [ "$cg_on" = 1 ]; then
       rm -rf -- "$cg.new"; mkdir -p "$cg.new"
@@ -1272,6 +1286,25 @@ prepare() {
   require_cfg
   mkdir -p "$BUILD_SRC"
   prepare_git
+  local_heads
+}
+
+# The commit of the checkout of each local project, as it is when this build reads it.
+local_heads() {
+  local name code docs routes calls serves git branch gout p top
+  while IFS='|' read -r name code docs routes calls serves git branch gout; do
+    [ -z "$git" ] || continue
+    printf '%s\n' "$code,$docs,$routes,$calls" | tr ',' '\n' | while IFS= read -r p; do
+      [ -n "$p" ] && [ -e "$p" ] || continue
+      [ -d "$p" ] || p="$(dirname "$p")"
+      git -C "$p" rev-parse --show-toplevel 2>/dev/null || true
+    done
+  done < <(read_projects) | sort -u | while IFS= read -r top; do
+    [ -n "$top" ] || continue
+    echo "$top $(git -C "$top" rev-parse HEAD 2>/dev/null || echo unknown)"
+  done >"$BUILD_SRC/.local-heads" || true
+  BUILD_HEADS+="$(cat "$BUILD_SRC/.local-heads" 2>/dev/null)"
+  rm -f "$BUILD_SRC/.local-heads"
 }
 
 # Older versions kept copies in the data folder: repos/ (code) and .docs/ + .docs-contracts/ (docs). They
@@ -1469,16 +1502,16 @@ case "${1:-build}" in
           echo "  qmd:      $(qmd --version 2>/dev/null || echo 'not found')"
           "$PY" "$KI/bin/paths.py" | sed 's/^/  /'
           ;;
-  build)  require_tools graph docs; take_build_lock; BUILD_START=$(date +%s); BUILD_KIND=build; prepare; build_graph; build_docs; "$PG_PY" "$KI/bin/plugins.py" build; finish_migration; fail_loud ;;
-  graph)  require_tools graph; take_build_lock; BUILD_START=$(date +%s); BUILD_KIND=graph; prepare; build_graph; finish_migration graph; fail_loud ;;
+  build)  require_tools graph docs; take_build_lock; BUILD_START=$(date +%s); BUILD_KIND=build; prepare; build_graph; GRAPH_BUILT=1; build_docs; "$PG_PY" "$KI/bin/plugins.py" build; finish_migration; fail_loud ;;
+  graph)  require_tools graph; take_build_lock; BUILD_START=$(date +%s); BUILD_KIND=graph; prepare; build_graph; GRAPH_BUILT=1; finish_migration graph; fail_loud ;;
   docs)   require_tools docs; take_build_lock; prepare; build_docs; finish_migration docs ;;
-  update) require_tools graph docs; take_build_lock; sync_if_due; BUILD_START=$(date +%s); BUILD_KIND=update; prepare; build_graph; build_docs >/dev/null; "$PG_PY" "$KI/bin/plugins.py" build
+  update) require_tools graph docs; take_build_lock; sync_if_due; BUILD_START=$(date +%s); BUILD_KIND=update; prepare; build_graph; GRAPH_BUILT=1; build_docs >/dev/null; "$PG_PY" "$KI/bin/plugins.py" build
           finish_migration; fail_loud; echo "refreshed" ;;
   qmd-backend) rm -f "$LOCAL_CFG"; unset QMD_BACKEND; echo "qmd backend set to: $(resolve_qmd_backend)" ;;
   # `graphify cluster-only` on the finished graph would merge its parallel edges (enrich and the
   # linkers add them): relabel by running the merge and every step after it again. The projects
   # keep their graphs when their code did not change.
-  label)  take_build_lock; BUILD_START=$(date +%s); BUILD_KIND=label; rm -f "$OUT/.ki-post-manifest"; prepare; build_graph; finish_migration graph; fail_loud
+  label)  take_build_lock; BUILD_START=$(date +%s); BUILD_KIND=label; rm -f "$OUT/.ki-post-manifest"; prepare; build_graph; GRAPH_BUILT=1; finish_migration graph; fail_loud
           echo "relabeled + report regenerated" ;;
   vendor) "$PY" -c "import sys; sys.path.insert(0,'$KI/bin'); import paths; print(paths.stage_web())" >/dev/null
           W="$KI_WEB"; mkdir -p "$W/vendor"

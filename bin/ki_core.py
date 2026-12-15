@@ -614,6 +614,10 @@ _SITE = re.compile(r"(?:(?<![\w/.-])([A-Za-z0-9][\w.-]*)[ :])?((?:[\w@.-]+/)*[\w
 _LEDGER: contextvars.ContextVar[dict | None] = contextvars.ContextVar("ki_sources", default=None)
 # `search` reports every source on its usual paths and says so itself when one of them cannot (_ledger_gap).
 LEDGER_TOOLS = {"code_grep", "code_read", "file_info", "docs_get", "version", "search"}
+# The tools that answer from the index (the graph, the routes, the build's own lists): names, relations and
+# places, no text of a file. Each one reports the places and projects of its own rows (_note_index).
+INDEX_TOOLS = {"graph_explain", "graph_affected", "graph_path", "graph_routes", "repo_map", "contracts_search",
+               "connections", "problems", "review_context"}
 
 
 def new_ledger() -> dict:
@@ -667,6 +671,51 @@ def _note_hits(hits: list[dict]) -> list[dict]:
     return hits
 
 
+_PATH = r"(?:(?:\([\w@.-]+\)|[\w@.\[\]+~-]+)/)*[\w@.\[\]+~-]+\.\w+"      # also `app/[id]/(shop)/page.tsx`
+_ROW_SITE = re.compile(r"(?:(?<![\w/.-])([A-Za-z0-9][\w.-]*)[ :])?(?<![\w/@.\[\]+~-])(" + _PATH + r"):L(\d+)\b")
+_ROW_SOURCE = re.compile(r"^\s*Source:\s+(" + _PATH + r") L(\d+)\s*$")
+_ROW_FILE = re.compile(r"\((" + _PATH + r")\)")
+_ROW_OWNER = re.compile(r"^\s*- ([A-Za-z0-9][\w.-]*):")
+_ROW_PROJECTS = (re.compile(r"^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|ANY) \S.*\(([A-Za-z0-9][\w.-]*)\)\s*$"),
+                 re.compile(r"^\[([A-Za-z0-9][\w.-]*)\] "),
+                 re.compile(r"^([A-Za-z0-9][\w.-]*) -> ([A-Za-z0-9][\w.-]*) \|"))
+
+
+def _note_index(out: str) -> str:
+    """The places and projects in the rows of an index tool's answer. The rows are written by the tool from
+    the index, so reading them here is the tool's own report; what a program prints around a call
+    (`run_code`) never comes through here. A place without a project of its own gets the project of its
+    row (`- web:fetch()  (web/lib/x.ts:L17)`), else the one project of the `[projects: …]` line."""
+    led = _LEDGER.get()
+    if led is None:
+        return out
+    head = [n for found in _PROJECTS_HEAD.findall(out) for n in (x.strip() for x in found.split(",")) if n in PROJECTS]
+    only = head[0] if len(set(head)) == 1 else None
+    for row in out.split("\n"):
+        ident = re.match(r"^\s*ID:\s+([A-Za-z0-9][\w.-]*)::", row)      # graph_explain: the node's own project
+        if ident and ident.group(1) in PROJECTS:
+            only = ident.group(1)
+            led.setdefault("projects", set()).add(only)
+        owner = _ROW_OWNER.match(row)
+        base = owner.group(1) if owner and owner.group(1) in PROJECTS else only
+        for rx in _ROW_PROJECTS:
+            m = rx.match(row)
+            for name in (m.groups() if m else ()):
+                if name in PROJECTS:
+                    led.setdefault("projects", set()).add(name)
+        m = _ROW_SOURCE.match(row)
+        if m:
+            note_source(base, m.group(1), int(m.group(2)))
+        lined = set()
+        for m in _ROW_SITE.finditer(row):
+            lined.add(m.group(2))
+            note_source(m.group(1) if m.group(1) in PROJECTS else base, m.group(2), int(m.group(3)))
+        for m in _ROW_FILE.finditer(row):
+            if m.group(1) not in lined and "/" in m.group(1):
+                note_source(base, m.group(1), None)
+    return out
+
+
 def _note_grep(out: str) -> str:
     """The rows of code_grep, each written by the tool as `project:path:line:` at the start of a line: the
     text of a matched line comes after it and cannot start a row."""
@@ -698,12 +747,14 @@ _URL_LOGIN = re.compile(r"^(\w[\w+.-]*://)[^/@]*@")
 
 
 def _heads_text() -> str:
-    """What the last build saw (bin/ki-refresh): `git <remote> <ref> <commit>` for a git project and
-    `<checkout> <commit>` for a local one. Postgres: the row `heads` of state_kv; else <data>/logs/heads.txt."""
+    """The commits the built index holds, written by the build itself when its graph is done (bin/ki
+    keep_graph): `git <remote> <ref> <commit>` for a git project and `<checkout> <commit>` for a local one.
+    Postgres: the row `build_heads` of state_kv; else <data>/logs/build-heads.txt. Not the heads of
+    bin/ki-refresh: those say what the last tick saw on the remotes, also after a build that failed."""
     import pg_state  # noqa: PLC0415
     if pg_state.enabled():
-        return pg_state.kv_get("heads") or ""
-    with open(os.path.join(KI, "logs", "heads.txt"), encoding="utf-8") as f:
+        return pg_state.kv_get("build_heads") or ""
+    with open(os.path.join(KI, "logs", "build-heads.txt"), encoding="utf-8") as f:
         return f.read()
 
 
@@ -1022,7 +1073,7 @@ def provenance(text: str, allowed: set[str] | None = None, want: str | None = No
         return _full(allowed) or (project is not None and project in allowed)
 
     reported = ledger is not None and not ledger["paged"] and bool(ledger["tools"] or ledger.get("wrapped"))
-    complete = reported and ledger["tools"] <= LEDGER_TOOLS and not ledger.get("gap")
+    complete = reported and ledger["tools"] <= (LEDGER_TOOLS | INDEX_TOOLS) and not ledger.get("gap")
     head = [n for found in _PROJECTS_HEAD.findall(text) for n in (x.strip() for x in found.split(","))
             if n in PROJECTS and seen_ok(n)]
     only = head[0] if len(set(head)) == 1 else None
@@ -1063,7 +1114,8 @@ def provenance(text: str, allowed: set[str] | None = None, want: str | None = No
         for m in _SITE.finditer(row):
             add({"project": m.group(1) if m.group(1) in PROJECTS else only, "path": m.group(2),
                  "line": int(m.group(3)), "kind": "code"})
-    named = sorted(set(head) | {s["project"] for s in sources if s["project"]})
+    told = {n for n in (ledger.get("projects", ()) if reported else ()) if n in PROJECTS and seen_ok(n)}
+    named = sorted(set(head) | told | {s["project"] for s in sources if s["project"]})
     if not named and not sources:
         return None
     blocks = {b.get("name"): b for b in _project_blocks()}
@@ -1108,7 +1160,74 @@ def with_provenance(result: dict, text: str, allowed: set[str] | None = None, fn
         facts = fn(text, want, ledger) if fn else provenance(text, allowed, want, ledger)
     except Exception:  # noqa: BLE001
         return result
-    return {**result, "_meta": {**(result.get("_meta") or {}), PROVENANCE_KEY: facts}} if facts else result
+    if not facts:
+        return result
+    out = {**result, "_meta": {**(result.get("_meta") or {}), PROVENANCE_KEY: facts}}
+    # The call asked: the same facts as text too. No client is documented to show `_meta` to the model, so
+    # without this an agent that asks would see nothing. `file_info` says them in its own text.
+    if want and not (ledger and ledger["tools"] == {"file_info"}):
+        try:
+            block = provenance_text(facts)
+            content = [dict(c) for c in result.get("content") or []]
+            if block and content and content[-1].get("type") == "text":
+                content[-1]["text"] += "\n\n" + block
+                out["content"] = content
+        except Exception:  # noqa: BLE001
+            pass
+    return out
+
+
+PROVENANCE_TEXT_SOURCES = 30      # sources the text block lists; `_meta` holds them all
+
+
+def provenance_text(facts: dict) -> str:
+    """The provenance of an answer as a short text block, for the model that asked with `provenance`."""
+    def commit(c: dict) -> str:
+        if c.get("committed") is False:
+            return "in no commit yet"
+        who = f" · author (claimed) {c['author']} <{c.get('author_email', '')}>" if c.get("author") else ""
+        return (f"commit {str(c.get('commit', ''))[:12]} · {c.get('date', '?')}{who}"
+                f" · signature {c.get('signature', '?')}" + (f" · signer {c['signer']}" if c.get("signer") else ""))
+    index = facts.get("index") or {}
+    head = f"[provenance: coverage {facts['coverage']}"
+    if index:
+        head += f" · index KI {index.get('ki', '?')}" + (f", built {index['built']}" if index.get("built") else "")
+    rows = [head + "]"]
+    for p in facts.get("projects", []):
+        if p.get("channel"):
+            rows.append(f"project {p['project']}: {p['channel']}"
+                        + (f" {p['remote']}" if p.get("remote") else "") + (f" {p['branch']}" if p.get("branch") else "")
+                        + (f" @ {p['commit'][:12]}" if p.get("commit") else ""))
+    shown, lines = [], {}
+    for s in facts.get("sources", []):
+        if not any(k in s for k in ("git", "blame", "file")):
+            continue
+        key = (s.get("project"), s["path"])
+        if "blame" not in s and key in lines:      # the same file again: its lines go on one row
+            lines[key].append(s.get("line"))
+            continue
+        if "blame" not in s:
+            lines[key] = [s.get("line")]
+        shown.append(s)
+    for s in shown[:PROVENANCE_TEXT_SOURCES]:
+        at = [str(n) for n in ([s.get("line")] if "blame" in s else lines[(s.get("project"), s["path"])]) if n]
+        where = (f"{s['project']}:" if s.get("project") else "") + s["path"] + (":" + ",".join(at) if at else "")
+        parts = []
+        if "git" in s:
+            parts.append(commit(s["git"]))
+        if "blame" in s:
+            parts.append("line: " + commit(s["blame"]))
+        if "file" in s:
+            f = s["file"]
+            parts.append(f"file {f.get('size', '?')} bytes · modified {f.get('modified', '?')}"
+                         + (f" · sha256 {f['sha256']}" if f.get("sha256") else ""))
+        rows.append(f"{where} — " + " | ".join(parts))
+    more = len(shown) - PROVENANCE_TEXT_SOURCES
+    if more > 0:
+        rows.append(f"(+{more} more sources: the full list is in `_meta`)")
+    if facts.get("files_cut"):
+        rows.append("(not every file was looked at: a limit of files, lines or time was reached)")
+    return "\n".join(rows)
 
 
 def with_source_lines(text: str) -> str:
@@ -1673,8 +1792,11 @@ def _plugin_question(part: str, args: dict, allowed: set[str] | None) -> tuple[d
 def _plugin_answer(part: str, args: dict, allowed: set[str] | None, out: str) -> str:
     """The `answer` hooks of the active plugins, in turn, on the text of a core answer."""
     import plugins
+    core = out
     for mod in plugins.hooks("answer"):
         out = mod.answer(part, args, allowed, out, sys.modules[__name__])
+    if out != core:
+        _ledger_gap()      # what a plugin added is not reported: the list of sources is not complete
     return out
 
 
@@ -2587,10 +2709,7 @@ def search_code(args: dict, allowed: set[str] | None = None) -> str:
     if out is None:
         _ledger_gap()          # the graph walk answers in text: its code sites are read from the text
         out = graph_call(["graphify", "query", args["q"]], args, allowed)
-    full = _plugin_answer("search_code", args, allowed, out)
-    if full != out:
-        _ledger_gap()          # what a plugin added is not reported
-    return full
+    return _plugin_answer("search_code", args, allowed, out)
 
 
 DOC_BRIDGE = int(os.environ.get("KI_DOC_BRIDGE", "5"))   # docs read per code search; 0 = off
@@ -3357,13 +3476,28 @@ def batch(calls: list, allowed: set[str] | None, caller: str | None) -> str:
     # Each call runs in a copy of this context, taken here: a pool thread starts with an empty one, and
     # the call would run as a local caller (source access, no quota) and report into no ledger.
     jobs = [(contextvars.copy_context(), c) for c in calls]
-    with ThreadPoolExecutor(max_workers=min(4, len(calls))) as pool:
+    import code_guard  # noqa: PLC0415
+    # A caller with a daily quota of code lines: one call at a time, so each is checked against what the
+    # one before it read. Side by side, every call of a batch that started under the limit was served.
+    workers = 1 if code_guard.metered() else min(4, len(calls))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         answers = list(pool.map(lambda job: job[0].run(one, job[1]), jobs))
     return "\n\n".join(f"=== [{i}] {c['tool']} {json.dumps(c.get('args') or {}, ensure_ascii=False)} ===\n{a}"
                          for i, (c, a) in enumerate(zip(calls, answers), 1))
 
 
 def _dispatch(name: str, args: dict, allowed: set[str] | None) -> str:
+    out = _dispatch_tool(name, args, allowed)
+    if name not in INDEX_TOOLS:
+        return out
+    led = _LEDGER.get()
+    if led is not None and isinstance(args.get("project"), str):     # the projects the call itself names
+        led.setdefault("projects", set()).update(
+            n for n in (x.strip() for x in args["project"].split(",")) if n in PROJECTS)
+    return _note_index(out)
+
+
+def _dispatch_tool(name: str, args: dict, allowed: set[str] | None) -> str:
     if name == "search":
         return search(args, allowed)
     if name == "graph_path":

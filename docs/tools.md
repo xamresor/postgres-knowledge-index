@@ -361,13 +361,19 @@ trust what the agent just read, without parsing prose.
 
   | `coverage` | Meaning |
   |---|---|
-  | `complete` | every tool of the call reported what it read: `code_grep`, `code_read`, `file_info`, `docs_get`, `search` (see below), and a `batch` or `run_code` of only these. Every source of the answer is in the list, and text quoted inside the answer adds nothing to it |
-  | `partial` | some tool does not report all it reads: the graph tools, `contracts_search`, `connections`, `repo_map`, `review_context`. Their answers hold names and places, not the text of files. The list holds what was reported plus the code sites and doc hits the text names |
+  | `complete` | every tool of the call reported what it read. Every source of the answer is in the list, and text quoted inside the answer adds nothing to it. All the tools of the core, and a `batch` or `run_code` of them |
+  | `partial` | something in the answer is not reported: a plugin added to it, the tool comes from an add-on that does not report, or `search` fell back (see below). The list holds what was reported plus the code sites and doc hits the text names |
   | `code-sites` | no report: a later page of a long answer. Only the code sites and doc hits the text names |
 
-  `search` is `complete` when its docs half answered with hits (the usual case) and its code half is the code
-  search of the Postgres backend. It is `partial` on the file backend (the code half is a graph walk that
-  answers in text), when qmd answered in plain text instead of hits, and when a plugin added to the answer.
+  How each tool reports:
+  - `code_grep`, `code_read`, `file_info`, `docs_get`: the files they read.
+  - The index tools (`graph_explain`, `graph_affected`, `graph_path`, `graph_routes`, `repo_map`,
+    `contracts_search`, `connections`, `problems`, `review_context`) answer from the index: names, relations
+    and places, no text of a file. They report every place and project their rows name. A name without a
+    place (a domain, the title of a doc a symbol is documented in) is not a source.
+  - `search`: the docs half reports its hits, the code half the symbols it prints (Postgres backend). It is
+    `partial` on the file backend (the code half is a graph walk that answers in text) and when qmd answered
+    in plain text instead of hits.
 
   A code site read from the text can be quoted text that only looks like `project:path:line:`, and a quoted doc
   is not among them. So only `complete` supports "every source of this answer is in the list".
@@ -375,6 +381,9 @@ trust what the agent just read, without parsing prose.
   `git` and `file` like a code file, where the server holds the file.
 - **`projects`** are those of the sources and of the answer's own `[projects: …]` line. A project name that
   only occurs as a word in the text is not listed.
+- **As text too, when the call asks.** No client is documented to show `_meta` to the model. So a call with
+  `provenance` also gets the facts as a short block under its answer (`[provenance: coverage …]`, at most 30
+  sources; `_meta` holds them all). A call without the argument gets its text unchanged.
 - **Access.** A caller gets the facts and sources of the projects it may see, and of no other. A local project
   never names a folder of the server here.
 - An error answer and an answer that names nothing carry no `_meta`.

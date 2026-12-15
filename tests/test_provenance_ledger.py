@@ -81,7 +81,9 @@ class Ledger(Base):
 
     def test_a_tool_that_does_not_report_makes_the_answer_partial(self):
         text = "[projects: shop-api]\n- .a() [calls] app/Order.php:L2"
-        with mock.patch.object(ki_core, "_dispatch", lambda name, args, allowed: text):
+        with mock.patch.object(ki_core, "_dispatch_tool", lambda name, args, allowed: text), \
+                mock.patch.object(ki_core, "LEDGER_TOOLS", {"code_read"}), \
+                mock.patch.object(ki_core, "INDEX_TOOLS", set()):
             facts = _call("graph_explain", {"symbol": "Order"})["_meta"]["ki/provenance"]
         self.assertEqual(facts["coverage"], "partial")
         self.assertEqual(facts["sources"], [{"project": "shop-api", "path": "app/Order.php", "line": 2,
@@ -94,11 +96,13 @@ class Ledger(Base):
         self.assertEqual(facts["coverage"], "complete")
         self.assertEqual({(s["kind"], s["path"]) for s in facts["sources"]},
                          {("code", "app/Order.php"), ("doc", "guides/refunds.md")})
-        real = ki_core._dispatch
+        real = ki_core._dispatch_tool
 
         def dispatch(name, args, allowed):
             return "[projects: shop-api]\n- x app/Order.php:L2" if name == "graph_explain" else real(name, args, allowed)
-        with mock.patch.object(ki_core, "_dispatch", dispatch):
+        with mock.patch.object(ki_core, "_dispatch_tool", dispatch), \
+                mock.patch.object(ki_core, "INDEX_TOOLS", set()), \
+                mock.patch.object(ki_core, "LEDGER_TOOLS", ki_core.LEDGER_TOOLS - {"graph_explain"}):
             mixed = _call("batch", {"calls": [*calls, {"tool": "graph_explain", "args": {"symbol": "Order"}}]})
         self.assertEqual(mixed["_meta"]["ki/provenance"]["coverage"], "partial")
 
@@ -196,13 +200,179 @@ class Search(Base):
         with mock.patch.object(ki_core.pg_backend, "on", lambda: on), \
                 mock.patch.object(ki_core, "_search_code_pg", fake), \
                 mock.patch.object(ki_core, "graph_call", lambda cmd, args, allowed: "[projects: shop-api]\n- x app/Order.php:L2"), \
-                mock.patch.object(ki_core, "_plugin_answer", plugin or (lambda part, args, allowed, out: out)):
+                mock.patch("plugins.hooks", lambda name: [plugin] if plugin else []):
             return _call("search", {"q": "order", "domain": "code"})["_meta"]["ki/provenance"]["coverage"]
 
     def test_the_code_half_is_complete_only_from_its_rows(self):
         self.assertEqual(self.code("[projects: shop-api]\n\nBest matches for: order"), "complete")
         self.assertEqual(self.code(None, on=False), "partial")
-        self.assertEqual(self.code("[projects: shop-api]\n\nBest", plugin=lambda p, a, al, out: out + "\nmore"), "partial")
+
+        class Plug:
+            @staticmethod
+            def answer(part, args, allowed, out, core):
+                return out + "\nmore"
+        self.assertEqual(self.code("[projects: shop-api]\n\nBest", plugin=Plug), "partial")
+
+
+EXPLAIN = """[projects: shop-api]
+
+Node: OrderController
+  ID:        shop-api::app_http_ordercontroller
+  Source:    app/Http/OrderController.php L10
+  Type:      code
+
+Connections (3):
+  --> .index() [method] ext app/Http/OrderController.php:L12
+  <-- ORDERS.md [documents] inf
+  --> Order [in_domain] der"""
+
+PATH = """[projects: all]
+
+From: OrderController  [controller shop-api app/Http/OrderController.php:L10]
+   --calls-->
+  Invoice  [model billing src/Invoice.php:L7]"""
+
+CONTRACTS = """GET /api/orders  (shop-api)
+  action: App\\Http\\OrderController@index
+  callers: web web/app/[category]/(shop)/page.tsx:L15; web web/lib/orders-api.ts:L18
+
+GET /admin/orders  (billing)
+  callers: none found (no frontend call site, no contract doc)"""
+
+REPO_MAP = """[projects: shop-api]
+
+## shop-api: 2 files, 9 symbols
+most depended on:
+- Order (app/Models/Order.php) — 14 dependents; pay() 9
+- OrderController (app/Http/OrderController.php) — 2 dependents"""
+
+REVIEW = """## Review context
+
+### Depends on the change (2, 1 in other projects)
+- web:fetchOrders()  (web/lib/orders-api.ts:L17) — http_request .index()
+- shop-api:Order  (app/Models/Order.php:L5) — calls"""
+
+CONNECTIONS = "web -> shop-api | http | 5 endpoints called in code (contracts_search for details)"
+PROBLEMS = """Problems: billing/no-contracts-dir 1
+
+[billing] no-contracts-dir /srv/billing/contracts/
+    No contract docs."""
+
+
+class IndexTools(Base):
+    """The tools that answer from the index (graph, routes) print names and places, no text of a file. Each
+    one reports every place and project its rows name: the list is complete."""
+
+    def facts(self, tool: str, args: dict, text: str, allowed=None) -> dict:
+        with mock.patch.object(ki_core, "PROJECTS", {"shop-api": [], "billing": [], "web": [], "api": []}), \
+                mock.patch.object(ki_core, "_dispatch_tool", lambda name, a, al: text):
+            return _call(tool, args, allowed)["_meta"]["ki/provenance"]
+
+    def places(self, facts: dict) -> set:
+        return {(s["project"], s["path"], s["line"]) for s in facts["sources"]}
+
+    def test_graph_explain(self):
+        facts = self.facts("graph_explain", {"symbol": "OrderController"}, EXPLAIN)
+        self.assertEqual(facts["coverage"], "complete")
+        self.assertEqual(self.places(facts), {("shop-api", "app/Http/OrderController.php", 10),
+                                              ("shop-api", "app/Http/OrderController.php", 12)})
+
+    def test_graph_routes_names_the_project_of_each_place(self):
+        facts = self.facts("graph_routes", {"from": "OrderController", "to": "Invoice"}, PATH)
+        self.assertEqual(facts["coverage"], "complete")
+        self.assertEqual(self.places(facts), {("shop-api", "app/Http/OrderController.php", 10),
+                                              ("billing", "src/Invoice.php", 7)})
+
+    def test_contracts_search_reads_frontend_paths_and_route_projects(self):
+        facts = self.facts("contracts_search", {"query": "orders"}, CONTRACTS)
+        self.assertEqual(facts["coverage"], "complete")
+        self.assertEqual(self.places(facts), {("web", "web/app/[category]/(shop)/page.tsx", 15),
+                                              ("web", "web/lib/orders-api.ts", 18)})
+        self.assertEqual([p["project"] for p in facts["projects"]], ["billing", "shop-api", "web"])
+
+    def test_repo_map_names_files_without_a_line(self):
+        facts = self.facts("repo_map", {"project": "shop-api"}, REPO_MAP)
+        self.assertEqual(facts["coverage"], "complete")
+        self.assertEqual(self.places(facts), {("shop-api", "app/Models/Order.php", None),
+                                              ("shop-api", "app/Http/OrderController.php", None)})
+
+    def test_the_project_the_call_names_is_listed(self):
+        facts = self.facts("review_context", {"files": ["app/Models/Order.php"], "project": "billing"}, REVIEW)
+        self.assertIn("billing", [p["project"] for p in facts["projects"]])
+
+    def test_review_context_takes_the_project_from_the_row(self):
+        facts = self.facts("review_context", {"files": ["app/Models/Order.php"]}, REVIEW)
+        self.assertEqual(self.places(facts), {("web", "web/lib/orders-api.ts", 17),
+                                              ("shop-api", "app/Models/Order.php", 5)})
+
+    def test_connections_and_problems_name_their_projects(self):
+        facts = self.facts("connections", {}, CONNECTIONS)
+        self.assertEqual((facts["coverage"], [p["project"] for p in facts["projects"]]),
+                         ("complete", ["shop-api", "web"]))
+        facts = self.facts("problems", {}, PROBLEMS)
+        self.assertEqual((facts["coverage"], [p["project"] for p in facts["projects"]]), ("complete", ["billing"]))
+
+    def test_a_limited_caller_gets_only_its_places(self):
+        facts = self.facts("graph_routes", {"from": "OrderController", "to": "Invoice"}, PATH, {"shop-api"})
+        self.assertEqual(self.places(facts), {("shop-api", "app/Http/OrderController.php", 10)})
+
+    def test_what_a_plugin_adds_is_not_reported(self):
+        class Plug:
+            @staticmethod
+            def answer(part, args, allowed, out, core):
+                return out + "\nfrom the data dictionary: orders"
+        with mock.patch("plugins.hooks", lambda name: [Plug]), ki_core.sources_ledger() as led:
+            ki_core._plugin_answer("graph_explain", {}, None, "x")
+        self.assertTrue(led["gap"])
+
+
+class AlsoAsText(Base):
+    """No client is documented to show `_meta` to the model. So a call that asks (`provenance`) gets the same
+    facts as a short text block under the answer; a call that does not ask gets its text unchanged."""
+
+    GIT = {"commit": "a" * 40, "date": "2026-12-01T10:00:00+02:00", "author": "Ann Dev",
+           "author_email": "ann@example.com", "signature": "good", "signer": "ann@example.com"}
+
+    def text(self, args: dict) -> str:
+        with mock.patch.object(ki_core, "_git_last_commit", lambda path: dict(self.GIT)), \
+                mock.patch.object(ki_core, "_index_facts", lambda: {"ki": "0.19.0", "built": "2026-12-15 12:55:42"}):
+            return _call("code_read", {"path": "shop-api:app/Order.php", **args})["content"][0]["text"]
+
+    def test_the_text_is_the_same_without_the_argument(self):
+        self.assertNotIn("[provenance", self.text({}))
+
+    def test_the_facts_asked_for_are_under_the_answer(self):
+        out = self.text({"provenance": "git,index"})
+        self.assertIn("class Order {}", out)
+        block = out[out.index("[provenance"):]
+        self.assertIn("coverage complete", block)
+        self.assertIn("KI 0.19.0, built 2026-12-15 12:55:42", block)
+        self.assertIn("shop-api:app/Order.php:1", block)
+        self.assertIn("commit aaaaaaaaaaaa · 2026-12-01T10:00:00+02:00 · author (claimed) Ann Dev <ann@example.com>"
+                      " · signature good · signer ann@example.com", block)
+
+    def test_the_lines_of_one_file_share_a_row(self):
+        facts = {"coverage": "complete", "projects": [], "sources": [
+            {"project": "shop-api", "path": "app/Order.php", "line": n, "kind": "code", "git": dict(self.GIT)}
+            for n in (2, 7)]}
+        block = ki_core.provenance_text(facts)
+        self.assertEqual(block.count("commit aaaaaaaaaaaa"), 1)
+        self.assertIn("shop-api:app/Order.php:2,7 — ", block)
+
+    def test_without_source_access_the_block_has_no_names(self):
+        with code_guard.caller("sam", source=False), \
+                mock.patch.object(ki_core, "_git_last_commit", lambda path: dict(self.GIT)), \
+                mock.patch.object(ki_core, "_dispatch_tool",
+                                  lambda n, a, al: "[projects: shop-api]\n- .pay() [calls] app/Order.php:L2"):
+            out = _call("graph_explain", {"symbol": "Order", "provenance": "all"})["content"][0]["text"]
+        self.assertIn("commit aaaaaaaaaaaa", out)
+        for word in ("Ann Dev", "ann@example.com", "sha256"):
+            self.assertNotIn(word, out)
+
+    def test_file_info_says_it_in_its_own_text(self):
+        with mock.patch.object(ki_core, "_git_last_commit", lambda path: dict(self.GIT)):
+            out = _call("file_info", {"path": "shop-api:app/Order.php"})["content"][0]["text"]
+        self.assertNotIn("[provenance", out)
 
 
 class Projects(Base):

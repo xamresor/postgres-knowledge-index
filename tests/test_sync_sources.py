@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -180,6 +181,25 @@ class Case(unittest.TestCase):
 
 
 class Listing(Case):
+    def test_the_server_knows_a_synced_project(self):
+        """After `ki sync`, a server process started on this data folder has the synced projects among its
+        own, with the remote and branch for the provenance of an answer; a hand-written block wins."""
+        self.config('[[project]]\nname = "web"\ncode = "/srv/web"\n\n' + self.source())
+        self.gh_pages([gh("api", default_branch="trunk"), gh("web")])
+        self.ok(self.ki("sync"))
+        code = ("import json, ki_core\n"
+                "b = {x['name']: x for x in ki_core._project_blocks()}\n"
+                "print(json.dumps({'names': sorted(ki_core.PROJECTS), 'api': ki_core._project_facts(b['api']),"
+                " 'web': b['web'].get('code')}))")
+        p = subprocess.run([sys.executable, "-c", code], env={**self.env, "PYTHONPATH": BIN}, cwd=self.home,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr[-2000:])
+        got = json.loads(p.stdout.strip().splitlines()[-1])
+        self.assertEqual(got["names"], ["api", "web"])
+        self.assertEqual(got["api"], {"project": "api", "channel": "git", "branch": "trunk",
+                                      "remote": "https://git.example/acme/api.git"})
+        self.assertEqual(got["web"], "/srv/web")
+
     def test_an_org_is_listed_page_by_page_into_the_synced_list(self):
         self.config(self.source())
         self.gh_pages([gh("api"), gh("web", visibility="private", private=True)], [gh("billing", default_branch="trunk")])
@@ -566,6 +586,75 @@ class Build(Case):
         self.assertIn("shop/orders.md", staged)
         self.assertIn("shop/README.md", staged)
         self.assertNotIn("shop/other.md", staged)
+
+    def mcp(self, *calls: tuple, **env) -> list[dict]:
+        """The answers of a real server process (bin/ki-mcp) on this data folder to these tool calls."""
+        lines = [json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call",
+                             "params": {"name": name, "arguments": args}}) for i, (name, args) in enumerate(calls, 1)]
+        p = subprocess.run([sys.executable, os.path.join(BIN, "ki-mcp")], input="\n".join(lines) + "\n",
+                           env={**self.env, "KI_LOCAL_PATHS": "off", **env}, cwd=self.home, capture_output=True,
+                           text=True, timeout=180)
+        out = [json.loads(x)["result"] for x in p.stdout.splitlines() if x.strip()]
+        self.assertEqual(len(out), len(calls), p.stderr[-2000:])
+        return out
+
+    def test_a_running_server_answers_for_a_synced_project_and_says_where_it_came_from(self):
+        """The whole way: the host lists a repository, `ki sync`, `ki build`, then a server process on that
+        data folder. It takes the synced project in `project`, and the provenance of its answer names the
+        remote, the branch and the commit the build saw."""
+        bare = self.repo("shop", {"app/Models/Order.php": "<?php\nnamespace App\\Models;\nclass Order {}\n",
+                                  "docs/orders.md": "# Orders\n\nHow orders work.\n"})
+        head = subprocess.run(["git", "-C", bare, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        self.gh_pages([gh("shop", clone=f"file://{bare}")])
+        self.config(self.source())
+        self.ok(self.ki("sync"))
+        self.ok(self.ki("build"))
+        explain, unknown, everything = self.mcp(("graph_explain", {"symbol": "Order", "project": "shop"}),
+                                                ("graph_explain", {"symbol": "Order", "project": "nothere"}),
+                                                ("repo_map", {}))
+        self.assertFalse(explain["isError"], explain["content"][0]["text"])
+        self.assertIn("app/Models/Order.php", explain["content"][0]["text"])
+        facts = explain["_meta"]["ki/provenance"]
+        self.assertEqual(facts["projects"], [{"project": "shop", "channel": "git", "remote": f"file://{bare}",
+                                              "branch": "main", "commit": head}])
+        self.assertEqual(facts["coverage"], "complete")
+        self.assertTrue(any(s["path"].endswith("app/Models/Order.php") for s in facts["sources"]), facts["sources"])
+        self.assertTrue(unknown["isError"])
+        self.assertIn("nothere", unknown["content"][0]["text"])
+        self.assertIn("shop", everything["content"][0]["text"])
+
+    def build_heads(self) -> list[str]:
+        with open(os.path.join(self.home, "logs", "build-heads.txt"), encoding="utf-8") as f:
+            return [x for x in f.read().splitlines() if x]
+
+    def test_the_build_records_the_commit_of_a_local_checkout_and_keeps_it_when_a_build_fails(self):
+        """The commits in the provenance are those of the graph that was built, not of a build that failed."""
+        local = os.path.join(self.d, "local", "api")
+        write(os.path.join(local, "app", "One.php"), "<?php\nclass One {}\n")
+        for cmd in (["git", "init", "-q", "-b", "main", local], ["git", "-C", local, "add", "-A"],
+                    ["git", "-C", local, "commit", "-qm", "one"]):
+            subprocess.run(cmd, check=True, env=self.genv, capture_output=True)
+        first = subprocess.run(["git", "-C", local, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        self.config(f'[[project]]\nname = "api"\ncode = ["{local}/app"]\n')
+        self.ok(self.ki("graph"))
+        self.assertEqual(self.build_heads(), [f"{os.path.realpath(local)} {first}"])
+        facts = self.mcp(("graph_explain", {"symbol": "One"}))[0]["_meta"]["ki/provenance"]
+        self.assertEqual(facts["projects"], [{"project": "api", "channel": "local", "commit": first}])
+        # a new commit and a build that stops before its graph is done: the old commit stays
+        write(os.path.join(local, "app", "Two.php"), "<?php\nclass Two {}\n")
+        subprocess.run(["git", "-C", local, "add", "-A"], check=True, env=self.genv, capture_output=True)
+        subprocess.run(["git", "-C", local, "commit", "-qm", "two"], check=True, env=self.genv, capture_output=True)
+        second = subprocess.run(["git", "-C", local, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        self.config('[[project]]\nname = "api"\ncode = [\n')
+        self.assertNotEqual(self.ki("graph").returncode, 0)
+        self.assertEqual(self.build_heads(), [f"{os.path.realpath(local)} {first}"])
+        # a build whose other project cannot be reached is an error, but the graph of `api` is built: its
+        # new commit is recorded, and the project that failed gets no commit
+        self.config(f'[[project]]\nname = "api"\ncode = ["{local}/app"]\n\n[[project]]\nname = "gone"\n'
+                    f'git = "file://{self.d}/nothing.git"\n')
+        self.assertNotEqual(self.ki("graph").returncode, 0)
+        self.assertEqual(self.build_heads(), [f"{os.path.realpath(local)} {second}"])
 
     def test_a_hand_written_project_wins_over_a_synced_one(self):
         bare = self.repo("api", {"app/FromHost.php": "<?php\nclass FromHost {}\n"})

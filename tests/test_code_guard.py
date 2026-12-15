@@ -3,6 +3,7 @@
 role, a daily quota of lines, an alert on bulk reading. A local server is never limited."""
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import unittest
@@ -108,6 +109,37 @@ class ThroughTheTools(unittest.TestCase):
             with self.assertRaises(ki_core.ToolError) as e:
                 ki_core.call_tool("code_read", {"path": "api:app/X.php"}, {"api"}, "ann")
         self.assertIn("used up", str(e.exception))
+
+    def batch(self, user: dict, source: bool, calls: list) -> str:
+        """One `batch` through the team server's own message handler, as this user."""
+        from test_oauth import ki_http
+        msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": "batch", "arguments": {"calls": calls}}}
+        with mock.patch.object(ki_http, "USAGE", None), mock.patch.object(ki_http, "log", lambda m: None):
+            reply = ki_http.handle_message(msg, ki_http.Identity(user, ["api"], source=source))
+        return json.dumps(reply["result"])
+
+    def test_a_batch_on_the_team_server_runs_as_its_user(self):
+        """The calls of a batch run in pool threads: each one still as the user who sent the batch. They ran
+        as a local caller once: a user without source access read code through `batch`."""
+        calls = [{"tool": "code_read", "args": {"path": "api:app/X.php", "lines": 5}},
+                 {"tool": "code_grep", "args": {"pattern": "line 4[0-9]"}},
+                 {"tool": "file_info", "args": {"path": "api:app/X.php"}}]
+        out = self.batch({"name": "sam"}, False, calls)
+        self.assertNotIn("line 1", out)
+        self.assertNotIn("line 42", out)
+        self.assertNotIn("sha256", out)
+        self.assertEqual(out.count("no source code"), 2)
+        self.assertIn("line 1", self.batch({"name": "ann"}, True, calls))
+
+    def test_lines_read_through_a_batch_count_against_the_quota(self):
+        values = {"code_lines_per_day": "250", "code_files_alert_per_hour": "off", "contracts": "all"}
+        read = {"tool": "code_read", "args": {"path": "api:app/X.php", "lines": 100}}
+        with mock.patch("settings.get", side_effect=lambda k: values[k]):
+            # with a quota the calls of a batch run in turn: each one sees what the one before it read
+            out = self.batch({"name": "ann"}, True, [read, read, read, read])
+            self.assertEqual(out.count("used up"), 1)       # 100 + 100 + 100 lines pass 250, the fourth is refused
+            self.assertEqual(self.batch({"name": "ann"}, True, [read, read]).count("used up"), 2)
 
     def test_function_bodies_counted_from_the_answer(self):
         out = ("Source of the best matching functions:\n\nA.store()  /x/A.php:10-14\n```\na\nb\nc\n```\n"

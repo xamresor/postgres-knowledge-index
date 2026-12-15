@@ -549,6 +549,9 @@ def main(argv: list[str] | None = None) -> int:
         if cmd == "log" and len(args) >= 3:
             log_line(args[1], args[2], unless_last="--unless-last" in args[3:])
             return 0
+        if cmd == "build-heads" and args[1:] == ["set"]:    # the commits the last built graph holds (bin/ki)
+            kv_set("build_heads", sys.stdin.read().rstrip("\n"))
+            return 0
         if cmd == "heads" and args[1:] == ["get"]:
             value = kv_get("heads")
             if value is None:

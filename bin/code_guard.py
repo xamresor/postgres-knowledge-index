@@ -86,6 +86,11 @@ def lines_per_day() -> int:
     return _setting("code_lines_per_day", 0)
 
 
+def metered() -> bool:
+    """This call runs as a user of the shared server whose code lines are counted against a daily limit."""
+    return POLICY.get() is not None and bool(lines_per_day())
+
+
 def files_alert_per_hour() -> int:
     return _setting("code_files_alert_per_hour", 200)
 
