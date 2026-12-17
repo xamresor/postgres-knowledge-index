@@ -45,6 +45,8 @@ const DESCRIPTIONS: Record<string, string> = {
   'refunds.md': 'Refund policy for Knowledge Index licenses: a full refund within 14 days of the first payment.',
   'security.md': 'Security and data flow of Knowledge Index: what it stores, what leaves your server, sign-in, audit, signed images, and short questionnaire answers.',
   'threat-model.md': 'Threat model of Knowledge Index: what it defends against, what it leaves to you, and what it cannot do.',
+  'faq.md': 'Questions about Knowledge Index: what it is, who it is for, whether agents need the code, how it compares with grep and Sourcegraph, cost, data flow, languages, install.',
+  'about.md': 'Who builds and sells Knowledge Index: Romans Sereda, a backend developer in Riga, and SIA Mariman, Latvia.',
   'dpa.md': 'A draft Data Processing Agreement for Knowledge Index, and when a self-hosted install needs one.',
 }
 const NOINDEX = new Set(['account.md'])
@@ -59,7 +61,19 @@ const APP_LD = {
   description: DESCRIPTIONS['index.md'],
   url: SITE,
   license: 'https://www.gnu.org/licenses/agpl-3.0.html',
-  publisher: { '@type': 'Organization', name: 'SIA Mariman' },
+  publisher: {
+    '@type': 'Organization',
+    name: 'SIA Mariman',
+    url: `${SITE}/about`,
+    address: { '@type': 'PostalAddress', addressLocality: 'Riga', addressCountry: 'LV' },
+    founder: {
+      '@type': 'Person',
+      name: 'Romans Sereda',
+      sameAs: ['https://www.linkedin.com/in/romans-sereda', 'https://github.com/xamresor'],
+    },
+    sameAs: ['https://github.com/xamresor/postgres-knowledge-index', 'https://www.linkedin.com/in/romans-sereda'],
+  },
+  author: { '@type': 'Person', name: 'Romans Sereda', url: `${SITE}/about` },
   offers: [
     { '@type': 'Offer', name: 'Core and personal use', price: '0', priceCurrency: 'EUR' },
     { '@type': 'Offer', name: 'Enterprise seat, monthly', price: '15', priceCurrency: 'EUR' },
@@ -129,12 +143,15 @@ export default defineConfig({
       { text: 'Agent setup', link: '/agent-setup' },
       { text: 'Pricing', link: '/pricing' },
       { text: 'Changelog', link: '/changelog' },
+      { text: 'FAQ', link: '/faq' },
+      { text: 'About', link: '/about' },
       { text: 'Feedback', link: '/feedback' },
       { text: 'My licenses', link: '/account' },
     ],
     sidebar: [
       { text: 'Introduction', items: [
         { text: 'Getting started', link: '/getting-started' },
+        { text: 'Questions people ask', link: '/faq' },
         { text: 'Tools and add-ons', link: '/tools' },
         { text: 'Licenses and add-ons', link: '/licenses' },
         { text: 'Data dictionary', link: '/data-dictionary' },
@@ -175,10 +192,13 @@ export default defineConfig({
     ],
     outline: { level: [2, 3], label: 'On this page' },
     search: { provider: 'local', options: { translations: { button: { buttonText: 'Search docs' } } } },
-    socialLinks: [{ icon: 'github', link: 'https://github.com/xamresor/postgres-knowledge-index' }],
+    socialLinks: [
+      { icon: 'github', link: 'https://github.com/xamresor/postgres-knowledge-index' },
+      { icon: 'linkedin', link: 'https://www.linkedin.com/in/romans-sereda' },
+    ],
     editLink: { pattern: 'https://github.com/xamresor/postgres-knowledge-index/edit/main/docs/:path' },
     footer: {
-      message: '<a href="/terms">Terms</a> · <a href="/privacy">Privacy</a> · <a href="/refunds">Refunds</a> · '
+      message: '<a href="/about">About</a> · <a href="/faq">FAQ</a> · <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a> · <a href="/refunds">Refunds</a> · '
         + '<a href="/licenses">Licenses</a> · <a href="https://github.com/xamresor/postgres-knowledge-index">Source</a>'
         + '<br>Core AGPL-3.0-or-later, paid add-ons BSL 1.1. Payments are not open yet; checkout will be by Paddle.com, Merchant of Record.',
       copyright: '© 2026 SIA Mariman',

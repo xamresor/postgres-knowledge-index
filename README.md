@@ -68,6 +68,24 @@ The earlier file-based prototype (one developer, no Docker) lives in its own rep
 
 Long answers come in pages with a cursor; `connections` and `problems` show the service map and its gaps.
 
+### Real answers
+
+KI 0.20.2 on the public [koel](https://github.com/koel/koel) repository (Laravel API + Vue frontend), indexed as
+two projects. Each picture is the text an agent gets, cut where it gets long.
+
+<img width="930" alt="contracts_search: playlist collaboration routes, their controllers and the frontend lines that call them" src="docs/public/answers/contracts-search.png" />
+
+<img width="930" alt="graph_affected: what depends on PlaylistService, with file and line" src="docs/public/answers/graph-affected.png" />
+
+<details>
+<summary>Two more: <code>search</code> over the docs and <code>repo_map</code></summary>
+
+<img width="930" alt="search: the docs that answer how a user shares a playlist" src="docs/public/answers/search.png" />
+
+<img width="930" alt="repo_map: domains and the classes most of the code leans on" src="docs/public/answers/repo-map.png" />
+
+</details>
+
 ## Add-ons
 
 Off until you install them; an add-on that is off adds no tool, page or route.

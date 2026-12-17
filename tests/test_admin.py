@@ -126,9 +126,31 @@ class Admin(unittest.TestCase):
         for t in ki_core.tools():
             self.assertIn(f'name="tool" value="{t["name"]}"', page)
         self.assertIn('name="tool" value="usage"', page)               # the server's own tool too
-        self.assertIn("&quot;q&quot;: &quot;&quot;", page)             # search: its required argument, to fill in
+        self.assertIn("&quot;q&quot;: &quot;how does login work&quot;", page)   # a ready call, not an empty form
         self.assertIn("as you", page)
         self.assertNotIn("<script", page)
+
+    def test_every_tool_has_a_ready_call_that_fits_its_schema(self):
+        """The form of each tool starts with a call one can run as it is: valid JSON, every required argument
+        there and not empty, no argument the tool does not know."""
+        tools = [*ki_core.tools(), ki_http.USAGE_TOOL]
+        for t in tools:
+            call = json.loads(admin.tool_example(t))
+            schema = t["inputSchema"]
+            self.assertLessEqual(set(call), set(schema.get("properties") or {}), t["name"])
+            for key in schema.get("required") or []:
+                self.assertTrue(call.get(key), f"{t['name']}: {key}")
+        self.assertEqual(set(admin.TOOL_EXAMPLES) - {t["name"] for t in ki_core.TOOLS}, set())   # no stale example
+        for t in ki_core.TOOLS:                                  # each ready call passes the tool's own check
+            ki_core.validate(t["name"], json.loads(admin.tool_example(t)))
+
+    def test_the_ready_call_of_docs_get_names_a_project_of_this_server(self):
+        self.assertIn("qmd://ki-api/README.md", admin.tool_example(ki_core.TOOLS_BY_NAME["docs_get"]))
+
+    def test_a_tool_without_an_example_starts_with_its_required_arguments(self):
+        tool = {"name": "new_tool", "inputSchema": {"type": "object", "required": ["x"],
+                                                    "properties": {"x": {"type": "string"}}}}
+        self.assertEqual(json.loads(admin.tool_example(tool)), {"x": ""})
 
     def test_a_tool_runs_and_shows_what_an_agent_gets(self):
         c = self.client()

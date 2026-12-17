@@ -152,24 +152,24 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
     </section>
 
     <section class="atlas-nocode" aria-labelledby="atlas-nocode-h">
-      <h2 id="atlas-nocode-h">Answers about code, without the code</h2>
+      <h2 id="atlas-nocode-h">Can it answer without the code?</h2>
       <p class="atlas-why-lead">
         KI reads the code on its own server. Whoever asks needs no copy of the repositories:
         a person, or an agent that has only a log in front of it.
       </p>
       <div class="atlas-nocode-cols">
         <div>
-          <h3>Agents that debug</h3>
+          <h3>Who debugs without the code?</h3>
           <p>An agent looking at a production error sees the stack trace, not the repositories. KI tells it what
             the failing method does, who calls it and which screen sent the request.</p>
         </div>
         <div>
-          <h3>Support and product people</h3>
+          <h3>Who asks in plain words?</h3>
           <p>Ask in plain words: where is this rule, what happens when a customer does this. They
             need no checkout and no developer to ask.</p>
         </div>
         <div>
-          <h3>Agents in another repository</h3>
+          <h3>What about agents in another repository?</h3>
           <p>A frontend agent learns the API it calls. A service learns the contracts of its neighbours.</p>
         </div>
       </div>
@@ -179,6 +179,11 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
         answered almost nothing.
       </p>
       <p class="atlas-nocode-fact">
+        On 7 open-source codebases in 7 languages (PHP, Python, Go, Rust, C#, Java, C++) the agent with only KI
+        stayed within 1.5 points of the agent with the full code and scored higher on 3 of them. On ClickHouse,
+        2.9 million lines of C++, KI also helped the agent that has the code: 0.974 against 0.951, at 15% lower cost.
+      </p>
+      <p class="atlas-nocode-fact">
         <b>You decide how much code leaves.</b> Per user: answers without the source code (about 0.81 of the answers,
         nothing to copy), a daily quota of code lines, an alert when someone reads hundreds of files in an hour.
         <a :href="withBase('/server#source-code-access')">How it works</a>.
@@ -186,7 +191,7 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
     </section>
 
     <section class="atlas-stack" aria-labelledby="atlas-stack-h">
-      <h2 id="atlas-stack-h">Two ways to install</h2>
+      <h2 id="atlas-stack-h">How do I install it?</h2>
       <div class="atlas-stack-cols">
         <div>
           <h3>Run it yourself</h3>
@@ -203,6 +208,31 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
           <p>Point your agent at this page. It installs KI and checks the result in one task.</p>
         </div>
       </div>
+    </section>
+
+    <section class="atlas-nocode atlas-faq" aria-labelledby="atlas-faq-h">
+      <h2 id="atlas-faq-h">Questions people ask</h2>
+      <div class="atlas-nocode-cols">
+        <div>
+          <h3>What does it cost?</h3>
+          <p>Free for personal use, add-ons included. The AGPL core is free for everyone. A company pays &euro;15 per
+            seat per month, or &euro;150 per year, for the paid add-ons. <a :href="withBase('/pricing')">Pricing</a>.</p>
+        </div>
+        <div>
+          <h3>Does my code leave my server?</h3>
+          <p>No. KI runs on your server, with no telemetry and an offline license check.
+            <a :href="withBase('/security')">Security and data flow</a>.</p>
+        </div>
+        <div>
+          <h3>How is it different from grep or Sourcegraph?</h3>
+          <p>It knows the structure across repositories: callers, routes, docs. For one team on one server.
+            <a :href="withBase('/design#where-this-sits-and-where-it-does-not')">Comparison</a>.</p>
+        </div>
+      </div>
+      <p class="atlas-nocode-fact">
+        <a :href="withBase('/faq')">All questions</a> &middot; <a :href="withBase('/about')">Who makes KI</a>
+        &middot; <a href="https://stemcell.sereda.lv/?ref=ki">Stem Cell: our AI workers for your own server</a>
+      </p>
     </section>
   </div>
 </template>

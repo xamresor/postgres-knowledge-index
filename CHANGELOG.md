@@ -14,6 +14,11 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+### Added
+- **A ready call per tool on the Tools page.** Each form starts with a call that runs as it is on a typical
+  web project (`admin.TOOL_EXAMPLES`); `docs_get` names the README of the first project of the server. A test
+  checks every example against its tool's schema.
+
 ## [0.20.2] — 2026-12-15
 
 ### Added

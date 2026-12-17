@@ -1380,9 +1380,40 @@ def change_license(form: dict) -> tuple[int, str, str]:
 TOOL_ARGS_MAX = 20000      # characters of JSON arguments the Tools page takes
 
 
+# A ready call per tool for the Tools page: it runs as it is on a typical web project (a login, a user).
+# On another kind of project it may find nothing; it still shows the shape of a call.
+TOOL_EXAMPLES = {
+    "search": {"q": "how does login work", "domain": "both"},
+    "graph_explain": {"symbol": "User"},
+    "graph_affected": {"symbol": "User"},
+    "graph_path": {"from": "LoginController", "to": "User"},
+    "graph_routes": {"from": "LoginController", "to": "User", "k": 3},
+    "repo_map": {"budget": 1500},
+    "code_grep": {"pattern": "function login", "limit": 20},
+    "code_read": {"path": "app/Models/User.php", "line": 1, "lines": 40},
+    "file_info": {"route": "POST login"},
+    "review_context": {"files": ["app/Models/User.php"]},
+    "batch": {"calls": [{"tool": "version", "args": {}},
+                        {"tool": "contracts_search", "args": {"query": "POST login"}}]},
+    "run_code": {"code": "const r = ki('contracts_search', {query: 'login'});\n"
+                         "return r.split('\\n').filter(l => l.startsWith('POST')).join('\\n')"},
+    "contracts_search": {"query": "POST login"},
+    "connections": {},
+    "problems": {},
+    "version": {},
+}
+
+
 def tool_example(tool: dict) -> str:
-    """The arguments to start from, as JSON: every required one with an empty value of its type."""
+    """The arguments the form of a tool starts with, as JSON: a ready call (TOOL_EXAMPLES; `docs_get` names
+    the README of the first project of this server), else every required argument with an empty value."""
     schema = tool.get("inputSchema") or {}
+    name = tool.get("name")
+    if name == "docs_get" and ki_core.PROJECTS:
+        return json.dumps({"path": f"qmd://{ki_core.COLLECTION}-{sorted(ki_core.PROJECTS)[0]}/README.md"}, indent=1)
+    if name in TOOL_EXAMPLES:
+        known = schema.get("properties") or {}
+        return json.dumps({k: v for k, v in TOOL_EXAMPLES[name].items() if k in known}, indent=1)
     props = schema.get("properties") or {}
     empty = {"string": "", "integer": 0, "number": 0, "boolean": False, "array": [], "object": {}}
     return json.dumps({k: empty.get((props.get(k) or {}).get("type"), "") for k in schema.get("required") or []},
@@ -1460,7 +1491,7 @@ def tools_page(base: str, csrf: str, tools: list[dict], ran: dict | None = None,
                     f'<p class="muted">{esc(t.get("description", ""))}</p>{table}{form}</details>')
     intro = ('<p class="muted">Each tool runs as you, with your projects and your rights, through the same code '
              'as a call from an agent. The call is counted in Usage. Arguments are a JSON object; * marks a '
-             'required one.</p>')
+             'required one. Each form starts with a ready call: press Run, or change it first.</p>')
     return page("KI admin · tools", f"<main>{msg}{out}" + panel("Run a tool", intro + "".join(rows)) + "</main>",
                 base, "Tools", csrf)
 
