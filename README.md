@@ -109,6 +109,8 @@ what through two webhooks, [docs/access-protocol.md](docs/access-protocol.md).
 - [Security and data flow](docs/security.md): what the KI stores, what leaves your server, how to check the
   image signature, short answers to a security questionnaire. Vulnerabilities: [SECURITY.md](SECURITY.md).
 - [Changelog](CHANGELOG.md).
+- [Stem Cell](https://github.com/xamresor/stemcell): our second open-source project, small AI workers on your own
+  server ([site](https://stemcell.sereda.lv)).
 
 ## License
 

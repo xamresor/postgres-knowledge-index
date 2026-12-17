@@ -118,6 +118,8 @@ export default defineConfig({
     ['link', { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' }],
     // visit counter (self-hosted Umami at stats.sereda.lv, no cookies)
     ['script', { defer: '', src: 'https://stats.sereda.lv/script.js', 'data-website-id': 'a740b31a-58fd-4bb6-bdd4-ef52a1d0e7ab' }],
+    // click counter: which links people press (same Umami, no cookies, no personal data: a name and the page)
+    ['script', {}, `document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a,button');if(!a||!window.umami)return;var h=a.getAttribute('href')||'',t=(a.textContent||'').trim().toLowerCase(),n='';if(/github\\.com/.test(h))n='github';else if(/stemcell\\.sereda\\.lv/.test(h))n='stemcell';else if(/^mailto:/.test(h))n='email';else if(/linkedin\\.com/.test(h))n='linkedin';else if(/paddle|checkout/.test(h)||/^(buy|subscribe|start trial|get a license)/.test(t))n='buy';else if(/\\/pricing/.test(h))n='pricing';else if(/\\/(getting-started|agent-setup|install|docker)/.test(h))n='start';else if(/\\/account/.test(h))n='account';if(n)window.umami.track(n,{from:location.pathname})},true)`],
     ['link', { rel: 'preload', href: '/fonts/manrope-latin.woff2', as: 'font', type: 'font/woff2', crossorigin: '' }],
   ],
   themeConfig: {
