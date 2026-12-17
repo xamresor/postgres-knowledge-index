@@ -585,7 +585,10 @@ def _indexer_env() -> dict[str, str]:
     import sync_sources  # noqa: PLC0415
     secret = {h["token_env"] for h in sync_sources.HOSTS.values()}
     secret |= set(os.environ.get("KI_TOKEN_VARS", "").split())
-    return {k: v for k, v in os.environ.items() if k not in secret}
+    # 2026-12-17: also no variable of the KI itself (KI_DATABASE_URL, KI_HOOK_HEADERS, KI_RECEIPT_KEY, ...)
+    # and no database variable: an indexer runs package scripts and plugins of the indexed project.
+    return {k: v for k, v in os.environ.items()
+            if k not in secret and not k.startswith(("KI_", "KB_", "PG")) and k != "DATABASE_URL"}
 
 
 def _project_args(ix, staged: str, code_dirs: list[str]) -> list[str]:

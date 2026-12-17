@@ -19,8 +19,8 @@ never by parsing their text output:
     and nothing else goes there. The doc collection of a hidden project stays closed as a whole: no
     rule on a path name opens a file of it (qmd normalises names, so a path proves nothing).
     The setting `contracts` (bin/settings.py, env KI_CONTRACTS)
-    decides who sees them: `all` (the default) shows them to every caller, whatever the filter;
-    `own` shows only the contract docs of allowed projects and keeps no node of another project.
+    decides who sees them: `own` (the default since 2026-12-17) shows only the contract docs of allowed
+    projects and keeps no node of another project; `all` shows them to every caller, whatever the filter.
     `KI_CONTRACT_EDGES=0` hides the edges to other projects under `all` as well (`own` hides them
     anyway).
 

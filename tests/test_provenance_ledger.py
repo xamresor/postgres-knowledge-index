@@ -141,9 +141,11 @@ class Ledger(Base):
     def test_a_later_page_has_no_ledger(self):
         facts = ki_core.provenance("shop-api:app/Order.php:2: x", None, None, None)
         self.assertEqual(facts["coverage"], "code-sites")
+        # 2026-12-17: a page whose cursor kept no report names no source; the text is not read for them
         led = ki_core.new_ledger()
         led["paged"] = True
-        self.assertEqual(ki_core.provenance("shop-api:app/Order.php:2: x", None, None, led)["coverage"], "code-sites")
+        paged = ki_core.provenance("shop-api:app/Order.php:2: x", None, None, led)
+        self.assertEqual((paged["coverage"], paged["sources"]), ("none", []))
 
     def test_a_limited_caller_gets_only_its_sources(self):
         led = ki_core.new_ledger()

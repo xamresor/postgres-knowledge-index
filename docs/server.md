@@ -10,7 +10,8 @@ One index on one server, reached by every developer's agent over MCP "streamable
 caller sees only the projects they may see. It is the same core: `bin/ki-http` dispatches through
 `ki_core.call_tool(name, args, allowed)`, and the access filter (`bin/access.py`) works on the inputs —
 graph tools run on a filtered copy of the graph, doc hits are checked by their resolved path. Who sees
-the contracts between services is a setting, `contracts`: by default everyone sees all of them (see
+the contracts between services is a setting, `contracts`: by default a caller sees only the contracts that
+touch a project it may see (see
 [who sees the contracts](#who-sees-the-contracts)).
 
 It runs from the same image as the rest of the stack, with the same `KI_DATABASE_URL` ([Docker](docker.md)).
@@ -50,7 +51,7 @@ other 4xx refusal is 403, an unreachable webhook, a 5xx answer or a body of anot
 | `KI_HTTP_IDLE_TIMEOUT` | `60` | a connection that sends nothing for this long closes |
 | `KI_LOGIN_LIMIT` / `KI_LOGIN_LIMIT_ALL` / `KI_LOGIN_WINDOW` | `20` / `2000` / `300` | password attempts per client address in the window (seconds) at `/admin/login`, `/authorize` and `/local/login`; then `429`. While all addresses together pass `KI_LOGIN_LIMIT_ALL`, each address gets 5 attempts: a flood slows down, a person at a fresh address still signs in. A request of this machine counts under its address; only ki-http's own calls of its webhooks (in-process, or a secret header of the process) do not. `0` = no limit |
 | `KI_CONTRACT_EDGES` | `1` | `0` hides other repos' endpoints of `http_request` edges |
-| `KI_CONTRACTS` | `all` | who sees the contracts: `all` or `own`; set, it locks the value of the Settings page ([below](#who-sees-the-contracts)) |
+| `KI_CONTRACTS` | `own` | who sees the contracts: `all` or `own`; set, it locks the value of the Settings page ([below](#who-sees-the-contracts)) |
 | `KI_USAGE_FILE` | `<data>/logs/usage.json` | tool usage: one SQLite row per call in `usage.sqlite` next to this name (an old `usage.json` is imported once); every call is written at once, rows older than `KI_RETENTION_DAYS` (90) go once an hour ([retention](privacy-retention.md)). `ki-http usage` prints the report with user names; the MCP tool `usage` without |
 | `KI_WARM` | `1` | `0` = no long-lived graphify / qmd: one process per call, as before |
 | `KI_WARM_KEEPALIVE` | `240` | seconds between the queries that keep the qmd model loaded (qmd unloads it after 5 idle minutes); `0` = off |
@@ -230,13 +231,16 @@ the syslog line and the receiver settings: [SIEM export](privacy-retention.md#si
 **Who sees the contracts.** The setting `contracts` (env `KI_CONTRACTS`, or the Settings page) decides it
 for a caller limited to some projects. A local session (`ki-api`, `ki-mcp`) sees everything either way.
 
-| | `all` (default) | `own` |
+| | `all` | `own` (default) |
 |---|---|---|
 | `contracts_search` | every route, its action, middleware and every call site | the routes of allowed projects in full, with the call sites of allowed projects only. A route of a hidden project shows only when an allowed project calls it, as the bare endpoint (method and URI): no name, action, middleware, file or project. Its words match that endpoint only |
 | `connections` | every connection | a row whose contract doc belongs to an allowed project, as it is; any other row only when one end is an allowed project, the other end shown as `(hidden)`, without the summary and path of a hidden doc. An unknown or hidden service name lists only the services the caller sees |
 | contract docs (`search`, `docs_get`) | the contract docs of every project: the `*.md` files directly in `contracts/`, not its README or sub-folders. The build copies only these files into a qmd collection per project, `<collection>_contracts-<project>`, out of qmd's default search; a limited caller reads the other projects there, and their doc collections stay closed as a whole (qmd normalises file names, so no path rule could open them safely) | the contract docs of allowed projects only |
 | graph tools | a node of another project stays when an `http_request` edge links it to an allowed node (`KI_CONTRACT_EDGES=0` drops it) | no node of another project |
 | `problems` | the problems of allowed projects; a message may name the other service an allowed project calls | the problems of allowed projects; another project the caller may not see is written as `(hidden)` |
+
+The default is `own` since 0.21.0; before, it was `all`. A server whose projects all belong to one team can
+switch back to `all` on the Settings page or with `KI_CONTRACTS=all`.
 
 `KI_CONTRACT_EDGES=0` still works: under `all` it hides the graph edges to other projects but keeps
 `contracts_search`, `connections` and the contract docs open. `own` closes all four.
@@ -462,7 +466,8 @@ as project `ki` (`KI_SELF_DOCS_NAME`).
 
 ## How the projects connect
 
-`bin/link_http.py` reads each Laravel app's `php artisan route:list --json` and matches the
+`bin/link_http.py` reads each Laravel app's route table (read from its route files, or
+`php artisan route:list --json` with `KI_ROUTES=artisan`) and matches the
 frontend's API call sites against it, injecting `http_request` edges. It recognizes the common
 shapes — dotted clients (`api.<verb>('<path>')`), common client objects with a path argument
 (`axios.get('/x')`, `this.$http.post(...)`, `http.get('x/y')`), ofetch/fetch wrappers where the verb

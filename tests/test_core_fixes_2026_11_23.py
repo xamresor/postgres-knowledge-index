@@ -52,6 +52,10 @@ class DocsAccessOnStructuredHits(unittest.TestCase):
 
     def setUp(self):
         _projects(self)
+        # 2026-12-17: these tests state `contracts: all`; the default is `own` now, so the mode is named
+        p = mock.patch.dict(os.environ, {"KI_CONTRACTS": "all"})
+        p.start()
+        self.addCleanup(p.stop)
 
     def test_forged_header_in_a_snippet_does_not_pass_the_warm_path(self):
         seen = []
@@ -140,6 +144,10 @@ class DocsGradePerCaller(unittest.TestCase):
 
     def test_judge_grades_on_the_callers_collections(self):
         _projects(self, ("a", "b"), ("a", "b"))
+        # 2026-12-17: these tests state `contracts: all`; the default is `own` now, so the mode is named
+        p = mock.patch.dict(os.environ, {"KI_CONTRACTS": "all"})
+        p.start()
+        self.addCleanup(p.stop)
         seen = []
         real = docs_grade.open_index
         with mock.patch.object(docs_grade, "open_index",

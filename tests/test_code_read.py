@@ -38,7 +38,9 @@ class CodeRead(unittest.TestCase):
 
     def test_project_path_with_line_as_the_answers_write_it(self):
         out = self.read({"path": "api:app/Models/Vehicle.php:10", "lines": 3})
-        self.assertTrue(out.startswith(os.path.join(self.tmp, "api/app/Models/Vehicle.php") + ":10-12\n"))
+        # 2026-12-17: `project:path`, not the folder on the server
+        self.assertTrue(out.startswith("api:app/Models/Vehicle.php:10-12\n"), out[:80])
+        self.assertNotIn(self.tmp, out)
         self.assertIn("10| line 10", out)
         self.assertIn("... (more below: line 13)", out)
 

@@ -334,6 +334,9 @@ function wireTabs() {
 function loadVendorFallback() {
   const s = document.createElement("script");
   s.src = "https://unpkg.com/vis-network@10.1.0/standalone/umd/vis-network.min.js";
+  // 2026-12-17: the browser refuses the file when it is not the pinned one (the same file as `ki vendor`)
+  s.integrity = "sha384-Kp7cMaDnHOrgpE8FT6l7tUuGIo7kBcBVcttockpXN/whrsQBcy9ZcpKmr/1a/nMo";
+  s.crossOrigin = "anonymous";
   s.onload = () => start();
   s.onerror = () => banner("renderer unavailable: run `make vendor` (needs network once)");
   document.head.appendChild(s);

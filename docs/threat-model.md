@@ -34,10 +34,13 @@ everything KI has.
 
 | Threat | What KI does | Where to read |
 |---|---|---|
-| A user asks about a project they may not see | Every tool answers from a copy filtered to the caller's projects. A project that does not exist and a project the caller may not see give the same answer and the same `ki/outcome`, so a guess learns nothing | [Who can see what](security.md#who-can-see-what) |
+| A user asks about a project they may not see | Every tool answers from a copy filtered to the caller's projects. A project that does not exist and a project the caller may not see give the same answer and the same `ki/outcome`, so a guess learns nothing. One exception that you choose: with the setting `contracts: all` every signed-in user reads the routes and contract docs of every project. The default is `own` | [Who can see what](security.md#who-can-see-what) |
 | A user without source access tries to read code | No `code_read`, no `code_grep`, no function bodies, no file hash (a hash confirms a guess of a small file) | [Source code access](server.md#source-code-access) |
 | A stolen database | The core stores no code text and no document text; a test checks it. Vectors can be rotated with a secret key. Tokens and passwords are stored as hashes | [What KI stores](security.md#what-ki-stores), [vector key](vector-key.md) |
-| An agent's own program inside `run_code` | A sandbox with no network, no files and no child processes; only KI tools, with the caller's rights | [Who can see what](security.md#who-can-see-what) |
+| An agent's own program inside `run_code` | A sandbox (QuickJS in WebAssembly) with no network, no files and no child processes inside; only KI tools, with the caller's rights. The Node process around it has no files and no child processes; whether it also has no network depends on the Node version, and the security page says how to close it for certain | [Who can see what](security.md#who-can-see-what) |
+| A key or a password that sits in a repository | Files with the name of a key, a credential store or a dump are not indexed and not read. Every answer passes a filter that replaces private-key blocks and well-known token formats. By name and by form only | [Security](security.md#who-can-see-what) |
+| Hidden text aimed at an agent | Invisible characters (zero-width, bidi controls, tag characters) are removed from every answer. A quoted line that imitates a line of the server (`[projects: ...]`, a page footer) is marked with `\| `. The sources in `_meta` come from what the tools read, never from the text | [What the agent gets](tools.md#what-the-agent-gets) |
+| A commit to an indexed repository that tries to run on the KI server | The build reads the route files and does not run the app (`KI_ROUTES=artisan` is your choice). git runs with settings that ignore a committed repository-shaped folder | [Security](security.md#who-can-see-what) |
 | A changed Docker image | Images are signed; the page shows how to check | [Supply chain](security.md#supply-chain) |
 | An agent cannot tell a reviewed file from an unreviewed one | Each answer names its sources as data: project, branch, commit, and on request the last commit of each file, the state of its signature and whether the file on disk differs from that commit | [Provenance](tools.md#provenance-where-an-answer-came-from-as-data) |
 | Later nobody can say what KI told the agent | With `KI_RECEIPT_KEY` every answer carries a keyed receipt that the key's owner can check | [Receipt](tools.md#receipt-prove-later-what-ki-answered) |
@@ -50,7 +53,8 @@ Your security team should read this list next to the one above.
 
 1. **KI does not check that the content is true or safe.** It returns what is in your repositories and
    documents. A wrong document comes back wrong. A comment written to steer an agent comes back as it was
-   written. KI does not scan for prompt injection and does not rate trust. It gives the facts (which project,
+   written. KI removes invisible characters and marks forged server lines, but it does not read the visible
+   text for prompt injection and does not rate trust. It gives the facts (which project,
    which commit, signed or not, changed on disk or not) and leaves the decision to you or to a gateway in
    front of the agent.
 2. **The author of a commit is a claim.** Anyone can type any name into a commit. Treat the name as checked only

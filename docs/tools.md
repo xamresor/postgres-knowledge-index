@@ -76,11 +76,11 @@ A few rules that hold for every tool:
 - **Names defined twice.** `graph_explain` and `graph_affected` answer each node that carries the
   name exactly as typed (two `.create()` methods, a function and a template), up to 3.
 - **Docs and access.** A caller limited to some projects searches its own collections by name. With
-  the setting `contracts: all` (the default) it also searches the contract collections of the
+  the setting `contracts: all` it also searches the contract collections of the
   other projects (`<collection>_contracts-<project>`). The build copies into them only the contract
   docs: the `*.md` files directly in `contracts/`, not its README and not a sub-folder (`drafts/`,
   `archive/`). The doc collections of the other projects stay closed as a whole. With
-  `contracts: own` it reads no collection of another project ([the shared server](server.md#who-sees-the-contracts)).
+  `contracts: own` (the default) it reads no collection of another project ([the shared server](server.md#who-sees-the-contracts)).
   Each hit is checked by the path in qmd's own result before it becomes text. The grade of a docs
   answer counts words in the collections the caller searches.
 - **`search` with `domain: both`** on a project without docs searches the code and says so.
@@ -92,8 +92,24 @@ A few rules that hold for every tool:
 - **`review_context`** takes a diff up to 1 MB (the shared server refuses larger request bodies) or
   `files` up to 1000 items and 200000 lines in all. A diff names at most 1000 files. A larger input
   is refused.
-- **`code_grep` and `code_read`** never show `.env*` files or `bootstrap/cache/`. `code_read` takes a path as
-  the other tools print it (a full path on the server, or `project:path`, with `:line` if you like) and reads
+- **Every answer is cleaned once before it leaves the server.** Three things, in this order:
+  - *Invisible characters are removed*: zero-width characters and joiners, bidi controls, the tag block
+    U+E0000-E007F, invisible fillers. A person does not see them and a model reads them. An emoji built with a
+    zero-width joiner shows as its parts.
+  - *What has the form of a secret becomes* `[redacted: looks like a secret]`: a PEM private-key block, an AWS
+    key id (`AKIA...`), GitHub tokens (`ghp_...`, `github_pat_...`), Slack tokens (`xox?-...`), `sk-...` API
+    keys, Stripe live keys, Google API keys (`AIza...`), and a JWT that stands right after a name such as
+    `token`, `secret`, `key`, `Bearer`. By form only: a password typed as a plain word is not found, and a
+    key body read from its middle (without the `BEGIN` line) is not found either.
+  - *A quoted line that looks like a line of the server gets `| ` in front*: `[projects: ...]`, a page footer
+    `[page 2 of 5 ...]`, a `batch` separator `=== [1] tool ... ===`, a section line of `search`,
+    `[run_code: ...]`. The server's own lines start at the first column; a line that starts with `| [` is text
+    of a document or a file.
+- **`code_grep` and `code_read`** never show `.env*` files, `bootstrap/cache/`, or a file with the name of a
+  key, a credential store or a data dump (`*.pem`, `id_rsa*`, `.npmrc`, `*.sql`, ...: the list under `code` in
+  [configuration](configuration.md)). `code_read` answers with `project:path:first-last` on its first line,
+  not with a folder of the server, and takes a path as
+  the other tools print it (`project:path`, or a full path on the server, with `:line` if you like) and reads
   only inside the code folders of the projects the caller may see, at most 400 lines a call. A file
   `code_grep` cannot read adds a note; the matches of the other files stay.
 - **`problems`** under `contracts: own` writes another project that the caller may not see as
@@ -368,7 +384,12 @@ trust what the agent just read, without parsing prose.
   |---|---|
   | `complete` | every tool of the call reported what it read. Every source of the answer is in the list, and text quoted inside the answer adds nothing to it. All the tools of the core, and a `batch` or `run_code` of them |
   | `partial` | something in the answer is not reported: a plugin added to it, the tool comes from an add-on that does not report, or `search` fell back (see below). The list holds what was reported plus the code sites and doc hits the text names |
-  | `code-sites` | no report: a later page of a long answer. Only the code sites and doc hits the text names |
+  | `code-sites` | no report at all: a caller of `ki_core.provenance` without a ledger. Only the code sites and doc hits the text names. No server sends this any more |
+  | `none` | a later page whose cursor kept no report. No source is named, `note` says why; ask again without the cursor |
+
+  A later page of a long answer (a call with `cursor`) names the sources the tools reported when the answer was
+  made: they are kept with the cursor. They are the sources of the whole answer, not of that page. The text of
+  a page is never read for sources: it can quote a line that looks like one.
 
   How each tool reports:
   - `code_grep`, `code_read`, `file_info`, `docs_get`: the files they read.
@@ -440,7 +461,7 @@ without source access may call it. It is offered where the server holds the code
 - **A user without source access** (the "No source code" box, `KI_NO_SOURCE=1`) gets the commit, its date and
   the state of its signature, the size and the time of the file, but no `author`, `author_email`, `signer` and
   no `sha256`: a hash confirms a guess of the content of a small file. The same in `file_info`.
-- **Hidden files stay hidden.** A file the tools never show (`.env*`, `bootstrap/cache/`) or the build leaves out
+- **Hidden files stay hidden.** A file the tools never show (`.env*`, `bootstrap/cache/`, key and credential files) or the build leaves out
   gets no `git`, `blame` or `file`, also when a text names it.
 - **Limits.** At most 50 files, 30 blamed lines and 10 seconds an answer, 5 seconds a git command
   (`files_cut: true` when a limit left a source without a lookup).

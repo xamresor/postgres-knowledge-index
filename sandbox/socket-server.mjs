@@ -6,7 +6,9 @@
 // runner's own (one JSON object per line, see runner.mjs); this file only pipes the socket to it.
 //
 // Each runner gets the same walls as on the KI host: the Node permission model with read access to
-// this folder only, a CPU-seconds limit and at most 64 open files (ulimit). At most KI_SANDBOX_MAX
+// this folder only, a CPU-seconds limit, a limit on writable memory and at most 64 open files (ulimit).
+// The network: closed by the permission model when this Node knows --allow-net, and in any case by the
+// container this service is meant for (docs/docker.md: no network). At most KI_SANDBOX_MAX
 // runners at once; one more connection gets a "busy" answer at once.
 import { spawn } from "node:child_process";
 import { chmodSync, unlinkSync } from "node:fs";
@@ -23,6 +25,9 @@ const DIR = dirname(fileURLToPath(import.meta.url));
 const SOCKET = process.env.KI_SANDBOX_SOCKET || "/run/ki-sandbox/sandbox.sock";
 const MAX = Math.max(1, Number(process.env.KI_SANDBOX_MAX) || 4);
 const CPU = (Number(process.env.KI_RUN_SECONDS) || 20) + 10;
+// Writable memory of one runner in kilobytes (`ulimit -d`), as ki_core sets it (KI_RUN_DATA_MB, 0 = no limit).
+const DATA_MB = process.env.KI_RUN_DATA_MB === undefined ? 2048 : Math.max(0, Number(process.env.KI_RUN_DATA_MB) || 0);
+const LIMITS = `ulimit -t ${CPU} -n 64` + (DATA_MB > 0 ? ` -d ${DATA_MB * 1024}` : "");
 const log = (s) => process.stderr.write(`${new Date().toISOString()} ki-sandbox: ${s}\n`);
 
 let busy = 0;
@@ -34,7 +39,7 @@ const server = net.createServer((sock) => {
     return;
   }
   busy++;
-  const child = spawn("/bin/sh", ["-c", `ulimit -t ${CPU} -n 64; exec "$@"`, "sh",
+  const child = spawn("/bin/sh", ["-c", `${LIMITS}; exec "$@"`, "sh",
     process.execPath, "--permission", `--allow-fs-read=${DIR}`, join(DIR, "runner.mjs")],
     { cwd: DIR, env: { PATH: process.env.PATH || "/usr/bin:/bin", NODE_OPTIONS: "" } });
   let err = "";

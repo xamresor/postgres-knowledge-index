@@ -45,19 +45,19 @@ class Isolated(unittest.TestCase):
 # ------------------------------------------------------------------------------------------ settings
 class SettingsStore(Isolated):
     def test_default_file_and_env(self):
-        self.assertEqual(settings.get("contracts"), "all")
+        self.assertEqual(settings.get("contracts"), "own")      # the default since 2026-12-17 (it was `all`)
         self.assertEqual(settings.source("contracts"), ("default", None))
-        settings.set_value("contracts", "own")
+        settings.set_value("contracts", "all")
         with open(settings.state_file()) as f:
-            self.assertEqual(json.load(f), {"contracts": "own"})
-        self.assertEqual(settings.get("contracts"), "own")
+            self.assertEqual(json.load(f), {"contracts": "all"})
+        self.assertEqual(settings.get("contracts"), "all")
         self.assertEqual(settings.source("contracts"), ("file", None))
         self.assertEqual([n for n in os.listdir(self.tmp.name) if ".tmp" in n], [])  # atomic: no temp file left
-        with mock.patch.dict(os.environ, {"KI_CONTRACTS": "all"}):
-            self.assertEqual(settings.get("contracts"), "all")      # the env variable wins
+        with mock.patch.dict(os.environ, {"KI_CONTRACTS": "own"}):
+            self.assertEqual(settings.get("contracts"), "own")      # the env variable wins
             self.assertEqual(settings.source("contracts"), ("env", "KI_CONTRACTS"))
             with self.assertRaises(settings.Locked):
-                settings.set_value("contracts", "own")
+                settings.set_value("contracts", "all")
 
     def test_a_change_of_the_file_takes_effect_without_restart(self):
         settings.set_value("contracts", "own")

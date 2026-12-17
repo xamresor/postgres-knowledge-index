@@ -784,7 +784,8 @@ _GIT_SIGNATURE = {"G": "good", "U": "good-untrusted", "B": "bad", "X": "expired"
                   "R": "revoked-key", "E": "cannot-check", "N": "none"}
 _PROVENANCE_CACHE: dict = {}
 _DOC_ROW = re.compile(r"^qmd://([^/\s]+)/(\S+?):(\d+)(?:\s|$)")
-_PROJECTS_HEAD = re.compile(r"\[projects?: ([^\]\n]*)\]")
+# at the start of a line only: a `[projects: x]` inside quoted text carries `| ` (ki_core._inert)
+_PROJECTS_HEAD = re.compile(r"(?m)^\[projects?: ([^\]\n]*)\]")
 _GREP_SITE = re.compile(r"^([A-Za-z0-9][\w.-]*):((?:[\w@.-]+/)*[\w@.-]+\.\w+):(\d+):")
 _FILE_SITE = re.compile(r"^([A-Za-z0-9][\w.-]*):((?:[\w@.-]+/)*[\w@.-]+\.\w+)$")   # a line of file_info
 _URL_LOGIN = re.compile(r"^(\w[\w+.-]*://)[^/@]*@")
@@ -856,14 +857,32 @@ def _project_facts(block: dict) -> dict:
     return facts
 
 
+# 2026-12-17: every git command the server runs in an indexed folder. The folder holds what people
+# committed, and git reads its settings from the repository it finds there:
+#   * safe.bareRepository=explicit: a committed folder shaped like a bare repository (HEAD, objects/, refs/,
+#     config) is not taken as the repository of the files in it. Without this its `config` was read, and
+#     `core.fsmonitor` (git status) or `gpg.program` (`%G?`) of that file named a program git then ran.
+#   * core.fsmonitor=false, core.hooksPath=/dev/null: no program named by a repository's own config runs.
+# The user's and the system's git config stay in use (no GIT_CONFIG_GLOBAL=/dev/null): `safe.directory`,
+# `gpg.ssh.allowedSignersFile` and the GnuPG setup live there, and without them the signature states this
+# module reports ("good", "cannot-check") would all read "cannot-check", and a checkout of another user
+# would give no facts at all.
+GIT_SAFE = ("-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
+
+
+def _git_argv(path: str, *argv: str) -> list[str]:
+    """`git` for a read-only command in the folder of an indexed file, with GIT_SAFE."""
+    return ["git", *GIT_SAFE, "-C", os.path.dirname(path), *argv]
+
+
 def _git_last_commit(path: str) -> dict | None:
     """The last commit that changed one file, read from its checkout now: commit, date, the author the
     commit claims (anyone can write any name there) and the state of its signature, with the signer when
     git could check it. None when the file is in no git checkout or git does not answer in time."""
     try:
         p = subprocess.run(
-            ["git", "-C", os.path.dirname(path), "log", "-1", "--format=%H%x1f%aI%x1f%an%x1f%ae%x1f%G?%x1f%GS",
-             "--", os.path.basename(path)],
+            _git_argv(path, "log", "-1", "--format=%H%x1f%aI%x1f%an%x1f%ae%x1f%G?%x1f%GS",
+                      "--", os.path.basename(path)),
             capture_output=True, text=True, timeout=PROVENANCE_GIT_TIMEOUT, stdin=subprocess.DEVNULL,
             env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"})
     except (OSError, subprocess.SubprocessError):
@@ -967,7 +986,7 @@ def provenance_wants(value) -> set[str]:
 def _git_run(path: str, *argv: str) -> str | None:
     """One read-only git command in the folder of a file; None when git fails or takes too long."""
     try:
-        p = subprocess.run(["git", "-C", os.path.dirname(path), *argv], capture_output=True, text=True,
+        p = subprocess.run(_git_argv(path, *argv), capture_output=True, text=True,
                            timeout=PROVENANCE_GIT_TIMEOUT, stdin=subprocess.DEVNULL,
                            env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"})
     except (OSError, subprocess.SubprocessError):
@@ -1003,7 +1022,8 @@ def _git_blame(path: str, lines: list[int]) -> dict[int, dict]:
     lines = [n for n in lines if 0 < n <= total]
     if not lines:
         return {}
-    out = _git_run(path, "blame", "--porcelain", *[x for n in lines for x in ("-L", f"{n},{n}")],
+    # --no-textconv: `.gitattributes` is committed and may name a filter; its program must not run here
+    out = _git_run(path, "blame", "--porcelain", "--no-textconv", *[x for n in lines for x in ("-L", f"{n},{n}")],
                    "--", os.path.basename(path))
     if out is None:
         return {}
@@ -1081,7 +1101,8 @@ def _add_file_facts(sources: list[dict], wants: set[str]) -> bool:
             if not path.startswith(top + os.sep) or not os.path.isfile(path):
                 continue
             rel = os.path.relpath(path, top)
-            if _grep_hidden(src["path"]) or _grep_hidden(rel) or project_files.excluded(rel.split("/")):
+            # [""] first: excluded() never tests the first part (see _find_code_file, 2026-12-17)
+            if _grep_hidden(src["path"]) or _grep_hidden(rel) or project_files.excluded([""] + rel.split("/")):
                 break
             if path not in known:
                 if len(known) >= PROVENANCE_FILES_MAX or time.monotonic() >= deadline:
@@ -1135,7 +1156,17 @@ def provenance(text: str, allowed: set[str] | None = None, want: str | None = No
     def seen_ok(project: str | None) -> bool:
         return _full(allowed) or (project is not None and project in allowed)
 
-    reported = ledger is not None and not ledger["paged"] and bool(ledger["tools"] or ledger.get("wrapped"))
+    if ledger is not None and ledger["paged"]:
+        # 2026-12-17: a later page whose cursor holds no report (made before this version, or by a call
+        # without a ledger). Nothing is read from the text: it may quote lines that look like sources.
+        head = [n for found in _PROJECTS_HEAD.findall(text) for n in (x.strip() for x in found.split(","))
+                if n in PROJECTS and seen_ok(n)]
+        blocks = {b.get("name"): b for b in _project_blocks()}
+        return {"version": 1, "coverage": "none",
+                "projects": [_project_facts(blocks[n]) if n in blocks else {"project": n} for n in sorted(set(head))],
+                "sources": [],
+                "note": "a later page of an answer: its sources were not kept; ask again without the cursor"}
+    reported = ledger is not None and bool(ledger["tools"] or ledger.get("wrapped"))
     complete = reported and ledger["tools"] <= (LEDGER_TOOLS | INDEX_TOOLS) and not ledger.get("gap")
     head = [n for found in _PROJECTS_HEAD.findall(text) for n in (x.strip() for x in found.split(","))
             if n in PROJECTS and seen_ok(n)]
@@ -1325,7 +1356,7 @@ def with_provenance(result: dict, text: str, allowed: set[str] | None = None, fn
     # without this an agent that asks would see nothing. `file_info` says them in its own text.
     if want and not (ledger and ledger["tools"] == {"file_info"}):
         try:
-            block = provenance_text(facts)
+            block = clean_answer(provenance_text(facts))   # commit authors are text of the repository too
             content = [dict(c) for c in result.get("content") or []]
             if block and content and content[-1].get("type") == "text":
                 content[-1]["text"] += "\n\n" + block
@@ -1398,6 +1429,7 @@ def with_source_lines(text: str) -> str:
     named = [n for n in sorted(PROJECTS) if re.search(r"(?<![\w-])" + re.escape(n) + r"(?![\w-])", text)]
     if not named:
         return text
+    import project_files  # noqa: PLC0415
     try:
         roots = code_roots(named)
     except Exception:  # noqa: BLE001 — an extra, never a reason to fail the answer
@@ -1409,7 +1441,12 @@ def with_source_lines(text: str) -> str:
         for proj in ([project_hint] if project_hint in roots else named):
             for base, folder in roots.get(proj, []):
                 if base and base == head and rest:
-                    path = os.path.join(folder, rest)
+                    # 2026-12-17: the path comes from the answer's text. It must stay in the code folder
+                    # (`app/../../x.conf:L1`, a symlink) and be a file the other tools show.
+                    path, top = os.path.realpath(os.path.join(folder, rest)), os.path.realpath(folder)
+                    if not path.startswith(top + os.sep) or _grep_hidden(os.path.relpath(path, top)) \
+                            or project_files.excluded([base] + os.path.relpath(path, top).split(os.sep)):
+                        continue
                     if path not in cache:
                         try:
                             with open(path, encoding="utf-8", errors="replace") as fh:
@@ -1430,7 +1467,7 @@ def with_source_lines(text: str) -> str:
         if m:
             src = source(m.group(1), m.group(2), int(m.group(3)))
             if src:
-                out.append("    | " + src)
+                out.append("    | " + clean_answer(src))
                 added += 1
     return "\n".join(out)
 
@@ -1542,8 +1579,11 @@ def _find_code_file(want: str, allowed: set[str] | None) -> tuple[str, str, str]
             for c in cands:
                 path = os.path.realpath(c)
                 rel = os.path.relpath(path, real)
+                # 2026-12-17: the folder's own name goes first, as project_files.excluded expects (it never
+                # tests the first part). Without it the first part of `rel` went untested, and code_read
+                # answered `api:storage/logs/laravel.log` and `api:vendor/...`, which the build leaves out.
                 if path.startswith(real + os.sep) and os.path.isfile(path) and not _grep_hidden(rel) \
-                        and not project_files.excluded(rel.split("/")):
+                        and not project_files.excluded([base or ""] + rel.split("/")):
                     return name, (f"{base}/{rel}" if base else rel), path
     return None
 
@@ -1681,7 +1721,9 @@ def code_read(args: dict, allowed: set[str] | None) -> str:
             out.append(f"{n}| {text[:READ_LINE_MAX]}{'…' if len(text) > READ_LINE_MAX else ''}")
             last = n
     code_guard.charge({found: max(0, last - start + 1)})
-    return f"{found}:{start}-{last}\n" + "\n".join(out)
+    # 2026-12-17: `project:path`, as every other tool names a file (and as code_read takes it back), not
+    # the folder on the server. A local server adds where the folders are (ki-mcp: local_paths_note).
+    return f"{project}:{shown}:{start}-{last}\n" + "\n".join(out)
 
 
 _GREP_LINE = re.compile(r"^([\w.-]+:[^:\n]+):\d+:", re.M)
@@ -1752,7 +1794,7 @@ def _grep_root(cmd: list[str], root: str, name: str, path_glob: str, lines: list
             proc.kill()
         timer = threading.Timer(GREP_TIMEOUT, stop)
         timer.start()
-        full = False
+        full = ended = False
         try:
             assert proc.stdout
             for ln in proc.stdout:
@@ -1766,8 +1808,18 @@ def _grep_root(cmd: list[str], root: str, name: str, path_glob: str, lines: list
                 if len(lines) >= limit:
                     full = True
                     break
+            else:
+                ended = True
         finally:
             timer.cancel()
+            if ended and proc.poll() is None:
+                # 2026-12-17: the output ended, the process is on its way out: let it. Killing it here
+                # made its exit code -9, which read as "some files could not be read" (seen with grep,
+                # on a machine without ripgrep: 2-4 of 13 tests of test_code_grep failed at random).
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
             if proc.poll() is None:
                 proc.kill()
             if proc.stdout:
@@ -2002,6 +2054,35 @@ RUN_MAX_VALUE = int(os.environ.get("KI_RUN_MAX_OUTPUT", "60000"))
 RUN_MAX_LINE = 4 * RUN_MAX_VALUE + 1_000_000
 NOT_IN_BATCH = {"batch", "run_code"}
 RUN_JOBS = threading.BoundedSemaphore(int(os.environ.get("KI_MAX_RUN_JOBS", "2")))
+# 2026-12-17: megabytes of writable memory of the sandbox's Node process (RLIMIT_DATA); 0 = no limit. QuickJS
+# has its own 64 MB limit inside; this one holds if that wall breaks. Not an address-space limit
+# (RLIMIT_AS): V8 and WebAssembly reserve many gigabytes of addresses they never use, and Node then fails to
+# start at some values and not at others (measured on Node 26: 4 GB works, 16 GB does not).
+RUN_DATA_MB = int(os.environ.get("KI_RUN_DATA_MB", "2048"))
+_NODE_NET: dict[str, bool] = {}
+_WARNED: set[str] = set()
+
+
+def node_walls_network(node: str = "node") -> bool:
+    """Does this Node's permission model (`--permission`) close the network? It does when the flag
+    `--allow-net` exists: the network is then denied unless that flag is given, and run_code never gives it.
+    An older Node has no such flag and its permission model leaves the network open. Read from
+    `node --help`, once per process; a Node that cannot be asked counts as open."""
+    if node not in _NODE_NET:
+        try:
+            text = subprocess.run([node, "--help"], capture_output=True, text=True, timeout=10,
+                                  stdin=subprocess.DEVNULL).stdout
+        except (OSError, subprocess.SubprocessError):
+            text = ""
+        _NODE_NET[node] = "--allow-net" in text
+    return _NODE_NET[node]
+
+
+def _warn_once(message: str) -> None:
+    if message not in _WARNED:
+        _WARNED.add(message)
+        sys.stderr.write(time.strftime("%Y-%m-%d %H:%M:%S ") + message + "\n")
+        sys.stderr.flush()
 
 # One list, published by both adapters.
 TOOLS = [
@@ -2936,9 +3017,32 @@ def _doc_file(coll: str, rel: str) -> str | None:
         path = os.path.realpath(found) if found else ""
     if not path.startswith(base + os.sep) or not os.path.isfile(path):
         return None
+    import project_files  # noqa: PLC0415
+    if project_files.secret(os.path.relpath(path, base).split(os.sep)):
+        return None   # 2026-12-17: a key file or a dump under a docs root is no document (`secrets.md`, `x.sql.md`)
     if docs_only and not path.lower().endswith(DOC_FORMATS):
         return None   # a code folder: only its documents, never a source file (bin/code_guard.py)
     return path
+
+
+def _doc_shown(coll: str, rel: str, path: str) -> str:
+    """How an answer names the file behind a doc hit. A local server (ki-mcp, ki-api: the reader works on
+    this machine) gets the path on disk, to open it. A user of the shared server gets `project:folder/path`
+    (2026-12-17: before, every docs answer told the layout of the server's disk)."""
+    import code_guard  # noqa: PLC0415
+    if code_guard.POLICY.get() is None:
+        return path
+    name = coll[len(COLLECTION) + 1:] if coll.startswith(COLLECTION + "-") else coll
+    block = next((b for b in _project_blocks() if b.get("name") == name), None) or {}
+    code = block.get("code")
+    roots = [("ki-map", os.path.join(KI, "map", name))]
+    roots += [(os.path.basename(r.rstrip("/")), r) for r in ([block.get("docs")] + (
+        [code] if isinstance(code, str) else list(code or []))) if isinstance(r, str) and r]
+    for label, root in roots:
+        real = os.path.realpath(root)
+        if path.startswith(real + os.sep):
+            return f"{name}:{label}/{os.path.relpath(path, real)}"
+    return f"{name}:{rel}"
 
 
 _EXTRACT_CACHE: dict[str, tuple[float, str]] = {}
@@ -2988,7 +3092,7 @@ def _doc_paths(out: str, q: str) -> str:
         path = _doc_file(m.group(1), m.group(2))
         if not path:
             continue
-        lines.append(f"File: {path}")
+        lines.append(f"File: {_doc_shown(m.group(1), m.group(2), path)}")
         text = _read_doc(path)
         if not text or not qw:
             continue
@@ -3157,17 +3261,17 @@ def search(args: dict, allowed: set[str] | None = None) -> str:
     domain = args.get("domain", "both")
     skipped = _docs_skipped(args, allowed) if domain == "both" else None
     if domain == "docs":
-        return search_docs(args, allowed)
+        return _inert(search_docs(args, allowed))
     if domain == "code":
-        return search_code(args, allowed)
+        return _inert(search_code(args, allowed))
     if skipped:
-        return f"=== docs ===\n{skipped}\n\n=== code ===\n{search_code(args, allowed)}"
+        return f"=== docs ===\n{skipped}\n\n=== code ===\n{_inert(search_code(args, allowed))}"
     # The halves are independent subprocesses (qmd, graphify): run them side by side, not in turn.
     with ThreadPoolExecutor(max_workers=2) as pool:
         # each half runs in a copy of this context: a run_code program's slot deadline goes along
         docs = pool.submit(contextvars.copy_context().run, search_docs, args, allowed)
         code = pool.submit(contextvars.copy_context().run, search_code, args, allowed)
-        d, c = docs.result(), code.result()
+        d, c = _inert(docs.result()), _inert(code.result())   # a quoted `=== code ===` is not a section
         if any(line.startswith(docs_grade.REFUSED_MARK) for line in d.splitlines()[:4]):
             # no document answers it: the code half comes first, so a weak docs half is not read as
             # "nothing found" (an A/B run with Haiku went to Grep after such answers, 2026-12-02)
@@ -3223,8 +3327,89 @@ def docs_get(path: str, allowed: set[str] | None = None) -> str:
         path = _doc_file(m.group(1), m.group(2)) if m else None
         text = _read_doc(path, MAX_OUT) if path else None
         if text:
-            return f"{out.lstrip().split()[0]}\nFile: {path}\n---\n\n{text}"[:MAX_OUT]
+            return f"{out.lstrip().split()[0]}\nFile: {_doc_shown(m.group(1), m.group(2), path)}\n---\n\n{text}"[:MAX_OUT]
     return out
+
+
+# --- what leaves the server: one pass over every tool answer (2026-12-17) -------------------------------
+# The answers carry text of the indexed projects as it was written: code, comments, documents, commit
+# authors. Three things are done to it in one place (_dispatch for a tool, _call_tool for a batch or a
+# program), before the answer is cut into pages or kept behind a cursor:
+#   1. strip_invisible: characters a person does not see and a model reads (zero-width, bidi controls, tag
+#      characters). They are how a hidden instruction rides in a comment or a pasted support mail.
+#   2. redact_secrets: what has the form of a private key or of a well-known token. By form only, no guess
+#      from randomness: a password typed as plain text stays. The file names of secrets are left out
+#      earlier (bin/project_files.py); this catches the key pasted into an ordinary file.
+#   3. _inert (in _dispatch and search): a line of indexed text that looks like a line the server writes
+#      (`[projects: ...]`, `[page 2 of 5 ...]`, `=== [1] tool ... ===`, `[run_code: ...]`) gets `| ` in
+#      front, so an agent can tell the server's own lines from quoted text.
+_INVISIBLE = re.compile(
+    "[\u00ad\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164"
+    "\ufeff\uffa0\ufff9-\ufffb\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e007f]")
+REDACTED = "[redacted: looks like a secret]"
+_PEM_KIND = r"(?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"
+_SECRETS = (
+    # a private key: BEGIN to END; when the END is outside what was read, the BEGIN line and the base64
+    # lines under it (a `code_read` answer writes `12| ` before each line)
+    re.compile(r"-----BEGIN " + _PEM_KIND + r"(?:[\s\S]{0,20000}?-----END " + _PEM_KIND
+               + r"|[^\n]*(?:\n[ \t]*(?:\d+\| ?)?[A-Za-z0-9+/=]{16,}[ \t]*(?=\n|\Z))*)"),
+    re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])"),                 # AWS access key id
+    re.compile(r"(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{36,}(?![A-Za-z0-9_])"),              # GitHub tokens
+    re.compile(r"(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{22,}"),
+    re.compile(r"(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}"),                             # Slack
+    # `sk-…` of 20 characters or more with a digit and a capital in it: an API key, not a CSS class
+    re.compile(r"(?<![A-Za-z0-9_-])sk-(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Z])[A-Za-z0-9_-]{20,}"),
+    re.compile(r"(?<![A-Za-z0-9_])[sr]k_live_[A-Za-z0-9]{16,}"),                             # Stripe live keys
+    re.compile(r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])"),                 # Google API key
+)
+# three base64url parts that start like a JSON header, only right after a name that says "credential"
+_JWT = re.compile(r"(?i)((?:token|secret|key|jwt|bearer|auth\w*|passw\w*|pwd|cookie|session)\w*[\"']?\s*"
+                  r"(?:=>|[:=])?\s*[\"']?)(eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})")
+_STRUCT = re.compile(r"\[projects?: |\[page \d+ of \d+|\(no page \d+: the answer has|=== .* ===\s*$|"
+                     r"\[run_code: \d+ ki\(\) call")
+_HEAD_NOTE = "[alias expansion: "
+
+
+def strip_invisible(text: str) -> str:
+    """`text` without the characters nobody sees: zero-width and joiner characters, bidi controls, the
+    tag block U+E0000-E007F, invisible fillers. A zero-width joiner inside an emoji goes too: the emoji
+    then shows as its parts, which is the lesser harm."""
+    return _INVISIBLE.sub("", text) if _INVISIBLE.search(text) else text
+
+
+def redact_secrets(text: str) -> str:
+    """`text` with private-key blocks and well-known token formats replaced by REDACTED."""
+    if "-----BEGIN " in text:
+        text = _SECRETS[0].sub(REDACTED, text)
+    for rx in _SECRETS[1:]:
+        text = rx.sub(REDACTED, text)
+    if "eyJ" in text:
+        text = _JWT.sub(lambda m: m.group(1) + REDACTED, text)
+    return text
+
+
+def clean_answer(text: str) -> str:
+    """The pass every answer goes through before it leaves the server (see the note above)."""
+    return redact_secrets(strip_invisible(text))
+
+
+def _inert(text: str) -> str:
+    """`text` of one tool with `| ` before every line that reads like a line of the server. The tool's own
+    `[projects: ...]` line stays: the first one, when nothing but an alias note stands above it."""
+    if "[" not in text and "===" not in text:
+        return text
+    lines = text.split("\n")
+    head_free = True
+    for i, ln in enumerate(lines):
+        if not ln.strip() or (head_free and ln.startswith(_HEAD_NOTE)):
+            continue
+        if _STRUCT.match(ln):
+            if head_free and ln.startswith("[project"):
+                head_free = False
+                continue
+            lines[i] = "| " + ln
+        head_free = False
+    return "\n".join(lines)
 
 
 # Arguments that end up in a subprocess argv: a leading dash would read as a CLI option.
@@ -3318,19 +3503,25 @@ def _call_tool(name: str, args: dict, allowed: set[str] | None = None, caller: s
         raise ToolError(f"{name}: 'page_length' must be {PAGE_MIN}-{PAGE_MAX}")
     cursor = args.pop("cursor", None)
     if name in ("batch", "run_code") and not cursor:
-        text = (batch(args["calls"], allowed, caller) if name == "batch"
-                else run_code(args["code"], allowed, caller))
+        # each inner call was cleaned in _dispatch; what a program built from the answers is cleaned again
+        text = clean_answer(batch(args["calls"], allowed, caller) if name == "batch"
+                            else run_code(args["code"], allowed, caller))
         first = paginate(text, page, length)
         if "[page " not in first:
             return first
         return paginate(text, page, length, CURSORS.put(text, name, _cursor_owner(caller, allowed),
-                                                        length, page))
+                                                        length, page, _ledger_copy(led)))
     if name in UNPAGED:
         return _dispatch(name, args, allowed)
     owner = _cursor_owner(caller, allowed)
     if cursor:   # a cursor alone: the page after the last one served; the size it was cut with
+        text, state = CURSORS.get(cursor, name, owner)
+        # 2026-12-17: the sources of a later page are the ones the tools reported when the answer was
+        # made, kept with the cursor. Before, they were read from the page's text, where a line of a
+        # document that looks like `api:app/X.php:10:` became a source with that file's git facts.
+        if led is not None and state.get("ledger") is not None:
+            led.update(_ledger_copy(state["ledger"]))
         if nested:   # read a page, never move the caller's own cursor
-            text, state = CURSORS.get(cursor, name, owner)
             return paginate(text, page if page_given else state["page"] + 1, state["size"])
         text, size, page = CURSORS.advance(cursor, name, owner, page if page_given else None)
         return paginate(text, page, size, cursor)
@@ -3349,8 +3540,18 @@ def _call_tool(name: str, args: dict, allowed: set[str] | None = None, caller: s
     first = paginate(text, page, length)
     if "[page " not in first:
         return first
-    token = CURSORS.put(text, name, owner, length, page)
+    token = CURSORS.put(text, name, owner, length, page, _ledger_copy(led))
     return paginate(text, page, length, token)
+
+
+def _ledger_copy(led: dict | None) -> dict | None:
+    """What the tools of a call reported, as a copy to keep with a cursor (and to give back from it):
+    the rows, the tools and the projects. `paged` is False in it: these are reported sources."""
+    if led is None:
+        return None
+    return {"rows": [dict(r) for r in led["rows"]], "tools": set(led["tools"]), "paged": False,
+            "wrapped": bool(led.get("wrapped")), "gap": bool(led.get("gap")),
+            "projects": set(led.get("projects", ()))}
 
 
 def _cursor_owner(caller, allowed: set[str] | None) -> tuple:
@@ -3390,8 +3591,10 @@ class Cursors:
         self.bytes = 0
         self.lock = threading.Lock()
 
-    def put(self, text: str, tool: str, owner: tuple, size: int | None = None, page: int = 1) -> str | None:
-        """-> the token; None when the answer alone is larger than the whole budget (not kept)."""
+    def put(self, text: str, tool: str, owner: tuple, size: int | None = None, page: int = 1,
+            ledger: dict | None = None) -> str | None:
+        """-> the token; None when the answer alone is larger than the whole budget (not kept).
+        `ledger`: the sources the tools reported for this answer (_ledger_copy), for its later pages."""
         nbytes = len(text.encode("utf-8", "replace"))
         if nbytes > min(self.max_bytes, self.owner_bytes):
             return None
@@ -3412,7 +3615,7 @@ class Cursors:
             while full():
                 self._drop(next(iter(self.items)))
             self.items[token] = (text, tool, owner, time.monotonic() + self.ttl,
-                                 {"size": size, "page": page}, nbytes)
+                                 {"size": size, "page": page, "ledger": ledger}, nbytes)
             self.bytes += nbytes
         return token
 
@@ -3495,8 +3698,9 @@ def paginate(text: str, page: int, size: int | None = None, cursor: str | None =
 
 def run_code(code: str, allowed: set[str] | None, caller: str | None) -> str:
     """An agent's program in the sandbox (sandbox/runner.mjs): QuickJS in WebAssembly, inside a Node
-    process with the permission model on (read access to the sandbox folder only: no network, no
-    child processes, no workers, no writes). Each ki() call comes back here and runs through
+    process with the permission model on (read access to the sandbox folder only: no child processes,
+    no workers, no writes; no network when this Node's permission model covers it, node_walls_network).
+    Each ki() call comes back here and runs through
     call_tool with the caller's own rights; run_code and batch cannot be called from inside.
     At most RUN_JOBS programs run at once; each one's output and value are cut at RUN_MAX_VALUE."""
     if len(code) > 20_000:
@@ -3542,9 +3746,22 @@ def _run_sandbox(code: str, allowed: set[str] | None, caller: str | None) -> dic
         if not os.path.isdir(os.path.join(SANDBOX, "node_modules", "quickjs-emscripten")):
             raise ToolError("run_code: the sandbox is not installed (ki addon install code-mode)")
 
-        def limits():  # the Node process itself: CPU seconds and open files
+        if not node_walls_network():
+            if os.environ.get("KI_SANDBOX_STRICT", "").strip().lower() in ("1", "true", "yes", "on"):
+                raise ToolError("run_code: this server's Node cannot close the network for the sandbox "
+                                "(no --allow-net in its permission model) and KI_SANDBOX_STRICT is set: "
+                                "use a newer Node, or the sandbox service in a container without network "
+                                "(KI_SANDBOX_SOCKET)")
+            _warn_once("run_code: this Node's permission model does not cover the network: the sandbox "
+                       "process has no files and no child processes, but it is not cut off from the "
+                       "network. Use a Node that knows --allow-net, or KI_SANDBOX_SOCKET in a container "
+                       "without network (docs/security.md).")
+
+        def limits():  # the Node process itself: CPU seconds, open files, writable memory
             resource.setrlimit(resource.RLIMIT_CPU, (RUN_SECONDS + 10, RUN_SECONDS + 10))
             resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
+            if RUN_DATA_MB > 0:
+                resource.setrlimit(resource.RLIMIT_DATA, (RUN_DATA_MB << 20, RUN_DATA_MB << 20))
 
         try:
             proc = subprocess.Popen(
@@ -3650,7 +3867,11 @@ def batch(calls: list, allowed: set[str] | None, caller: str | None) -> str:
 
 
 def _dispatch(name: str, args: dict, allowed: set[str] | None) -> str:
-    out = _dispatch_tool(name, args, allowed)
+    # 2026-12-17: every tool's answer is cleaned here, once (clean_answer, _inert). `search` marks the
+    # forged lines of each half itself: its `=== docs ===` and second `[projects: ...]` are its own lines.
+    out = clean_answer(_dispatch_tool(name, args, allowed))
+    if name not in ("search", "version"):
+        out = _inert(out)
     if name not in INDEX_TOOLS:
         return out
     led = _LEDGER.get()

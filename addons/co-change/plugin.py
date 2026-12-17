@@ -83,13 +83,15 @@ def build(core) -> None:
     roots: dict[str, list[tuple[str, str]]] = {}       # git root -> [(project, code dir)]
     for project, ds in dirs.items():
         for d in ds:
-            p = subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+            # 2026-12-17: core.GIT_SAFE, as every git command in an indexed folder (bin/ki_core.py)
+            p = subprocess.run(["git", *getattr(core, "GIT_SAFE", ()), "-C", d, "rev-parse", "--show-toplevel"],
+                               capture_output=True, text=True)
             if p.returncode == 0:
                 roots.setdefault(p.stdout.strip(), []).append((project, d))
     changes: Counter = Counter()
     together: Counter = Counter()
     for root, owners in roots.items():
-        log = subprocess.run(["git", "-C", root, "log", "--no-merges", f"--since={SINCE}", f"-n{MAX_COMMITS}",
+        log = subprocess.run(["git", *getattr(core, "GIT_SAFE", ()), "-C", root, "log", "--no-merges", f"--since={SINCE}", f"-n{MAX_COMMITS}",
                               "--name-only", "--pretty=format:@@"], capture_output=True, text=True, errors="replace").stdout
         for commit in log.split("@@"):
             files = set()

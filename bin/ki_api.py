@@ -57,6 +57,7 @@ import pg
 import warm
 
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
+MAX_BODY = 1024 * 1024   # bytes of one request body, the same as bin/ki-http
 
 # path -> tool name, for the ergonomic aliases. `/call` covers everything else.
 ROUTES = {
@@ -212,7 +213,13 @@ def make_handler(host: str, token: str | None):
                 origin = self.headers.get("Origin")
                 if origin and urllib.parse.urlsplit(origin).hostname not in LOOPBACK:
                     raise ApiError(403, "cross-site form")
-                length = int(self.headers.get("Content-Length") or 0)
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    length = -1
+                if length < 0 or length > MAX_BODY:
+                    self.close_connection = True
+                    raise ApiError(413, f"body too large: {MAX_BODY} bytes at most")
                 form = {k: v[0] for k, v in urllib.parse.parse_qs(
                     self.rfile.read(length).decode("utf-8", "replace") if length else "").items()}
                 if form.get("csrf") != CSRF:
@@ -321,7 +328,15 @@ def make_handler(host: str, token: str | None):
                     return
                 if not authorized(host, token, self.headers.get("Authorization")):
                     raise ApiError(401, "missing or invalid token")
-                length = int(self.headers.get("Content-Length") or 0)
+                # 2026-12-17: a body limit, as ki-http has. Before, a request could send any amount and the
+                # server read all of it into memory.
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    length = -1
+                if length < 0 or length > MAX_BODY:
+                    self.close_connection = True      # the unread body must not be read as a next request
+                    raise ApiError(413, f"body too large: {MAX_BODY} bytes at most")
                 raw = self.rfile.read(length) if length else b""
                 if method == "POST" and clean == "/mcp":
                     try:

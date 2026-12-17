@@ -223,7 +223,9 @@ case "$1" in
 esac
 exit 0
 """
-FAKE_PHP = "#!/bin/sh\necho called >> \"$FAKE_PHP_LOG\"\nexit 1\n"
+# 2026-12-17: the log path is written into the script (setUp). The build gives the indexed app an emptied
+# environment, so the fake cannot take the path from a variable.
+FAKE_PHP = "#!/bin/sh\necho called >> \"@LOG@\"\nexit 1\n"
 
 
 class RouteTableFromAFile(unittest.TestCase):
@@ -240,13 +242,13 @@ class RouteTableFromAFile(unittest.TestCase):
             f.write("x = 1\n")
         with open(os.path.join(self.src, "artisan"), "w") as f:     # a Laravel app: artisan runs there
             f.write("<?php\n")
-        for name, body in (("graphify", FAKE_GRAPHIFY), ("php", FAKE_PHP)):
+        self.php_log = os.path.join(d, "php.log")
+        for name, body in (("graphify", FAKE_GRAPHIFY), ("php", FAKE_PHP.replace("@LOG@", self.php_log))):
             path = os.path.join(fake, name)
             with open(path, "w") as f:
                 f.write(body)
             os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
-        self.php_log = os.path.join(d, "php.log")
-        self.env = {**os.environ, "KI_HOME": self.home, "FAKE_PHP_LOG": self.php_log,
+        self.env = {**os.environ, "KI_HOME": self.home,
                     "PATH": fake + os.pathsep + os.environ["PATH"]}
         self.env.pop("KI_ROUTES_DIR", None)
         self.rows = [{"method": "GET|HEAD", "uri": "api/orders", "action": "App\\OrderController@index"}]
@@ -296,19 +298,21 @@ class RouteTableFromAFile(unittest.TestCase):
         with open(os.path.join(self.env["PATH"].split(os.pathsep)[0], "php"), "w") as f:
             # only the variables in question: a failing assertion must not print the whole environment
             f.write('#!/bin/sh\necho "gh=$KI_GITHUB_TOKEN gt=$KI_GITEA_TOKEN acme=$KI_ACME_TOKEN '
-                    'log=$LOG_CHANNEL" >> "$FAKE_PHP_LOG"\nexit 1\n')
+                    f'log=$LOG_CHANNEL home=$KI_HOME" >> "{self.php_log}"\nexit 1\n')
         with open(os.path.join(self.home, "ki.projects.toml"), "w") as f:
             f.write(f'[[project]]\nname = "one"\ncode = ["{self.src}"]\nroutes = "{self.src}"\n\n'
                     '[[source]]\nhost = "gitea"\norg = "acme"\nurl = "https://git.example"\n'
                     'token_env = "KI_ACME_TOKEN"\n')
-        self.build(KI_GITHUB_TOKEN="tok-gh-1", KI_GITEA_TOKEN="tok-gt-2", KI_ACME_TOKEN="tok-acme-3")
+        # 2026-12-17: artisan runs only on request (KI_ROUTES=artisan), and then with no KI_* variable at all
+        self.build(KI_ROUTES="artisan", KI_GITHUB_TOKEN="tok-gh-1", KI_GITEA_TOKEN="tok-gt-2",
+                   KI_ACME_TOKEN="tok-acme-3")
         with open(self.php_log) as f:
             env = f.read()
-        self.assertEqual(env.strip(), "gh= gt= acme= log=null")
+        self.assertEqual(env.strip(), "gh= gt= acme= log=null home=")
 
-    def test_without_a_file_artisan_still_runs(self):
+    def test_without_a_file_artisan_runs_when_asked(self):
         self.config(self.src)
-        p = self.build()
+        p = self.build(KI_ROUTES="artisan")
         self.assertTrue(os.path.exists(self.php_log))
         self.assertIn("php artisan route:list failed", p.stderr)
         self.assertEqual(self.table(), [])

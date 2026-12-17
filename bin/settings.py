@@ -56,11 +56,14 @@ class Setting:
 
 
 REGISTRY: dict[str, Setting] = {s.key: s for s in (
-    Setting("contracts", ("all", "own"), "all",
+    # 2026-12-17: the default is `own` (it was `all`). Under `all` a user limited to one project read the
+    # routes, controller actions, middleware and file names of every other project through
+    # contracts_search: a leak across teams unless the owner chose it.
+    Setting("contracts", ("all", "own"), "own",
             "Who sees the contracts between services (contracts_search, connections, contract docs, the "
-            "http_request edges to other projects). all: every signed-in user sees every contract. own: a "
-            "user sees only the contracts that touch an allowed project; the other side shows as a bare "
-            "endpoint (method and URI).",
+            "http_request edges to other projects). own (the default): a user sees only the contracts that "
+            "touch an allowed project; the other side shows as a bare endpoint (method and URI). all: every "
+            "signed-in user sees every contract, also of projects they may not see.",
             "KI_CONTRACTS", invalid="own"),
     Setting("code_lines_per_day", ("off", "500", "1000", "2000", "5000", "20000"), "off",
             "How many lines of source code one user may get per day through code_read, code_grep and the function "

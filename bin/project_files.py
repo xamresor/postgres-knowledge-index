@@ -14,8 +14,9 @@ so node paths (`source_file`) and ids keep the form they had when the build stag
 The filter (it was the rsync line of bin/ki):
   * left out by name, at any depth below the listed folder: EXCLUDE_NAMES and EXCLUDE_GLOBS
     (`vendor`, `node_modules`, `tests`, build output, images, `*.json`, `*.lock`, ...);
-  * secrets: `.env` and `.env.*` (but `.env.example`), and `bootstrap/cache` (the DB password and
-    APP_KEY after `config:cache`). `bootstrap/cache` is matched with the listed folder's own name, so
+  * secrets: `.env` and `.env.*` (but `.env.example`), key and credential files and data dumps by name
+    (SECRET_NAMES, SECRET_GLOBS: `*.pem`, `id_rsa*`, `.npmrc`, `*.sql`, ...), and `bootstrap/cache` (the
+    DB password and APP_KEY after `config:cache`). `bootstrap/cache` is matched with the listed folder's own name, so
     `code = [".../bootstrap"]` still leaves out its `cache/`;
   * the listed folder itself is always taken, also when it is a symlink or carries an excluded name
     (`code = [".../public"]`);
@@ -33,6 +34,7 @@ CLI (bin/ki):
   project_files.py manifest <folder>...           one line per file: path, size, mtime (the "unchanged" check)
   project_files.py stage <dest> <folder>...       the filtered copy for graphify; exit 1 on an error or no files
   project_files.py sources <out.json> <data> <project>=<folder>[,<folder>...]...
+  project_files.py secret-globs                   the names and globs of secret files, one per line
 """
 from __future__ import annotations
 
@@ -45,14 +47,27 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-EXCLUDE_NAMES = frozenset({
-    ".git", ".env", "vendor", "node_modules", "storage", "public", "dist", "build", ".next", ".nuxt",
-    ".output", "coverage", ".turbo", ".cache", "tests", "graphify-out",
+# Files that hold keys, passwords or data dumps by their very name. 2026-12-17: before, only `.env*` and
+# `bootstrap/cache` were left out, and code_read answered `api:docker-compose.override.yml`, `deploy/id_rsa`
+# or a `*.sql` dump verbatim. Left out of the build, of every tool that reads code, and (`secret`, below)
+# of the docs roots. A name-based list: it does not find a password typed into an ordinary source file;
+# for that the answers pass ki_core.redact_secrets.
+SECRET_NAMES = frozenset({
+    ".env", ".npmrc", ".pypirc", ".netrc", ".htpasswd", ".git-credentials", "docker-compose.override.yml",
 })
-EXCLUDE_GLOBS = (
-    ".env.*", "*.png", "*.svg", "*.jpg", "*.jpeg", "*.gif", "*.ico", "*.webp", "*.bmp", "*.pdf",
-    "*.woff", "*.woff2", "*.ttf", "*.eot", "*.map", "*.min.js", "*.min.css", "*.lock", "*.json",
+SECRET_GLOBS = (
+    ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "id_rsa*", "id_ed25519*",
+    "id_ecdsa*", "*.tfvars", "*.tfstate*", "*.kdbx", "*.sql", "*.sqlite", "*.dump", "secrets.*",
+    "credentials.*",
 )
+EXCLUDE_NAMES = frozenset({
+    ".git", "vendor", "node_modules", "storage", "public", "dist", "build", ".next", ".nuxt",
+    ".output", "coverage", ".turbo", ".cache", "tests", "graphify-out",
+}) | SECRET_NAMES
+EXCLUDE_GLOBS = (
+    "*.png", "*.svg", "*.jpg", "*.jpeg", "*.gif", "*.ico", "*.webp", "*.bmp", "*.pdf",
+    "*.woff", "*.woff2", "*.ttf", "*.eot", "*.map", "*.min.js", "*.min.css", "*.lock", "*.json",
+) + SECRET_GLOBS
 INCLUDE_NAMES = frozenset({".env.example"})
 EXCLUDE_PATHS = (("bootstrap", "cache"),)
 
@@ -71,6 +86,15 @@ def excluded(parts: list[str] | tuple[str, ...]) -> bool:
             if i + 1 >= n and tuple(parts[i + 1 - n:i + 1]) == pat:
                 return True
     return False
+
+
+def secret(parts: list[str] | tuple[str, ...]) -> bool:
+    """Does any part of this path carry a secret's name (SECRET_NAMES, SECRET_GLOBS)? For a docs root,
+    where the code excludes do not apply (a PDF and a `build/` folder are documents there) but a key file
+    or a dump is as secret as in the code. Every part is tested, the first one too."""
+    return any(name not in INCLUDE_NAMES
+               and (name in SECRET_NAMES or any(fnmatch.fnmatchcase(name, g) for g in SECRET_GLOBS))
+               for name in parts)
 
 
 def _unsafe_link(target: str, inside: str) -> bool:
@@ -259,6 +283,9 @@ def main(argv: list[str]) -> int:
             print("no files", file=sys.stderr)
             return 3
         print(files)
+        return 0
+    if argv == ["secret-globs"]:      # for the docs staging of bin/ki: one name or glob per line
+        sys.stdout.write("".join(g + "\n" for g in sorted(SECRET_NAMES) + list(SECRET_GLOBS)))
         return 0
     if len(argv) >= 3 and argv[0] == "sources":
         write_sources(argv[1], argv[2], argv[3:])

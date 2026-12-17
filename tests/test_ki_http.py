@@ -283,6 +283,10 @@ class DocsFilterTests(unittest.TestCase):
              "score": 0.6, "snippet": "x"}]
 
     def setUp(self):
+        # 2026-12-17: these tests state `contracts: all`; the default is `own` now, so the mode is named
+        p = mock.patch.dict(os.environ, {"KI_CONTRACTS": "all"})
+        p.start()
+        self.addCleanup(p.stop)
         for name, value in (("PROJECTS", {"api": [], "web": []}), ("DOC_PROJECTS", {"api", "web"}),
                             ("HOME_PROJECTS", [])):
             p = mock.patch.object(ki_core, name, value)
@@ -427,8 +431,10 @@ class ContractTests(unittest.TestCase):
                 ki_core.call_tool("contracts_search", {"query": "x"})
 
     def test_no_project_filter(self):
-        # A web-only caller sees the admin call site too: contracts are for every caller.
-        with mock.patch.object(contracts, "CONTRACTS", self.path), \
+        # With `contracts: all` a web-only caller sees the admin call site too (2026-12-17: the default
+        # is `own`, so the mode is named).
+        with mock.patch.dict(os.environ, {"KI_CONTRACTS": "all"}), \
+                mock.patch.object(contracts, "CONTRACTS", self.path), \
                 mock.patch.object(contracts, "CONNECTIONS", os.path.join(self.tmp.name, "n.json")):
             out = ki_core.call_tool("contracts_search", {"query": "users.store"}, {"web"})
         self.assertIn("admin app/b.vue:L7", out)

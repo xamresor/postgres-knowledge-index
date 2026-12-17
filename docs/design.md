@@ -367,8 +367,10 @@ Not aspirations — these are the properties the code already has, kept explicit
   and the installed plugins. `/admin/settings` switches them and edits the settings of `bin/settings.py`
   (`<config>/settings.json`, an env variable wins). The first setting is `contracts`: `all` (contracts
   open to every user, as before) or `own` (only the contracts that touch an allowed project, the other
-  side cut to the bare endpoint). Decision: `all` stays the default, because the contracts are the
-  interfaces a team shares; a server whose projects belong to different teams switches to `own`.
+  side cut to the bare endpoint). Decision of 2026-11-23: `all` stays the default, because the contracts
+  are the interfaces a team shares. Changed 2026-12-17: the default is `own`. A security review showed that
+  under `all` a user limited to one project reads the routes and controller names of every other one; a
+  server whose projects belong to one team switches to `all`.
 - [ ] **Golden-set questions from the team's real use.** The current set was written by the author.
   Ten or so questions that developers really asked, each with the expected answer, show where the KI
   misses in daily work. The Questions page that collected them was removed (2026-11-28); a set can be written

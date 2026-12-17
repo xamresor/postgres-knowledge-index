@@ -682,13 +682,15 @@ class Indexers(unittest.TestCase):
     def test_the_tokens_of_the_code_hosts_do_not_reach_the_indexer(self):
         # An indexer is a third-party tool reading the project's code; it needs no code-host token.
         # only the variables in question: a failing assertion must not print the whole environment
+        # 2026-12-17: nor any variable of the KI itself (the database URL) or of a database.
         self.tool("scip-typescript", 'echo "gh=$KI_GITHUB_TOKEN gl=$KI_GITLAB_TOKEN acme=$KI_ACME_TOKEN '
-                  f'keep=$KI_KEEP_ME" > {self.log}\ncp {self.fx} index.scip\n')
+                  f'db=$KI_DATABASE_URL pg=$PGPASSWORD keep=$KEEP_ME" > {self.log}\ncp {self.fx} index.scip\n')
         self.run_main(KI_GITHUB_TOKEN="tok-gh-1", KI_GITLAB_TOKEN="tok-gl-2", KI_ACME_TOKEN="tok-acme-3",
-                      KI_TOKEN_VARS="KI_ACME_TOKEN", KI_KEEP_ME="yes")
+                      KI_TOKEN_VARS="KI_ACME_TOKEN", KI_DATABASE_URL="postgresql://u:p@h/d", PGPASSWORD="p",
+                      KEEP_ME="yes")
         with open(self.log) as f:
             env = f.read()
-        self.assertEqual(env.strip(), "gh= gl= acme= keep=yes")
+        self.assertEqual(env.strip(), "gh= gl= acme= db= pg= keep=yes")
 
     def test_a_tsconfig_in_a_code_folder_becomes_the_project_argument(self):
         os.rename(os.path.join(self.root, "tsconfig.json"), os.path.join(self.code, "tsconfig.json"))

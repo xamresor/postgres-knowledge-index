@@ -77,7 +77,7 @@ the full list. Each one goes only where you point it, or only when a person asks
 | Code hosts | GitHub, GitLab, Bitbucket, Gitea that you name in `[[source]]` and `git` projects | `ki sync` and each refresh | a read-only token in a header; git fetches |
 | SMTP | `KI_SMTP_HOST` (your mail server) | invites and password resets of `contrib/users` | the mail to that person |
 | Feedback | `https://admin.sereda.lv/ki/feedback` (ours), or `KI_FEEDBACK_URL` | only when a person presses Send on the Feedback page of `/admin` | the message, an optional contact, the KI version. `KI_FEEDBACK_URL=off` removes the page |
-| `ki vendor` | `unpkg.com` (vis-network 10.1.0) | only when you run `ki vendor` | nothing of yours; a download of the dashboard's graph library |
+| `ki vendor` | `unpkg.com` (vis-network 10.1.0) | only when you run `ki vendor` | nothing of yours; a download of the dashboard's graph library, installed only when its sha256 is the pinned one |
 | `ki-review` (add-on `review`) | your KI server, and the Bitbucket API | when your CI runs it | the diff to KI; the review comment to the pull request |
 | Install check (`bin/admin.py`) | the KI server named in your local agent config | when you run the check | one `version` call |
 
@@ -107,7 +107,33 @@ that work once). Details: [the shared server](server.md).
 
 **Per-project access.** Each person sees only the projects their grant names. Graph tools run on a filtered copy
 of the graph; doc hits are checked by path. Who sees the contracts between services is a setting
-([`contracts`](server.md#who-sees-the-contracts)).
+([`contracts`](server.md#who-sees-the-contracts)). Its default is `own`: a person sees a route of another
+project only when one of their projects calls it, and then only its method and URI. With `all`, every signed-in
+person reads the routes, controller names, middleware and contract docs of every project.
+
+**Secret files and secrets in text.** Files with the name of a key, a credential store or a data dump are not
+indexed and not read, in code folders and in docs folders (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `.npmrc`,
+`*.sql`, `secrets.*`, `credentials.*` and the rest of the list in [configuration](configuration.md)). Every
+answer then passes one filter that replaces private-key blocks and well-known token formats with
+`[redacted: looks like a secret]`. Both go by name and by form. A password written as a plain word in a source
+file, or a key in a file with an ordinary name read from its middle, still comes back: scan your repositories
+for secrets before you index them, and list the code folders (`app`, `routes`, `config`) rather than the
+repository root.
+
+**Text of the indexed projects is data.** KI removes invisible characters from every answer and marks a quoted
+line that imitates one of its own lines ([tools](tools.md#what-the-agent-gets)). It does not judge the visible
+text: an instruction written in a comment or a document comes back as it was written.
+
+**The build does not run your code.** Route tables are read from the route files. `KI_ROUTES=artisan` runs
+`php artisan route:list` instead, as the KI's user, with an emptied environment: use it only for code you trust.
+The SCIP indexers of the `scip` add-on are third-party tools that may run package scripts of the project; they
+get an environment without the code-host tokens, without any `KI_*` variable and without database variables,
+but they run as the KI's user and can read what that user can read.
+
+**git in indexed folders.** The git commands behind `provenance` and `file_info` run with
+`safe.bareRepository=explicit`, `core.fsmonitor=false` and `core.hooksPath=/dev/null`, so a committed folder
+shaped like a repository cannot make git run a program. The user's own git config stays in use (signature
+checks and `safe.directory` need it).
 
 **No-source mode.** For a user, or for the whole server (`KI_NO_SOURCE=1`): no `code_read`, no `code_grep`, no
 function bodies. The graph, routes and docs still answer. Use it for people who should understand the system but
@@ -124,8 +150,17 @@ These are brakes, not a wall. A user who may read a project can read it slowly.
 **Admin pages.** Only for named admins. Session cookie HttpOnly and SameSite=Strict, a CSRF token on every form,
 15 minutes idle and 8 hours at most. A strict Content-Security-Policy; no third-party scripts.
 
-**The `run_code` sandbox** (add-on `code-mode`): an agent's script runs in QuickJS (WebAssembly) with no network,
-no files and no child processes. It can only call the KI tools with the caller's own rights.
+**The `run_code` sandbox** (add-on `code-mode`): an agent's script runs in QuickJS (WebAssembly). Inside it
+there is no network, no file and no process: only the KI tools, with the caller's own rights. That is the first
+wall. The second wall is the Node process around it, for the case that the first one breaks:
+
+| | Enforced by |
+|---|---|
+| no file outside the sandbox folder, no writes, no child process, no worker | Node's permission model (`--permission`), always |
+| no network | Node's permission model, only on a Node that knows `--allow-net` (the server checks `node --help`). On an older Node the process is not cut off from the network: the server logs one warning, or refuses `run_code` with `KI_SANDBOX_STRICT=1`. The sandbox service in a container without network ([Docker](docker.md#the-sandbox-container-code-mode)) closes it on any Node |
+| CPU time, open files | `RLIMIT_CPU`, `RLIMIT_NOFILE` |
+| memory | 64 MB inside QuickJS; `RLIMIT_DATA` of `KI_RUN_DATA_MB` (2048) on the Node process. No address-space limit: Node does not start reliably under one |
+| an environment without secrets | the process gets `PATH` only |
 
 ## Audit
 

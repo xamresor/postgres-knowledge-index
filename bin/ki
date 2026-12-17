@@ -468,8 +468,8 @@ prepare_git() {
   local creds
   creds="$("$PY" "$KI/bin/sync_sources.py" git-env "$CFG")" || exit 1
   eval "$creds"
-  # The token variables, for the steps that run code of the indexed projects (php artisan, the SCIP
-  # indexers in addons/scip/link_scip.py): they get an environment without them.
+  # The token variables, for the SCIP indexers (addons/scip/link_scip.py), which read the indexed
+  # projects with third-party tools: they get an environment without them (and without any KI_* variable).
   KI_TOKEN_VARS="$("$PY" "$KI/bin/sync_sources.py" token-vars "$CFG" 2>/dev/null)" || KI_TOKEN_VARS=""
   export KI_TOKEN_VARS
   while IFS='|' read -r name code docs routes calls serves git branch gout; do
@@ -628,12 +628,14 @@ ki_coverage() {
   "$PY" "$KI/bin/lang_coverage.py" "${specs[@]}"
 }
 
-# `env` without the code-host token variables (KI_TOKEN_VARS, set in prepare_git; the defaults when unset):
-# for a command that runs the indexed project's own code. $@: env's arguments.
-without_tokens() {
-  local v unset=()
-  for v in ${KI_TOKEN_VARS:-KI_GITHUB_TOKEN KI_GITLAB_TOKEN KI_BITBUCKET_TOKEN KI_GITEA_TOKEN}; do unset+=(-u "$v"); done
-  env "${unset[@]}" "$@"
+# Run a command of the indexed project's own code (php artisan). $1: the folder to run in; the rest:
+# NAME=value pairs and the command, as `env` takes them.
+# 2026-12-17: an empty environment plus what a program needs to start, not "this one without the tokens".
+# A commit to the indexed repo runs here as the KI's user: it must not find KI_DATABASE_URL, the webhook
+# headers, the code-host tokens or any other secret of the server in its environment.
+project_env() {
+  local dir="$1"; shift
+  env -i -C "$dir" PATH="$PATH" HOME="${HOME:-/}" LANG="${LANG:-C.UTF-8}" ${TMPDIR:+TMPDIR="$TMPDIR"} "$@"
 }
 
 # Does `routes` name a file to read (a route table, an OpenAPI spec) rather than a Laravel app folder?
@@ -709,15 +711,18 @@ build_graph() {
       # Both ways must give a JSON list: a PHP notice on stdout must not replace the last good table.
       # A ready table must be a regular file of at most 64 MB: a pipe or a device would hang the build
       # while it holds the build lock, and a huge file would fill the disk.
-      # KI_ROUTES=static: never run the indexed app (code you must not run, a server without PHP): the route
-      # files are read instead (bin/code-routes). When artisan fails, the same reading is the fallback. A
-      # folder without `artisan` (a Go or Python app) is always read from its source.
+      # The route files are read from the source (bin/code-routes) unless KI_ROUTES=artisan asks to run the
+      # indexed app. 2026-12-17: reading is the default; before, the build ran `php artisan route:list`
+      # whenever the folder had an `artisan`, so every commit to an indexed repo ran as the KI's user.
+      # KI_ROUTES=static (the old opt-out) and no value both mean reading. With KI_ROUTES=artisan the app
+      # runs in an emptied environment (project_env), and when it fails the same reading is the fallback.
+      # A folder without `artisan` (a Go or Python app) is always read from its source.
       local static=""
-      if [ -z "$rfile" ] && { [ "${KI_ROUTES:-}" = "static" ] || [ ! -f "$routes/artisan" ]; }; then
+      if [ -z "$rfile" ] && { [ "${KI_ROUTES:-}" != "artisan" ] || [ ! -f "$routes/artisan" ]; }; then
         how="reading the routes from the source"; static=1
       fi
       if { { [ -n "$rfile" ] && read_route_table "$rfile" "$KI_DATA/routes.$name.json.new"; } \
-             || { [ -z "$rfile" ] && [ -z "$static" ] && without_tokens -C "$routes" LOG_CHANNEL=null php artisan route:list --json >"$KI_DATA/routes.$name.json.new" 2>/dev/null \
+             || { [ -z "$rfile" ] && [ -z "$static" ] && project_env "$routes" LOG_CHANNEL=null php artisan route:list --json >"$KI_DATA/routes.$name.json.new" 2>/dev/null \
                   && "$PY" -c 'import json,sys; assert isinstance(json.load(open(sys.argv[1])), list)' "$KI_DATA/routes.$name.json.new" 2>/dev/null; } \
              || { [ -z "$rfile" ] && [ -d "$routes" ] && "$PY" "$KI/bin/code-routes" "$routes" >"$KI_DATA/routes.$name.json.new" 2>/dev/null \
                   && { [ -n "$static" ] || echo "  [$name] php artisan route:list failed: the route files were read instead" >&2; }; }; } \
@@ -1006,10 +1011,26 @@ extract_patterns() {
   done
 }
 
+# The names of secret files (bin/project_files.py SECRET_NAMES and SECRET_GLOBS) as rsync excludes and as a
+# find expression, for the docs staging. 2026-12-17: `docs/secrets.md` or `docs/credentials.txt` was indexed
+# like any document. Set by secret_patterns, at the start of build_docs.
+SECRET_RSYNC=()
+SECRET_FIND=()
+secret_patterns() {
+  local g
+  SECRET_RSYNC=(); SECRET_FIND=()
+  while IFS= read -r g; do
+    [ -n "$g" ] || continue
+    SECRET_RSYNC+=("--exclude=$g")
+    SECRET_FIND+=(-not -name "$g" -not -path "*/$g/*")
+  done < <("$PY" "$KI/bin/project_files.py" secret-globs)
+}
+
 build_docs() {
   require_cfg
   step "Indexing docs into the collections '$COLLECTION-<project>'"
   extract_patterns
+  secret_patterns
   mkdir -p "$CACHE"
   [ -n "${KI_DATABASE_URL:-}" ] || [ -d "$KI/.qmd" ] || qmd init >/dev/null 2>&1 || true
   # Every project's docs are handed to the doc index from $DOCS_STAGE/<project>/ (one collection each,
@@ -1050,7 +1071,7 @@ build_docs() {
     # on every build, and it is expected, so that line is dropped.
     { rsync -a --chmod=u+rwX --delete --prune-empty-dirs --safe-links "${EXTRACTED_PROTECT[@]}" \
       --filter='P /ki-in-code/***' --filter='P /ki-map/***' \
-      --exclude='node_modules/' --exclude='.git/' --exclude='vendor/' \
+      --exclude='node_modules/' --exclude='.git/' --exclude='vendor/' "${SECRET_RSYNC[@]}" \
       --include='*/' --include='*.md' --exclude='*' \
       "$docs/" "$DOCS_STAGE/$name/" 2>/dev/null || true; } | { grep -v '^cannot delete non-empty directory: ' || true; }
     # Non-markdown documents (PDF, docx, scans, text files) are extracted into the same staged tree, so the doc
@@ -1065,7 +1086,7 @@ build_docs() {
       # extracts of the unreadable folder stay until it can be read again.
       local find_rc=0 list prune=--prune
       list="$(mktemp)"
-      find "$docs" -type f \( "${EXTRACTED_FIND[@]}" \) \
+      find "$docs" -type f \( "${EXTRACTED_FIND[@]}" \) "${SECRET_FIND[@]}" \
         -not -path '*/node_modules/*' -not -path '*/.git/*' -not -path '*/vendor/*' -print0 \
         >"$list" 2>/dev/null || find_rc=$?
       if [ "$find_rc" -ne 0 ]; then
@@ -1107,7 +1128,7 @@ build_docs() {
         local list; list="$(mktemp)"
         find "$c" \( -name node_modules -o -name vendor -o -name .git -o -name dist -o -name build \) -prune -o \
           -type f \( -iname '*.md' -o -iname '*.pdf' -o -iname '*.docx' -o -iname '*.odt' -o -iname '*.rtf' \
-          -o -iname '*.rst' -o -iname '*.adoc' \) -print0 2>/dev/null >"$list" || true
+          -o -iname '*.rst' -o -iname '*.adoc' \) "${SECRET_FIND[@]}" -print0 2>/dev/null >"$list" || true
         if [ -s "$list" ]; then
           mkdir -p "$dest"
           local md other
@@ -1516,8 +1537,21 @@ case "${1:-build}" in
   vendor) "$PY" -c "import sys; sys.path.insert(0,'$KI/bin'); import paths; print(paths.stage_web())" >/dev/null
           W="$KI_WEB"; mkdir -p "$W/vendor"
           # Pinned to the version that web/ is tested with; an unpinned URL changes under us.
-          curl -fsSL https://unpkg.com/vis-network@10.1.0/standalone/umd/vis-network.min.js \
-            -o "$W/vendor/vis-network.min.js" &&
+          # 2026-12-17: and to the sha256 of that file. The script runs on the dashboard's own origin,
+          # which may call the API: a file changed on the CDN or on the way must not be installed.
+          # KI_VENDOR_SHA256 (the file's hash, lower-case hex) is for tests and for a new version.
+          vsum="${KI_VENDOR_SHA256:-fd730e304a5b877a937a896be9536e7974dc473d8ac87fa66644bce52cb5f8e4}"
+          vtmp="$(mktemp "$W/vendor/.vis-network.XXXXXX")"
+          if ! curl -fsSL "${KI_VENDOR_URL:-https://unpkg.com/vis-network@10.1.0/standalone/umd/vis-network.min.js}" -o "$vtmp"; then
+            rm -f "$vtmp"; echo "error: the renderer could not be downloaded" >&2; exit 1
+          fi
+          vgot="$(sha256sum "$vtmp" | cut -d' ' -f1)"
+          if [ "$vgot" != "$vsum" ]; then
+            rm -f "$vtmp"
+            echo "error: the downloaded renderer is not the pinned file (sha256 $vgot, expected $vsum): not installed" >&2
+            exit 1
+          fi
+          chmod 644 "$vtmp" && mv -f "$vtmp" "$W/vendor/vis-network.min.js" &&
             echo "vendored $W/vendor/vis-network.min.js — the dashboard now works offline" ;;
   open)   W="$KI_WEB"; [ -f "$W/index.html" ] || "$PY" -c "import sys;sys.path.insert(0,'$KI/bin');import paths;paths.stage_web()"
           xdg-open "$W/index.html" 2>/dev/null || echo "open $W/index.html" ;;

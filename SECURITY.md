@@ -11,8 +11,8 @@ KI is at `0.x`. Security fixes go into the latest minor release only. Upgrade to
 
 | Version | Security fixes |
 |---|---|
-| 0.20.x (latest) | yes |
-| older than 0.20 | no |
+| 0.21.x (latest) | yes |
+| older than 0.21 | no |
 
 The Docker image `ghcr.io/xamresor/postgres-knowledge-index` gets the fix in the next tagged release. The
 `:latest` tag follows `main` and may get it earlier.

@@ -14,6 +14,62 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+## [0.21.0] — 2026-12-18
+
+A security release. The review of 2026-12-17 changes three defaults (see "Changed").
+
+### Security
+- **The build no longer runs the indexed app.** A Laravel app's routes are read from its `routes/*.php` files.
+  Before, the build ran `php artisan route:list` whenever the folder had an `artisan`, so a commit to an indexed
+  repository ran as the KI's user with the server's environment. `KI_ROUTES=artisan` asks for the old way; the
+  app then gets an emptied environment (`PATH`, `HOME`, `LANG`, `TMPDIR`). The SCIP indexers get no `KI_*` and
+  no database variable.
+- **Key and credential files are left out by name**, in code folders and in docs folders: `*.pem`, `*.key`,
+  `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `.npmrc`, `.pypirc`, `.netrc`,
+  `.htpasswd`, `.git-credentials`, `*.tfvars`, `*.tfstate*`, `*.kdbx`, `*.sql`, `*.sqlite`, `*.dump`,
+  `docker-compose.override.yml`, `secrets.*`, `credentials.*` (`bin/project_files.py`).
+- **`code_read` and `file_info` read a file at the top of a code folder that the build leaves out.** The filter
+  never tested the first part of the path: `api:storage/logs/laravel.log`, `api:vendor/...` and `api:tests/...`
+  were readable although the build, `code_grep` and the docs said they were not. Fixed.
+- **Secrets in answers are redacted.** Every tool answer passes one filter: a PEM private-key block and the
+  well-known token formats (AWS, GitHub, Slack, `sk-...`, Stripe live, Google, a JWT after a credential name)
+  become `[redacted: looks like a secret]`. By form only, no guessing (`ki_core.redact_secrets`).
+- **Invisible characters are removed from every answer** (zero-width, bidi controls, tag characters), and a
+  quoted line that imitates a line of the server (`[projects: ...]`, a page footer, a `batch` separator, a
+  section line of `search`) gets `| ` in front (`ki_core.strip_invisible`, `_inert`).
+- **Provenance of a later page comes from the cursor, never from the text.** The sources the tools reported
+  are kept with the cursor. Before, a later page read its sources from its text, where a line of a document
+  shaped like `api:app/X.php:10:` became a source with that file's git facts. A cursor without a kept report
+  gives `coverage: "none"` and no source.
+- **git in indexed folders** runs with `safe.bareRepository=explicit`, `core.fsmonitor=false`,
+  `core.hooksPath=/dev/null`, and `git blame` with `--no-textconv`. Before, a committed folder shaped like a
+  bare repository made `file_info` and `provenance: "git"` run the program its `config` named (a test shows it).
+- **`run_code`**: the Node process gets a memory limit (`RLIMIT_DATA`, `KI_RUN_DATA_MB`, 2048). The server now
+  checks whether its Node closes the network under `--permission` (a Node with `--allow-net`), logs a warning
+  when it does not, and refuses with `KI_SANDBOX_STRICT=1`. The docs said "no network" without that condition.
+- **`ki-api` refuses a request body over 1 MB** (413), as `ki-http` does.
+- **`ki vendor` installs the renderer only when its sha256 is the pinned one**; the CDN fallback of the
+  dashboard carries the same file's `integrity` hash.
+- **`with_source_lines`** (ki-mcp) reads a file only inside its code folder and never one the tools hide.
+
+### Changed
+- **Breaking: `contracts` is `own` by default** (it was `all`). A user limited to some projects no longer sees
+  the routes, controller names and contract docs of the others. `KI_CONTRACTS=all` or the Settings page
+  brings the old behaviour back. A value saved in `settings.json` or set in the environment stays as it is.
+- **Breaking: routes come from the route files** unless `KI_ROUTES=artisan` (see above). Routes built in loops
+  or from config are not found by reading; a server that needs them sets `KI_ROUTES=artisan` or writes a
+  route table (`KI_ROUTES_DIR`).
+- **Breaking: `*.sql`, `secrets.*`, `credentials.*` and the other names above leave the index** at the next
+  build, also when they hold ordinary code (a `credentials.ts` module, raw SQL migrations).
+- **`code_read` answers with `project:path:first-last`**, not with the path on the server. A user of the
+  shared server gets `File: project:folder/path` under a doc hit; a local server still gets the path on disk.
+- **`coverage` of provenance**: a later page has the coverage of its answer; the new value `none` replaces
+  `code-sites` for a page without a kept report.
+
+### Fixed
+- **`code_grep` without ripgrep** said "some files could not be read" at random: the server killed `grep`
+  after its output had ended and read the exit code of the kill.
+
 ### Added
 - **A ready call per tool on the Tools page.** Each form starts with a call that runs as it is on a typical
   web project (`admin.TOOL_EXAMPLES`); `docs_get` names the README of the first project of the server. A test
