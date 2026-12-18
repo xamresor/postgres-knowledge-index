@@ -202,7 +202,11 @@ class _Tools(PgCase):
             except ki_core.ToolError as e:
                 out = f"ToolError: {e}"
             return re.sub(r'cursor: "c_[A-Za-z0-9_-]+"', 'cursor: "c_*"', out)
-        with mock.patch.object(access, "contracts_open", lambda: True):
+        # Held fixed in the environment too (2026-12-18): the Postgres side answers from a worker PROCESS,
+        # which a patch of this process does not reach. While the default was `all` the two agreed by luck;
+        # with the default `own` (0.21.0) the worker hid what the file side showed.
+        with mock.patch.object(access, "contracts_open", lambda: True), \
+                mock.patch.dict(os.environ, {"KI_CONTRACTS": "all"}):
             with self.file_mode():
                 want = call()
             return want, call()

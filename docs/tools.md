@@ -106,7 +106,7 @@ A few rules that hold for every tool:
     `[run_code: ...]`. The server's own lines start at the first column; a line that starts with `| [` is text
     of a document or a file.
 - **`code_grep` and `code_read`** never show `.env*` files, `bootstrap/cache/`, or a file with the name of a
-  key, a credential store or a data dump (`*.pem`, `id_rsa*`, `.npmrc`, `*.sql`, ...: the list under `code` in
+  key, a credential store or a data dump (`*.pem`, `id_rsa*`, `.npmrc`, `*dump*.sql`, ...: the list under `code` in
   [configuration](configuration.md)). `code_read` answers with `project:path:first-last` on its first line,
   not with a folder of the server, and takes a path as
   the other tools print it (`project:path`, or a full path on the server, with `:line` if you like) and reads

@@ -26,8 +26,11 @@ A security release. The review of 2026-12-17 changes three defaults (see "Change
   no database variable.
 - **Key and credential files are left out by name**, in code folders and in docs folders: `*.pem`, `*.key`,
   `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `.npmrc`, `.pypirc`, `.netrc`,
-  `.htpasswd`, `.git-credentials`, `*.tfvars`, `*.tfstate*`, `*.kdbx`, `*.sql`, `*.sqlite`, `*.dump`,
-  `docker-compose.override.yml`, `secrets.*`, `credentials.*` (`bin/project_files.py`).
+  `.htpasswd`, `.git-credentials`, `*.tfvars`, `*.tfstate*`, `*.kdbx`, `*.sqlite`, `*.dump`,
+  dumps named as dumps (`*dump*.sql`, `*backup*.sql`, `*.sql.gz`), `docker-compose.override.yml`, `secrets.*`,
+  and credentials files that are data (`credentials.json`, `.yml`, `.txt`, `*.enc`, …) (`bin/project_files.py`).
+  Narrowed on 2026-12-18 before the tag: the first list had `*.sql` and `credentials.*`, which took schema
+  files, raw SQL migrations and modules such as `credentials.ts` out of a code index.
 - **`code_read` and `file_info` read a file at the top of a code folder that the build leaves out.** The filter
   never tested the first part of the path: `api:storage/logs/laravel.log`, `api:vendor/...` and `api:tests/...`
   were readable although the build, `code_grep` and the docs said they were not. Fixed.
@@ -59,8 +62,8 @@ A security release. The review of 2026-12-17 changes three defaults (see "Change
 - **Breaking: routes come from the route files** unless `KI_ROUTES=artisan` (see above). Routes built in loops
   or from config are not found by reading; a server that needs them sets `KI_ROUTES=artisan` or writes a
   route table (`KI_ROUTES_DIR`).
-- **Breaking: `*.sql`, `secrets.*`, `credentials.*` and the other names above leave the index** at the next
-  build, also when they hold ordinary code (a `credentials.ts` module, raw SQL migrations).
+- **Breaking: the names above leave the index** at the next build. Ordinary code stays: a `credentials.ts`
+  module and raw SQL migrations are still indexed; a file named `secrets.*` is not.
 - **`code_read` answers with `project:path:first-last`**, not with the path on the server. A user of the
   shared server gets `File: project:folder/path` under a doc hit; a local server still gets the path on disk.
 - **`coverage` of provenance**: a later page has the coverage of its answer; the new value `none` replaces

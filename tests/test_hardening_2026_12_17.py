@@ -117,6 +117,11 @@ class SecretFilesAreLeftOut(unittest.TestCase):
     def test_the_docs_filter_takes_secrets_and_keeps_documents(self):
         self.assertTrue(project_files.secret(["ops", "secrets.md"]))
         self.assertTrue(project_files.secret(["credentials.txt"]))
+        # narrowed 2026-12-18: code that merely has such a name stays in a code index
+        self.assertFalse(project_files.secret(["src", "auth", "credentials.ts"]))
+        self.assertFalse(project_files.secret(["database", "schema.sql"]))
+        self.assertFalse(project_files.secret(["database", "migrations", "2026_01_01_users.sql"]))
+        self.assertTrue(project_files.secret(["backup", "prod-dump-2026.sql"]))
         self.assertTrue(project_files.secret(["dump.sql.md"[:8]]))          # dump.sql
         for rel in (["guide.pdf"], ["build", "notes.md"], ["public", "api.md"], [".env.example"]):
             self.assertFalse(project_files.secret(rel), rel)

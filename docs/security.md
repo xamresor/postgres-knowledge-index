@@ -113,7 +113,7 @@ person reads the routes, controller names, middleware and contract docs of every
 
 **Secret files and secrets in text.** Files with the name of a key, a credential store or a data dump are not
 indexed and not read, in code folders and in docs folders (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `.npmrc`,
-`*.sql`, `secrets.*`, `credentials.*` and the rest of the list in [configuration](configuration.md)). Every
+`*dump*.sql`, `secrets.*`, `credentials.json` and the rest of the list in [configuration](configuration.md)). Every
 answer then passes one filter that replaces private-key blocks and well-known token formats with
 `[redacted: looks like a secret]`. Both go by name and by form. A password written as a plain word in a source
 file, or a key in a file with an ordinary name read from its middle, still comes back: scan your repositories

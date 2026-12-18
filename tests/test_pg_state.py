@@ -276,12 +276,12 @@ class SettingsStore(InSchema, unittest.TestCase):
         self.assertNotEqual(settings.generation(), again)
 
     def test_another_process_changes_a_setting_without_a_restart(self):
-        self.assertEqual(settings.get("contracts"), "all")
+        self.assertEqual(settings.get("contracts"), "own")   # the default since 0.21.0
         with pg_state.session() as db:                  # what a second server would do
-            db.execute("INSERT INTO settings VALUES ('contracts', 'own')")
+            db.execute("INSERT INTO settings VALUES ('contracts', 'all')")
             pg_state.bump(db, "settings")
         with mock.patch.object(settings, "PG_TTL", 0):
-            self.assertEqual(settings.get("contracts"), "own")
+            self.assertEqual(settings.get("contracts"), "all")
 
     def test_the_env_wins_and_locks(self):
         with mock.patch.dict(os.environ, {"KI_CONTRACTS": "own"}):

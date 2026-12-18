@@ -57,8 +57,14 @@ SECRET_NAMES = frozenset({
 })
 SECRET_GLOBS = (
     ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "id_rsa*", "id_ed25519*",
-    "id_ecdsa*", "*.tfvars", "*.tfstate*", "*.kdbx", "*.sql", "*.sqlite", "*.dump", "secrets.*",
-    "credentials.*",
+    "id_ecdsa*", "*.tfvars", "*.tfstate*", "*.kdbx", "*.sqlite", "*.dump",
+    "secrets.*",
+    # Dumps and data files, not code (narrowed 2026-12-18, one day after the list was written): `*.sql` took
+    # schema and migration files out of a CODE index, and `credentials.*` hid source files such as
+    # `credentials.ts`. A dump is named as one; a credentials file is data, by its extension.
+    "*dump*.sql", "*backup*.sql", "*.sql.gz", "*.sql.zip",
+    "credentials.json", "credentials.yml", "credentials.yaml", "credentials.xml", "credentials.csv",
+    "credentials.txt", "credentials.md", "credentials.ini", "credentials.toml", "credentials.env", "credentials.*.enc",
 )
 EXCLUDE_NAMES = frozenset({
     ".git", "vendor", "node_modules", "storage", "public", "dist", "build", ".next", ".nuxt",
