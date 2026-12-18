@@ -24,6 +24,10 @@ A security release. The review of 2026-12-17 changes three defaults (see "Change
   repository ran as the KI's user with the server's environment. `KI_ROUTES=artisan` asks for the old way; the
   app then gets an emptied environment (`PATH`, `HOME`, `LANG`, `TMPDIR`). The SCIP indexers get no `KI_*` and
   no database variable.
+- **A caller that floods the server waits.** `KI_CALL_LIMIT` (600 a minute): per signed-in user in `ki-http`,
+  per client address in `ki-api --token`; 429 with `Retry-After`. Before, there was no limit on tool calls.
+- **The build's own git calls run no program of a repository** (`bin/ki`, `bin/ki-refresh`): one shell function
+  adds the three settings the tools already had.
 - **Key and credential files are left out by name**, in code folders and in docs folders: `*.pem`, `*.key`,
   `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `.npmrc`, `.pypirc`, `.netrc`,
   `.htpasswd`, `.git-credentials`, `*.tfvars`, `*.tfstate*`, `*.kdbx`, `*.sqlite`, `*.dump`,

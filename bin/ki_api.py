@@ -167,7 +167,13 @@ def _json_body(raw: bytes) -> dict:
 
 
 def make_handler(host: str, token: str | None):
+    # With a token the server is open to other machines: one address that floods it waits. Without one it
+    # answers only this machine, and the person at it is not limited.
+    limit = admin.call_throttle() if token else None
+
     class Handler(BaseHTTPRequestHandler):
+        call_limit = limit
+
         server_version = f"ki-api/{ki_core.VERSION}"
         timeout = 60   # a silent connection closes: it does not hold a thread for ever
 
@@ -328,6 +334,17 @@ def make_handler(host: str, token: str | None):
                     return
                 if not authorized(host, token, self.headers.get("Authorization")):
                     raise ApiError(401, "missing or invalid token")
+                wait = limit.hit(self.client_address[0]) if limit else None
+                if wait is not None:
+                    self.close_connection = True
+                    self.send_response(429)
+                    body = json.dumps({"error": f"too many requests: try again in {wait} s"}).encode()
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Retry-After", str(wait))
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 # 2026-12-17: a body limit, as ki-http has. Before, a request could send any amount and the
                 # server read all of it into memory.
                 try:

@@ -579,6 +579,7 @@ class Handler(BaseHTTPRequestHandler):
     logins = admin.Logins()
     login_limit = admin.login_throttle()
     register_limit = admin.register_throttle()
+    call_limit = admin.call_throttle()
     authorize_limit = admin.Throttle(int(os.environ.get("KI_OAUTH_AUTHORIZE_LIMIT", "60")), 0, 300)
     oauth: "oauth.Server | None" = None
     hook_env: dict = {}   # KI_LOGIN_URL, KI_HOOK_HEADERS for the admin sign-in: there also with KI_OAUTH=off
@@ -1389,6 +1390,11 @@ class Handler(BaseHTTPRequestHandler):
             if e.status == 401 and AUTH_HINT:
                 body["hint"] = AUTH_HINT
             self._send(e.status, body, extra)
+            return
+        wait = self.call_limit.hit(ident.name)   # per signed-in user, not per address: users share a proxy
+        if wait is not None:
+            self._send(429, {"error": "too_many_requests", "message": f"too many requests: try again in {wait} s"},
+                       {"Retry-After": str(wait)})
             return
         try:
             length = int(self.headers.get("Content-Length") or 0)

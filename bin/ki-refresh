@@ -30,6 +30,9 @@
 #   tables build_log and state_kv) instead of refresh.log and heads.txt. A refresh line that cannot be
 #   written goes to refresh.log. A tick that cannot read the heads (the database is down) builds nothing.
 set -euo pipefail
+# Every git call of this script goes through this function: no program that a repository's own config or
+# hooks folder names is run (the same three settings as the tools: ki_core.GIT_SAFE). 2026-12-18.
+git() { command git -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
 # The old KB_* names still work: a KB_X that is set, with KI_X not set, becomes KI_X (bin/ki_env.py does the same in Python).
 for _v in $(compgen -e KB_ || true); do _n="KI_${_v#KB_}"; [ -n "${!_n+x}" ] || export "$_n=${!_v}"; done
 

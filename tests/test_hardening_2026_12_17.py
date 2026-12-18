@@ -347,6 +347,83 @@ class ApiBodyLimit(unittest.TestCase):
         conn.close()
 
 
+class CallLimit(unittest.TestCase):
+    """2026-12-18: a caller that floods the server waits; the others go on."""
+
+    def test_one_caller_is_limited_and_another_is_not(self):
+        import admin
+        with mock.patch.dict(os.environ, {"KI_CALL_LIMIT": "3"}):
+            limit = admin.call_throttle()
+        self.assertEqual([limit.hit("anna") for _ in range(4)][:3], [None, None, None])
+        self.assertIsInstance(limit.hit("anna"), int)
+        self.assertIsNone(limit.hit("boris"))
+        with mock.patch.dict(os.environ, {"KI_CALL_LIMIT": "0"}):
+            off = admin.call_throttle()
+        self.assertTrue(all(off.hit("anna") is None for _ in range(50)))
+
+    def test_the_api_with_a_token_answers_429_and_says_how_long_to_wait(self):
+        import http.client
+        import ki_api
+        import mcp_rpc
+        with mock.patch.dict(os.environ, {"KI_CALL_LIMIT": "2"}):
+            handler = ki_api.make_handler("0.0.0.0", "t" * 32)
+        srv = mcp_rpc.QuietServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        seen = []
+        for _ in range(3):
+            conn = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+            conn.request("GET", "/nothing-here", headers={"Authorization": "Bearer " + "t" * 32})
+            resp = conn.getresponse()
+            seen.append((resp.status, resp.getheader("Retry-After")))
+            resp.read()
+            conn.close()
+        self.assertNotEqual(seen[0][0], 429)
+        self.assertNotEqual(seen[1][0], 429)
+        self.assertEqual(seen[2][0], 429)
+        self.assertTrue(seen[2][1] and int(seen[2][1]) > 0)
+
+    def test_the_local_api_without_a_token_has_no_limit(self):
+        import ki_api
+        with mock.patch.dict(os.environ, {"KI_CALL_LIMIT": "1"}):
+            handler = ki_api.make_handler("127.0.0.1", None)
+        self.assertIsNone(handler.call_limit)
+
+
+class BuildGitRunsNoProgramOfARepository(unittest.TestCase):
+    """bin/ki and bin/ki-refresh call git on clones and on configured folders: the same three settings as
+    the tools (ki_core.GIT_SAFE), through one shell function, so no call can forget them."""
+
+    def test_both_scripts_wrap_git(self):
+        for name in ("ki", "ki-refresh"):
+            src = open(os.path.join(BIN, name), encoding="utf-8").read()
+            self.assertIn("git() { command git -c safe.bareRepository=explicit -c core.fsmonitor=false "
+                          "-c core.hooksPath=/dev/null \"$@\"; }", src, name)
+
+    def test_a_hook_of_the_folder_does_not_run(self):
+        if not shutil.which("git"):
+            self.skipTest("git is not installed")
+        top = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, top, True)
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+        run = lambda *a: subprocess.run(["git", "-C", top, *a], env=env, capture_output=True, text=True)
+        run("init", "-q")
+        open(os.path.join(top, "f"), "w").write("x")
+        run("add", "f"); run("commit", "-qm", "one")
+        mark = os.path.join(top, "ran")
+        hook = os.path.join(top, ".git", "hooks", "post-checkout")
+        open(hook, "w").write(f"#!/bin/sh\ntouch {mark}\n")
+        os.chmod(hook, 0o755)
+        wrap = ('git() { command git -c safe.bareRepository=explicit -c core.fsmonitor=false '
+                '-c core.hooksPath=/dev/null "$@"; }; ')
+        subprocess.run(["bash", "-c", wrap + f'git -C "{top}" checkout -q --force --detach HEAD'], env=env, check=True)
+        self.assertFalse(os.path.exists(mark), "the folder's hook ran")
+        subprocess.run(["bash", "-c", f'git -C "{top}" checkout -q --force --detach HEAD'], env=env, check=True)
+        self.assertTrue(os.path.exists(mark), "without the settings the hook runs: the test would prove nothing")
+
+
 class AnswersNameNoServerFolder(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

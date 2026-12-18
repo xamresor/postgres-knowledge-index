@@ -249,6 +249,13 @@ def login_throttle() -> Throttle:
                     _env_int("KI_LOGIN_WINDOW", 300))
 
 
+def call_throttle() -> Throttle:
+    """KI_CALL_LIMIT requests per caller (600) in a minute at /mcp and the tool routes: a signed-in user by
+    name, the token API by client address. One caller that floods waits (429 with Retry-After); the others
+    go on, so there is no cap over all callers. 0 = no limit."""
+    return Throttle(_env_int("KI_CALL_LIMIT", 600), 0, 60)
+
+
 def register_throttle() -> Throttle:
     """KI_OAUTH_REGISTER_LIMIT client registrations per address (20) per hour. Over
     KI_OAUTH_REGISTER_LIMIT_ALL of all addresses (2000) each address gets Throttle.BUSY_PER_IP. 0 = no limit."""

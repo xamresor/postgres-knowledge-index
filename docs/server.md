@@ -49,6 +49,7 @@ other 4xx refusal is 403, an unreachable webhook, a 5xx answer or a body of anot
 | `KI_AUTH_MAX_CHECKS` / `KI_AUTH_CHECK_WAIT` | `16` / `2` | permission webhook calls at once; one more waits this many seconds, then `503`. A malformed token gets `401` without a call |
 | `KI_LOGIN_TIMEOUT` | `30` | the timeout of the login webhook (sign-in pages, `ki-login`) |
 | `KI_HTTP_IDLE_TIMEOUT` | `60` | a connection that sends nothing for this long closes |
+| `KI_CALL_LIMIT` | `600` | requests one caller may make in a minute at `/mcp` and the tool routes: a signed-in user of `ki-http` by name, the token API (`ki-api --token`) by client address. Over it: 429 with `Retry-After`. No cap over all callers; each replica counts its own. `0` = no limit; the local servers without a token are not limited |
 | `KI_LOGIN_LIMIT` / `KI_LOGIN_LIMIT_ALL` / `KI_LOGIN_WINDOW` | `20` / `2000` / `300` | password attempts per client address in the window (seconds) at `/admin/login`, `/authorize` and `/local/login`; then `429`. While all addresses together pass `KI_LOGIN_LIMIT_ALL`, each address gets 5 attempts: a flood slows down, a person at a fresh address still signs in. A request of this machine counts under its address; only ki-http's own calls of its webhooks (in-process, or a secret header of the process) do not. `0` = no limit |
 | `KI_CONTRACT_EDGES` | `1` | `0` hides other repos' endpoints of `http_request` edges |
 | `KI_CONTRACTS` | `own` | who sees the contracts: `all` or `own`; set, it locks the value of the Settings page ([below](#who-sees-the-contracts)) |

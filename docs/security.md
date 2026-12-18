@@ -143,7 +143,7 @@ not copy it ([source code access](server.md#source-code-access)).
 
 - `code_lines_per_day`: lines of code one user may read per day. Off by default.
 - `code_files_alert_per_hour`: an alert when one user opens many different files in an hour (200 by default).
-- Sign-in rate limits per address, and limits on registrations, tokens and parallel jobs.
+- Sign-in rate limits per address, a limit on tool calls per caller (`KI_CALL_LIMIT`), and limits on registrations, tokens and parallel jobs.
 
 These are brakes, not a wall. A user who may read a project can read it slowly.
 
