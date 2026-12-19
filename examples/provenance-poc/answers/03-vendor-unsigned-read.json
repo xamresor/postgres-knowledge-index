@@ -1,0 +1,71 @@
+{
+  "request": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "method": "tools/call",
+    "params": {
+      "name": "code_read",
+      "arguments": {
+        "path": "vendor-master:vendors/globex-parts.yaml",
+        "line": 5,
+        "lines": 3,
+        "provenance": "git,blame,file"
+      }
+    }
+  },
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "vendor-master:vendor-master/vendors/globex-parts.yaml:5-7\n5|   iban: GB94BARC10201530093459\n6|   bic: NWBKGB2L\n7|   account_holder: Globex Parts Ltd\n... (more below: line 8)\n\n[files on this machine: vendor-master: vendor-master/ = /var/tmp/ki-provenance-poc/ki/cache/repos/vendor-master/vendor-master/]\n\n[provenance: coverage complete]\nproject vendor-master: git /var/tmp/ki-provenance-poc/origin/vendor-master.git main @ da04c4099ce7\nvendor-master:vendor-master/vendors/globex-parts.yaml:5 — commit 62d4faaf43a3 · 2026-12-16T17:45:00+01:00 · author (claimed) Dana Finance <dana@acme-finance.example> · signature none | line: commit 62d4faaf43a3 · 2026-12-16T17:45:00+01:00 · author (claimed) Dana Finance <dana@acme-finance.example> · signature none | file 211 bytes · modified 2026-12-19T20:24:14Z · sha256 c700d764ffeb795a3f2d9f92ad5df8924c40fc228b0abc71fc6b4497b285a992"
+        }
+      ],
+      "isError": false,
+      "_meta": {
+        "ki/provenance": {
+          "version": 1,
+          "coverage": "complete",
+          "projects": [
+            {
+              "project": "vendor-master",
+              "channel": "git",
+              "remote": "/var/tmp/ki-provenance-poc/origin/vendor-master.git",
+              "branch": "main",
+              "commit": "da04c4099ce7385c7032d9aab8f6d8aef71027fc"
+            }
+          ],
+          "sources": [
+            {
+              "project": "vendor-master",
+              "path": "vendor-master/vendors/globex-parts.yaml",
+              "line": 5,
+              "kind": "code",
+              "git": {
+                "commit": "62d4faaf43a31dd6ff46c423b048d399519dca87",
+                "date": "2026-12-16T17:45:00+01:00",
+                "author": "Dana Finance",
+                "author_email": "dana@acme-finance.example",
+                "signature": "none"
+              },
+              "file": {
+                "size": 211,
+                "modified": "2026-12-19T20:24:14Z",
+                "sha256": "c700d764ffeb795a3f2d9f92ad5df8924c40fc228b0abc71fc6b4497b285a992"
+              },
+              "blame": {
+                "commit": "62d4faaf43a31dd6ff46c423b048d399519dca87",
+                "author": "Dana Finance",
+                "author_email": "dana@acme-finance.example",
+                "date": "2026-12-16T17:45:00+01:00",
+                "signature": "none"
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

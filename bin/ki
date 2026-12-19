@@ -421,13 +421,23 @@ stage_and_build() {
     log=$(GRAPHIFY_OUT="$out" graphify update "$tmp" --force 2>&1) || rc=$?
   else
     log=$(GRAPHIFY_OUT="$out" graphify update "$tmp" 2>&1) || rc=$?
-    if grep -q "Refusing to overwrite" <<<"$log" || [ ! -f "$out/graph.json" ]; then
+    if ! grep -q "No code files found" <<<"$log" \
+        && { grep -q "Refusing to overwrite" <<<"$log" || [ ! -f "$out/graph.json" ]; }; then
       echo "  [$name] code was removed — full pass"
       rc=0
       log=$(GRAPHIFY_OUT="$out" graphify update "$tmp" --force 2>&1) || rc=$?
     fi
   fi
   rm -rf -- "$tmp"   # the copy lives only while graphify reads it
+  # Files, but not one that graphify parses (a mailbox, records in YAML): graphify writes nothing and exits 1.
+  # The folder is still a project: its files are read and searched as text (code_read, code_grep), and an
+  # answer names it. So it gets an empty graph, also when it had code before: the sources are the truth.
+  # Until 2026-12-19 such a project failed every build and stayed out of the index.
+  if [ "$rc" -ne 0 ] && grep -q "No code files found" <<<"$log"; then
+    echo "  [$name] no code files among them — an empty graph"
+    printf '%s\n' '{"directed": false, "multigraph": false, "graph": {}, "nodes": [], "links": [], "hyperedges": []}' \
+      >"$out/graph.json.new" && mv -f -- "$out/graph.json.new" "$out/graph.json" && rc=0
+  fi
   if [ "$rc" -ne 0 ] || [ ! -f "$out/graph.json" ]; then
     echo "  [$name] WARNING: graphify failed (exit $rc): $(tail -1 <<<"$log")" >&2
     echo "  [$name] the previous graph of this project stays; the next build of this project tries again" >&2
@@ -1322,6 +1332,10 @@ local_heads() {
     printf '%s\n' "$code,$docs,$routes,$calls" | tr ',' '\n' | while IFS= read -r p; do
       [ -n "$p" ] && [ -e "$p" ] || continue
       [ -d "$p" ] || p="$(dirname "$p")"
+      # Only a folder the repository tracks a file of. A folder it ignores, or one nobody added, is under no
+      # version control: the HEAD around it says nothing about its files (2026-12-19: a mailbox in an
+      # ignored folder of a checkout was reported with the commit of that checkout).
+      git -C "$p" ls-files --error-unmatch -- . >/dev/null 2>&1 || continue
       git -C "$p" rev-parse --show-toplevel 2>/dev/null || true
     done
   done < <(read_projects) | sort -u | while IFS= read -r top; do

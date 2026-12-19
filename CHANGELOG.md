@@ -14,6 +14,23 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+### Added
+- **`examples/provenance-poc/`**: a stand that shows `_meta["ki/provenance"]` on a made-up case, a vendor record
+  against an e-mail. Signed and unsigned commits, a signed file with an unsigned line, a plain folder, and the
+  raw answers of one run.
+
+### Fixed
+- **A project without a code file builds.** A folder of `.eml` or `.yaml` files alone failed every build
+  ("No code files found") and stayed out of the index. It now gets an empty graph; `code_read`, `code_grep`
+  and `file_info` answer for its files.
+- **A folder a repository does not track gets no `commit`.** A plain folder inside a checkout, ignored or never
+  added, was reported with the `HEAD` of that checkout in `projects[].commit`. Now only a folder with at
+  least one tracked file is.
+- **`file_info` names `keep_repo`** when a git project has no checkout with history, so no commit, signature
+  or blame to report. The docs say it too.
+- **The test guard answers before the driver check** (`pg.connect`): on an interpreter without psycopg,
+  `make test` failed `test_the_live_schema_is_refused_in_a_test_process`.
+
 ## [0.21.0] — 2026-12-18
 
 A security release. The review of 2026-12-17 changes three defaults (see "Changed").

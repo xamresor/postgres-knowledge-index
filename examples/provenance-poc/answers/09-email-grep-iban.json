@@ -1,0 +1,64 @@
+{
+  "request": {
+    "jsonrpc": "2.0",
+    "id": 9,
+    "method": "tools/call",
+    "params": {
+      "name": "code_grep",
+      "arguments": {
+        "pattern": "IBAN",
+        "project": "inbound-email",
+        "provenance": "git,blame,file"
+      }
+    }
+  },
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 9,
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "[projects: inbound-email]\n\ninbound-email:mail/2026-12-18-acme-new-bank-details.eml:11:IBAN: LT121000011101001000\ninbound-email:mail/2026-12-17-globex-statement.eml:11:IBAN: GB29NWBK60161331926819\n\n[files on this machine: inbound-email: mail/ = /var/tmp/ki-provenance-poc/inbound-email/mail/]\n\n[provenance: coverage complete]\nproject inbound-email: local\ninbound-email:mail/2026-12-18-acme-new-bank-details.eml:11 — file 555 bytes · modified 2026-12-19T20:24:14Z · sha256 d776a1b9e2ba536815f034910602d7bdd6941ded5f3166369cf0ef540c4be483\ninbound-email:mail/2026-12-17-globex-statement.eml:11 — file 387 bytes · modified 2026-12-19T20:24:14Z · sha256 d770d04378e262d7199639c3b0281002c87689bf2cb4c6d6b6bed2db52ae8646"
+        }
+      ],
+      "isError": false,
+      "_meta": {
+        "ki/provenance": {
+          "version": 1,
+          "coverage": "complete",
+          "projects": [
+            {
+              "project": "inbound-email",
+              "channel": "local"
+            }
+          ],
+          "sources": [
+            {
+              "project": "inbound-email",
+              "path": "mail/2026-12-18-acme-new-bank-details.eml",
+              "line": 11,
+              "kind": "code",
+              "file": {
+                "size": 555,
+                "modified": "2026-12-19T20:24:14Z",
+                "sha256": "d776a1b9e2ba536815f034910602d7bdd6941ded5f3166369cf0ef540c4be483"
+              }
+            },
+            {
+              "project": "inbound-email",
+              "path": "mail/2026-12-17-globex-statement.eml",
+              "line": 11,
+              "kind": "code",
+              "file": {
+                "size": 387,
+                "modified": "2026-12-19T20:24:14Z",
+                "sha256": "d770d04378e262d7199639c3b0281002c87689bf2cb4c6d6b6bed2db52ae8646"
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

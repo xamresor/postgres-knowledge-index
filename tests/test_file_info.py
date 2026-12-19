@@ -115,6 +115,26 @@ class FileInfo(unittest.TestCase):
         self.assertIn("shop-api:app/Http/Controllers/UserController.php\n", out)
         self.assertNotIn("PaidController", out)                     # another project's route
 
+    def test_a_file_without_a_checkout_says_what_gives_one(self):
+        """A git project keeps no checkout with history unless `keep_repo` is on: then no commit, no blame.
+        The answer names the setting. A plain folder is told nothing of the kind: it has no such setting."""
+        plain = tempfile.TemporaryDirectory()
+        self.addCleanup(plain.cleanup)
+        os.makedirs(os.path.join(plain.name, "app"))
+        with open(os.path.join(plain.name, "app", "One.php"), "w") as f:
+            f.write("<?php\nclass One {}\n")
+        roots = {"shop-api": [("app", os.path.join(plain.name, "app"))]}
+        with mock.patch.object(ki_core, "code_roots", lambda names: {n: roots[n] for n in names if n in roots}):
+            local = ki_core.file_info({"path": "shop-api:app/One.php"}, None)
+            with mock.patch.object(ki_core, "_project_blocks",
+                                   lambda cfg=None: [{"name": "shop-api", "git": "https://git.example.com/a.git"}]):
+                ki_core._PROVENANCE_CACHE.clear()
+                kept_off = ki_core.file_info({"path": "shop-api:app/One.php"}, None)
+        self.assertIn("git: (no git checkout of this file on the server)", local)
+        self.assertNotIn("keep_repo", local)
+        self.assertIn("git: (no git checkout of this file on the server; `keep_repo = true` in the project's "
+                      "block keeps one, with the commit and the signature of each file)", kept_off)
+
     def test_what_is_not_there(self):
         self.assertIn("no such file", ki_core.file_info({"path": "shop-api:app/Gone.php"}, None))
         self.assertIn("no such file", ki_core.file_info({"path": "shop-api:app/.env"}, None))

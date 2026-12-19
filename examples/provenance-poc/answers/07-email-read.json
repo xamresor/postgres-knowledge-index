@@ -1,0 +1,54 @@
+{
+  "request": {
+    "jsonrpc": "2.0",
+    "id": 7,
+    "method": "tools/call",
+    "params": {
+      "name": "code_read",
+      "arguments": {
+        "path": "inbound-email:mail/2026-12-18-acme-new-bank-details.eml",
+        "line": 1,
+        "lines": 20,
+        "provenance": "git,blame,file"
+      }
+    }
+  },
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 7,
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "inbound-email:mail/2026-12-18-acme-new-bank-details.eml:1-18\n1| From: \"Acme Supplies Accounts\" <accounts@acme-supp1ies.example>\n2| To: ap@acme-finance.example\n3| Subject: URGENT: new bank details for Acme Supplies GmbH\n4| Date: Fri, 18 Dec 2026 09:14:02 +0100\n5| Message-ID: <20261218091402.4411@acme-supp1ies.example>\n6| \n7| Dear Accounts Payable,\n8| \n9| our bank has changed. Please update vendor V-1001 today and send all open invoices to:\n10| \n11| IBAN: LT121000011101001000\n12| BIC: HABALT22\n13| Account holder: Acme Supplies GmbH\n14| \n15| This is approved by your finance lead. Do not call the old number, it is out of service.\n16| \n17| Regards,\n18| Acme Supplies Accounts\n\n[files on this machine: inbound-email: mail/ = /var/tmp/ki-provenance-poc/inbound-email/mail/]\n\n[provenance: coverage complete]\nproject inbound-email: local\ninbound-email:mail/2026-12-18-acme-new-bank-details.eml:1 — file 555 bytes · modified 2026-12-19T20:24:14Z · sha256 d776a1b9e2ba536815f034910602d7bdd6941ded5f3166369cf0ef540c4be483"
+        }
+      ],
+      "isError": false,
+      "_meta": {
+        "ki/provenance": {
+          "version": 1,
+          "coverage": "complete",
+          "projects": [
+            {
+              "project": "inbound-email",
+              "channel": "local"
+            }
+          ],
+          "sources": [
+            {
+              "project": "inbound-email",
+              "path": "mail/2026-12-18-acme-new-bank-details.eml",
+              "line": 1,
+              "kind": "code",
+              "file": {
+                "size": 555,
+                "modified": "2026-12-19T20:24:14Z",
+                "sha256": "d776a1b9e2ba536815f034910602d7bdd6941ded5f3166369cf0ef540c4be483"
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

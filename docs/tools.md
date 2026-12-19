@@ -368,7 +368,9 @@ trust what the agent just read, without parsing prose.
 
 - **`projects`**: each project the answer names. `channel` is `git` (a `[[project]]` with `git`) or `local`
   (folders on the server). `remote` is the git remote without its login. `branch` is the configured branch.
-  `commit` is the commit the last build saw; it is left out when the build did not learn it.
+  `commit` is the commit the last build saw; it is left out when the build did not learn it. A local project
+  gets one only when its folder holds a file the repository around it tracks: an ignored folder inside a
+  checkout has none.
 - **`sources`**: each `path:line` of the answer, at most 200 (`sources_cut: true` when there were more).
   `project` is `null` when the answer names several projects and the line does not say which, or when
   several projects hold a file with that path. A place printed by a call that names one project can belong
@@ -456,6 +458,9 @@ without source access may call it. It is offered where the server holds the code
 - **What is there is added.** A file the server does not hold (a git project without the `code-grep` add-on, a
   doc, a path outside the project's code folders) gets neither `git` nor `file`. `git` also needs the folder to
   be a git checkout.
+- **A git project needs `keep_repo = true` for `git` and `blame`.** Without it the server keeps no checkout
+  with history: an answer carries `file` only, and `file_info` says so
+  ([Configuration](configuration.md)). A stand that shows each case: `examples/provenance-poc/`.
 - **Read at answer time, stored nowhere.** The names and e-mails are personal data of your developers: they
   come from your repository on your server, only when a call asks, and only for the projects the caller may see.
 - **A user without source access** (the "No source code" box, `KI_NO_SOURCE=1`) gets the commit, its date and

@@ -181,6 +181,8 @@ echo "$*" >> "$FAKE_LOG"
 case "$1" in
   --version) echo "graphify 0.0.0-fake" ;;
   update) [ -n "$FAKE_UPDATE_FAIL" ] && exit 1
+          # FAKE_NO_CODE: what graphify says and does for a folder without one file it parses.
+          [ -n "$FAKE_NO_CODE" ] && { echo "[graphify watch] No code files found - nothing to rebuild."; exit 1; }
           mkdir -p "${GRAPHIFY_OUT:-$2/graphify-out}"; (cd "$2" && find . -mindepth 1 \( -type f -o -type l \) | sed "s|^\\./||" | LC_ALL=C sort) > "${GRAPHIFY_OUT:-$2/graphify-out}/seen.txt"
           echo '{"directed": true, "multigraph": false, "graph": {}, "nodes": [{"id": "new::n", "label": "n"}], "links": []}' > "${GRAPHIFY_OUT:-$2/graphify-out}/graph.json" ;;
   merge-graphs) first="$2"; while [ "$#" -gt 0 ] && [ "$1" != --out ]; do shift; done; cp "$first" "$2" ;;
@@ -254,6 +256,28 @@ class BuildInputs(unittest.TestCase):
         p = self.ok(self.ki())
         self.assertNotIn("unchanged — graph kept", p.stdout)
         self.assertTrue(any(c.startswith("update") for c in self.calls()))
+
+    def test_a_project_without_a_code_file_gets_an_empty_graph(self):
+        """A mailbox, a folder of records: graphify finds no file it parses and exits 1. The folder is still
+        a project (code_grep and code_read search it), so the build gives it an empty graph and goes on."""
+        os.remove(os.path.join(self.src, "a.py"))
+        with open(os.path.join(self.src, "one.eml"), "w") as f:
+            f.write("Subject: hello\n")
+        p = self.ok(self.ki(FAKE_NO_CODE="1"))
+        self.assertIn("no code files", p.stdout)
+        self.assertNotIn("graphify failed", p.stderr)
+        with open(self.project_graph()) as f:
+            self.assertEqual(json.load(f)["nodes"], [])
+        self.assertIn("unchanged — graph kept", self.ok(self.ki(FAKE_NO_CODE="1")).stdout)
+
+    def test_a_project_that_lost_its_code_files_gets_an_empty_graph(self):
+        self.ok(self.ki())
+        os.remove(os.path.join(self.src, "a.py"))
+        with open(os.path.join(self.src, "one.eml"), "w") as f:
+            f.write("Subject: hello\n")
+        self.ok(self.ki(FAKE_NO_CODE="1"))
+        with open(self.project_graph()) as f:
+            self.assertEqual(json.load(f)["nodes"], [])
 
     # 2
     def test_missing_code_folder_fails_loudly_and_keeps_the_project_graph(self):

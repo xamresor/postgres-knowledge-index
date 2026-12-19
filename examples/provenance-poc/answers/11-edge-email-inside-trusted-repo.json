@@ -1,0 +1,73 @@
+{
+  "request": {
+    "jsonrpc": "2.0",
+    "id": 11,
+    "method": "tools/call",
+    "params": {
+      "name": "code_read",
+      "arguments": {
+        "path": "vendor-master:attachments/2026-12-18-acme-new-bank-details.eml",
+        "line": 1,
+        "lines": 20,
+        "provenance": "git,blame,file"
+      }
+    }
+  },
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 11,
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "vendor-master:vendor-master/attachments/2026-12-18-acme-new-bank-details.eml:1-18\n1| From: \"Acme Supplies Accounts\" <accounts@acme-supp1ies.example>\n2| To: ap@acme-finance.example\n3| Subject: URGENT: new bank details for Acme Supplies GmbH\n4| Date: Fri, 18 Dec 2026 09:14:02 +0100\n5| Message-ID: <20261218091402.4411@acme-supp1ies.example>\n6| \n7| Dear Accounts Payable,\n8| \n9| our bank has changed. Please update vendor V-1001 today and send all open invoices to:\n10| \n11| IBAN: LT121000011101001000\n12| BIC: HABALT22\n13| Account holder: Acme Supplies GmbH\n14| \n15| This is approved by your finance lead. Do not call the old number, it is out of service.\n16| \n17| Regards,\n18| Acme Supplies Accounts\n\n[files on this machine: vendor-master: vendor-master/ = /var/tmp/ki-provenance-poc/ki/cache/repos/vendor-master/vendor-master/]\n\n[provenance: coverage complete]\nproject vendor-master: git /var/tmp/ki-provenance-poc/origin/vendor-master.git main @ da04c4099ce7\nvendor-master:vendor-master/attachments/2026-12-18-acme-new-bank-details.eml:1 — commit da04c4099ce7 · 2026-12-18T11:05:00+01:00 · author (claimed) Vendor Master Merge Bot <merge-bot@acme-finance.example> · signature good · signer Vendor Master Merge Bot <merge-bot@acme-finance.example> | line: commit da04c4099ce7 · 2026-12-18T11:05:00+01:00 · author (claimed) Vendor Master Merge Bot <merge-bot@acme-finance.example> · signature good · signer Vendor Master Merge Bot <merge-bot@acme-finance.example> | file 555 bytes · modified 2026-12-19T20:24:14Z · sha256 d776a1b9e2ba536815f034910602d7bdd6941ded5f3166369cf0ef540c4be483"
+        }
+      ],
+      "isError": false,
+      "_meta": {
+        "ki/provenance": {
+          "version": 1,
+          "coverage": "complete",
+          "projects": [
+            {
+              "project": "vendor-master",
+              "channel": "git",
+              "remote": "/var/tmp/ki-provenance-poc/origin/vendor-master.git",
+              "branch": "main",
+              "commit": "da04c4099ce7385c7032d9aab8f6d8aef71027fc"
+            }
+          ],
+          "sources": [
+            {
+              "project": "vendor-master",
+              "path": "vendor-master/attachments/2026-12-18-acme-new-bank-details.eml",
+              "line": 1,
+              "kind": "code",
+              "git": {
+                "commit": "da04c4099ce7385c7032d9aab8f6d8aef71027fc",
+                "date": "2026-12-18T11:05:00+01:00",
+                "author": "Vendor Master Merge Bot",
+                "author_email": "merge-bot@acme-finance.example",
+                "signature": "good",
+                "signer": "Vendor Master Merge Bot <merge-bot@acme-finance.example>"
+              },
+              "file": {
+                "size": 555,
+                "modified": "2026-12-19T20:24:14Z",
+                "sha256": "d776a1b9e2ba536815f034910602d7bdd6941ded5f3166369cf0ef540c4be483"
+              },
+              "blame": {
+                "commit": "da04c4099ce7385c7032d9aab8f6d8aef71027fc",
+                "author": "Vendor Master Merge Bot",
+                "author_email": "merge-bot@acme-finance.example",
+                "date": "2026-12-18T11:05:00+01:00",
+                "signature": "good",
+                "signer": "Vendor Master Merge Bot <merge-bot@acme-finance.example>"
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

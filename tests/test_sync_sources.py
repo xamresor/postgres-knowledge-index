@@ -656,6 +656,25 @@ class Build(Case):
         self.assertNotEqual(self.ki("graph").returncode, 0)
         self.assertEqual(self.build_heads(), [f"{os.path.realpath(local)} {second}"])
 
+    def test_a_folder_the_repository_around_it_does_not_track_gets_no_commit(self):
+        """A plain folder inside somebody's checkout, ignored or never added, is under no version control:
+        the HEAD of the repository around it says nothing about its files. Found 2026-12-19: a mailbox in a
+        git-ignored folder of the KI checkout was reported with the commit of the KI checkout."""
+        outer = os.path.join(self.d, "local", "outer")
+        write(os.path.join(outer, "README.md"), "# outer\n")
+        write(os.path.join(outer, ".gitignore"), "/work/\n")
+        for cmd in (["git", "init", "-q", "-b", "main", outer], ["git", "-C", outer, "add", "-A"],
+                    ["git", "-C", outer, "commit", "-qm", "one"]):
+            subprocess.run(cmd, check=True, env=self.genv, capture_output=True)
+        write(os.path.join(outer, "work", "mail", "Fetch.php"), "<?php\nclass Fetch {}\n")
+        write(os.path.join(outer, "loose", "Loose.php"), "<?php\nclass Loose {}\n")      # not ignored, never added
+        self.config(f'[[project]]\nname = "mail"\ncode = ["{outer}/work/mail"]\n\n'
+                    f'[[project]]\nname = "loose"\ncode = ["{outer}/loose"]\n')
+        self.ok(self.ki("graph"))
+        self.assertEqual(self.build_heads(), [])
+        facts = self.mcp(("graph_explain", {"symbol": "Fetch"}))[0]["_meta"]["ki/provenance"]
+        self.assertEqual(facts["projects"], [{"project": "mail", "channel": "local"}])
+
     def test_a_hand_written_project_wins_over_a_synced_one(self):
         bare = self.repo("api", {"app/FromHost.php": "<?php\nclass FromHost {}\n"})
         local = os.path.join(self.d, "local", "api")

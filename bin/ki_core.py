@@ -1615,7 +1615,12 @@ def _file_report(project: str, shown: str, path: str, allowed: set[str] | None, 
         signer = f" · signer {c['signer']}" if c.get("signer") and not lean else ""
         return f"{c['commit']} · {c.get('date', '?')}{who} · signature {c['signature']}{signer}"
     git = _git_last_commit(path)
-    out.append(f"git: {commit_line(git)}" if git else "git: (no git checkout of this file on the server)")
+    # A git project keeps a checkout with its history only with `keep_repo`; without one there is no commit,
+    # no signature and no blame to report, and the answer says which setting gives them.
+    no_git = ("(no git checkout of this file on the server; `keep_repo = true` in the project's block keeps one, "
+              "with the commit and the signature of each file)" if facts.get("channel") == "git"
+              else "(no git checkout of this file on the server)")
+    out.append(f"git: {commit_line(git)}" if git else f"git: {no_git}")
     who = _git_blame(path, [line]).get(line) if line else None
     if who and who.get("commit"):
         out.append(f"line {line}: {commit_line(who)}")

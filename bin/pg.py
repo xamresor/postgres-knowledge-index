@@ -94,17 +94,19 @@ def rename_legacy_schema(db, schema: str, old: str | None = None) -> bool:
 
 def connect(url: str | None = None, schema: str | None = None):
     """A connection whose `search_path` starts with the schema (created when missing)."""
+    schema = schema or SCHEMA
+    if not re.fullmatch(r"[a-z_][a-z0-9_]*", schema):
+        raise ValueError(f"bad schema name: {schema!r}")
+    # The guard comes first: it needs neither the driver nor a URL, and a test process must hear "not the
+    # live schema" also on an interpreter without psycopg (`make test` on the system python).
+    if schema == LIVE_SCHEMA and os.environ.get("KI_TEST_GUARD") == "1":
+        raise RuntimeError(f"a test process may not open the live schema {LIVE_SCHEMA!r}: a Postgres test "
+                           "works in a schema of its own (tests/_kitest.py, KI_TEST_GUARD)")
     if psycopg is None:
         raise RuntimeError("the Postgres backend needs psycopg: pip install 'psycopg[binary]'")
     url = url or os.environ.get("KI_DATABASE_URL")
     if not url:
         raise RuntimeError("KI_DATABASE_URL is not set")
-    schema = schema or SCHEMA
-    if not re.fullmatch(r"[a-z_][a-z0-9_]*", schema):
-        raise ValueError(f"bad schema name: {schema!r}")
-    if schema == LIVE_SCHEMA and os.environ.get("KI_TEST_GUARD") == "1":
-        raise RuntimeError(f"a test process may not open the live schema {LIVE_SCHEMA!r}: a Postgres test "
-                           "works in a schema of its own (tests/_kitest.py, KI_TEST_GUARD)")
     db = psycopg.connect(url)
     rename_legacy_schema(db, schema)
     if db.execute("SELECT 1 FROM pg_namespace WHERE nspname = %s", (schema,)).fetchone() is None:
