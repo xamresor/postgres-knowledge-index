@@ -18,7 +18,7 @@
       "content": [
         {
           "type": "text",
-          "text": "vendor-master:vendor-master/vendors/initech-services.yaml\nproject: vendor-master · git · /var/tmp/ki-provenance-poc/origin/vendor-master.git · branch main · commit da04c4099ce7385c7032d9aab8f6d8aef71027fc (the last build)\ngit: 7e5f50f9566eb827d0482a28999dfa0a0d431621 · 2026-12-17T09:30:00+01:00 · author (claimed) Vendor Master Merge Bot <merge-bot@acme-finance.example> · signature good · signer Vendor Master Merge Bot <merge-bot@acme-finance.example>\nline 5: 05bf32d86b425265cc0a38dd3ca1be4232d9ecfc · 2026-12-16T17:50:00+01:00 · author (claimed) Dana Finance <dana@acme-finance.example> · signature none\nfile: 212 bytes · modified 2026-12-19T20:24:14Z · sha256 d2b9cc2e92aa3c3486c2532d4c8d7d76631f0ec93cd7ae4d2ec5d2bb5290be04\nindex: KI 0.21.0 · built 2026-12-19 22:24:16\n\n[files on this machine: vendor-master: vendor-master/ = /var/tmp/ki-provenance-poc/ki/cache/repos/vendor-master/vendor-master/]"
+          "text": "vendor-master:vendor-master/vendors/initech-services.yaml\nproject: vendor-master · git · /var/tmp/ki-provenance-poc/origin/vendor-master.git · branch main · commit 1132d873f782f80d2ba496641cde4a694230a461 (the last build)\ngit: e381937ca27924753a3337548b1141698687b5b7 · 2026-12-17T09:30:00+01:00 · author (claimed) Vendor Master Merge Bot <merge-bot@acme-finance.example> · signature good · signer Vendor Master Merge Bot <merge-bot@acme-finance.example>\nline 5: e2fd1a2b7474219ab68f64bac8c271b80a11cbc9 · 2026-12-16T17:50:00+01:00 · author (claimed) Dana Finance <dana@acme-finance.example> · signature none\nfile: 212 bytes · modified 2026-12-20T12:33:58Z · sha256 d2b9cc2e92aa3c3486c2532d4c8d7d76631f0ec93cd7ae4d2ec5d2bb5290be04\nindex: KI 0.21.0 · built 2026-12-20 14:34:01\n\n[files on this machine: vendor-master: vendor-master/ = /var/tmp/ki-provenance-poc/ki/cache/repos/vendor-master/vendor-master/]"
         }
       ],
       "isError": false,
@@ -32,7 +32,7 @@
               "channel": "git",
               "remote": "/var/tmp/ki-provenance-poc/origin/vendor-master.git",
               "branch": "main",
-              "commit": "da04c4099ce7385c7032d9aab8f6d8aef71027fc"
+              "commit": "1132d873f782f80d2ba496641cde4a694230a461"
             }
           ],
           "sources": [
@@ -42,20 +42,21 @@
               "line": 5,
               "kind": "code",
               "git": {
-                "commit": "7e5f50f9566eb827d0482a28999dfa0a0d431621",
+                "commit": "e381937ca27924753a3337548b1141698687b5b7",
                 "date": "2026-12-17T09:30:00+01:00",
                 "author": "Vendor Master Merge Bot",
                 "author_email": "merge-bot@acme-finance.example",
                 "signature": "good",
-                "signer": "Vendor Master Merge Bot <merge-bot@acme-finance.example>"
+                "signer": "Vendor Master Merge Bot <merge-bot@acme-finance.example>",
+                "signer_fingerprint": "DB9985DB6913D25965C2C8A9488E7995DBE45C50"
               },
               "file": {
                 "size": 212,
-                "modified": "2026-12-19T20:24:14Z",
+                "modified": "2026-12-20T12:33:58Z",
                 "sha256": "d2b9cc2e92aa3c3486c2532d4c8d7d76631f0ec93cd7ae4d2ec5d2bb5290be04"
               },
               "blame": {
-                "commit": "05bf32d86b425265cc0a38dd3ca1be4232d9ecfc",
+                "commit": "e2fd1a2b7474219ab68f64bac8c271b80a11cbc9",
                 "author": "Dana Finance",
                 "author_email": "dana@acme-finance.example",
                 "date": "2026-12-16T17:50:00+01:00",
@@ -65,7 +66,7 @@
           ],
           "index": {
             "ki": "0.21.0",
-            "built": "2026-12-19 22:24:16"
+            "built": "2026-12-20 14:34:01"
           }
         }
       }

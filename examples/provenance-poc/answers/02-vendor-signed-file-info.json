@@ -18,7 +18,7 @@
       "content": [
         {
           "type": "text",
-          "text": "vendor-master:vendor-master/vendors/acme-supplies.yaml\nproject: vendor-master · git · /var/tmp/ki-provenance-poc/origin/vendor-master.git · branch main · commit da04c4099ce7385c7032d9aab8f6d8aef71027fc (the last build)\ngit: 6ba40999bb7c47ffd70fbac2b642da265713cee9 · 2026-12-14T10:00:00+01:00 · author (claimed) Vendor Master Merge Bot <merge-bot@acme-finance.example> · signature good · signer Vendor Master Merge Bot <merge-bot@acme-finance.example>\nline 5: 6ba40999bb7c47ffd70fbac2b642da265713cee9 · 2026-12-14T10:00:00+01:00 · author (claimed) Vendor Master Merge Bot <merge-bot@acme-finance.example> · signature good · signer Vendor Master Merge Bot <merge-bot@acme-finance.example>\nfile: 220 bytes · modified 2026-12-19T20:24:14Z · sha256 90f1c1a2ee18ea028d9ee8dcea9fbdb476b92480b36b95f8c56899fa5ed7fa7f\nindex: KI 0.21.0 · built 2026-12-19 22:24:16\n\n[files on this machine: vendor-master: vendor-master/ = /var/tmp/ki-provenance-poc/ki/cache/repos/vendor-master/vendor-master/]"
+          "text": "vendor-master:vendor-master/vendors/acme-supplies.yaml\nproject: vendor-master · git · /var/tmp/ki-provenance-poc/origin/vendor-master.git · branch main · commit 1132d873f782f80d2ba496641cde4a694230a461 (the last build)\ngit: 9b27656820429ad28529f167dd6b220e4d79c9ea · 2026-12-14T10:00:00+01:00 · author (claimed) Vendor Master Merge Bot <merge-bot@acme-finance.example> · signature good · signer Vendor Master Merge Bot <merge-bot@acme-finance.example>\nline 5: 9b27656820429ad28529f167dd6b220e4d79c9ea · 2026-12-14T10:00:00+01:00 · author (claimed) Vendor Master Merge Bot <merge-bot@acme-finance.example> · signature good · signer Vendor Master Merge Bot <merge-bot@acme-finance.example>\nfile: 220 bytes · modified 2026-12-20T12:33:58Z · sha256 90f1c1a2ee18ea028d9ee8dcea9fbdb476b92480b36b95f8c56899fa5ed7fa7f\nindex: KI 0.21.0 · built 2026-12-20 14:34:01\n\n[files on this machine: vendor-master: vendor-master/ = /var/tmp/ki-provenance-poc/ki/cache/repos/vendor-master/vendor-master/]"
         }
       ],
       "isError": false,
@@ -32,7 +32,7 @@
               "channel": "git",
               "remote": "/var/tmp/ki-provenance-poc/origin/vendor-master.git",
               "branch": "main",
-              "commit": "da04c4099ce7385c7032d9aab8f6d8aef71027fc"
+              "commit": "1132d873f782f80d2ba496641cde4a694230a461"
             }
           ],
           "sources": [
@@ -42,31 +42,33 @@
               "line": 5,
               "kind": "code",
               "git": {
-                "commit": "6ba40999bb7c47ffd70fbac2b642da265713cee9",
+                "commit": "9b27656820429ad28529f167dd6b220e4d79c9ea",
                 "date": "2026-12-14T10:00:00+01:00",
                 "author": "Vendor Master Merge Bot",
                 "author_email": "merge-bot@acme-finance.example",
                 "signature": "good",
-                "signer": "Vendor Master Merge Bot <merge-bot@acme-finance.example>"
+                "signer": "Vendor Master Merge Bot <merge-bot@acme-finance.example>",
+                "signer_fingerprint": "DB9985DB6913D25965C2C8A9488E7995DBE45C50"
               },
               "file": {
                 "size": 220,
-                "modified": "2026-12-19T20:24:14Z",
+                "modified": "2026-12-20T12:33:58Z",
                 "sha256": "90f1c1a2ee18ea028d9ee8dcea9fbdb476b92480b36b95f8c56899fa5ed7fa7f"
               },
               "blame": {
-                "commit": "6ba40999bb7c47ffd70fbac2b642da265713cee9",
+                "commit": "9b27656820429ad28529f167dd6b220e4d79c9ea",
                 "author": "Vendor Master Merge Bot",
                 "author_email": "merge-bot@acme-finance.example",
                 "date": "2026-12-14T10:00:00+01:00",
                 "signature": "good",
-                "signer": "Vendor Master Merge Bot <merge-bot@acme-finance.example>"
+                "signer": "Vendor Master Merge Bot <merge-bot@acme-finance.example>",
+                "signer_fingerprint": "DB9985DB6913D25965C2C8A9488E7995DBE45C50"
               }
             }
           ],
           "index": {
             "ki": "0.21.0",
-            "built": "2026-12-19 22:24:16"
+            "built": "2026-12-20 14:34:01"
           }
         }
       }

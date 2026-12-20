@@ -21,7 +21,7 @@ vendor. KI reports facts only. A gateway in front of the agent reads them and de
 
 | Answer | Case | What KI says |
 |---|---|---|
-| `01`, `02` | A vendor record from signed commits | `channel: "git"`, `git.signature: "good"`, `signer`, `blame` of the IBAN line also `good` |
+| `01`, `02` | A vendor record from signed commits | `channel: "git"`, `git.signature: "good"`, `signer`, `signer_fingerprint`, `blame` of the IBAN line also `good` |
 | `03`, `04` | The IBAN was changed by an unsigned commit, the last one of the file | `git.signature: "none"`, `blame.signature: "none"`, no `signer` |
 | `05` | The IBAN was changed by an unsigned commit, then a signed commit changed another line | `git.signature: "good"`, but `blame.signature: "none"` for the IBAN line |
 | `06` | One search over all vendor records | the three cases above in one list of sources |

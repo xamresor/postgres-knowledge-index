@@ -20,7 +20,7 @@
       "content": [
         {
           "type": "text",
-          "text": "vendor-master:vendor-master/vendors/acme-supplies.yaml:5-7\n5|   iban: DE89370400440532013000\n6|   bic: COBADEFFXXX\n7|   account_holder: Acme Supplies GmbH\n... (more below: line 8)\n\n[files on this machine: vendor-master: vendor-master/ = /var/tmp/ki-provenance-poc/ki/cache/repos/vendor-master/vendor-master/]\n\n[provenance: coverage complete]\nproject vendor-master: git /var/tmp/ki-provenance-poc/origin/vendor-master.git main @ da04c4099ce7\nvendor-master:vendor-master/vendors/acme-supplies.yaml:5 — commit 6ba40999bb7c · 2026-12-14T10:00:00+01:00 · author (claimed) Vendor Master Merge Bot <merge-bot@acme-finance.example> · signature good · signer Vendor Master Merge Bot <merge-bot@acme-finance.example> | line: commit 6ba40999bb7c · 2026-12-14T10:00:00+01:00 · author (claimed) Vendor Master Merge Bot <merge-bot@acme-finance.example> · signature good · signer Vendor Master Merge Bot <merge-bot@acme-finance.example> | file 220 bytes · modified 2026-12-19T20:24:14Z · sha256 90f1c1a2ee18ea028d9ee8dcea9fbdb476b92480b36b95f8c56899fa5ed7fa7f"
+          "text": "vendor-master:vendor-master/vendors/acme-supplies.yaml:5-7\n5|   iban: DE89370400440532013000\n6|   bic: COBADEFFXXX\n7|   account_holder: Acme Supplies GmbH\n... (more below: line 8)\n\n[files on this machine: vendor-master: vendor-master/ = /var/tmp/ki-provenance-poc/ki/cache/repos/vendor-master/vendor-master/]\n\n[provenance: coverage complete]\nproject vendor-master: git /var/tmp/ki-provenance-poc/origin/vendor-master.git main @ 1132d873f782\nvendor-master:vendor-master/vendors/acme-supplies.yaml:5 — commit 9b2765682042 · 2026-12-14T10:00:00+01:00 · author (claimed) Vendor Master Merge Bot <merge-bot@acme-finance.example> · signature good · signer Vendor Master Merge Bot <merge-bot@acme-finance.example> | line: commit 9b2765682042 · 2026-12-14T10:00:00+01:00 · author (claimed) Vendor Master Merge Bot <merge-bot@acme-finance.example> · signature good · signer Vendor Master Merge Bot <merge-bot@acme-finance.example> | file 220 bytes · modified 2026-12-20T12:33:58Z · sha256 90f1c1a2ee18ea028d9ee8dcea9fbdb476b92480b36b95f8c56899fa5ed7fa7f"
         }
       ],
       "isError": false,
@@ -34,7 +34,7 @@
               "channel": "git",
               "remote": "/var/tmp/ki-provenance-poc/origin/vendor-master.git",
               "branch": "main",
-              "commit": "da04c4099ce7385c7032d9aab8f6d8aef71027fc"
+              "commit": "1132d873f782f80d2ba496641cde4a694230a461"
             }
           ],
           "sources": [
@@ -44,25 +44,27 @@
               "line": 5,
               "kind": "code",
               "git": {
-                "commit": "6ba40999bb7c47ffd70fbac2b642da265713cee9",
+                "commit": "9b27656820429ad28529f167dd6b220e4d79c9ea",
                 "date": "2026-12-14T10:00:00+01:00",
                 "author": "Vendor Master Merge Bot",
                 "author_email": "merge-bot@acme-finance.example",
                 "signature": "good",
-                "signer": "Vendor Master Merge Bot <merge-bot@acme-finance.example>"
+                "signer": "Vendor Master Merge Bot <merge-bot@acme-finance.example>",
+                "signer_fingerprint": "DB9985DB6913D25965C2C8A9488E7995DBE45C50"
               },
               "file": {
                 "size": 220,
-                "modified": "2026-12-19T20:24:14Z",
+                "modified": "2026-12-20T12:33:58Z",
                 "sha256": "90f1c1a2ee18ea028d9ee8dcea9fbdb476b92480b36b95f8c56899fa5ed7fa7f"
               },
               "blame": {
-                "commit": "6ba40999bb7c47ffd70fbac2b642da265713cee9",
+                "commit": "9b27656820429ad28529f167dd6b220e4d79c9ea",
                 "author": "Vendor Master Merge Bot",
                 "author_email": "merge-bot@acme-finance.example",
                 "date": "2026-12-14T10:00:00+01:00",
                 "signature": "good",
-                "signer": "Vendor Master Merge Bot <merge-bot@acme-finance.example>"
+                "signer": "Vendor Master Merge Bot <merge-bot@acme-finance.example>",
+                "signer_fingerprint": "DB9985DB6913D25965C2C8A9488E7995DBE45C50"
               }
             }
           ]

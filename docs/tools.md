@@ -430,7 +430,7 @@ without source access may call it. It is offered where the server holds the code
 
 | Value | Adds | Where |
 |---|---|---|
-| `git` | the last commit that changed the file: `commit`, `date`, `author`, `author_email`, `signature`, `signer`; and `state` when the file on disk is not that commit's | `git` of each source |
+| `git` | the last commit that changed the file: `commit`, `date`, `author`, `author_email`, `signature`, `signer`, `signer_fingerprint`; and `state` when the file on disk is not that commit's | `git` of each source |
 | `blame` | the commit that last changed the source's line, with the same fields as `git`; `{"committed": false}` for a line in no commit yet | `blame` of each source that has a line |
 | `file` | the file as the server holds it now: `size`, `modified` (UTC), `sha256` | `file` of each source |
 | `index` | the KI version that answers (`ki`) and the time of the last good build (`built`, the server's local time) | `index` of the whole answer |
@@ -444,7 +444,10 @@ without source access may call it. It is offered where the server holds the code
 ```
 
 - **`author` is a claim.** A commit carries whatever name and e-mail its writer typed. Treat it as checked only
-  when `signature` is `good`; then `signer` names who signed. The other values of `signature`: `good-untrusted`
+  when `signature` is `good`; then `signer` names who signed and `signer_fingerprint` the key that signed
+  (`%GF` of git: a GnuPG fingerprint, or `SHA256:…` for an SSH key). Two keys may carry the same `signer`
+  string, so pin the fingerprint, not the name. Both come with `good` and `good-untrusted` only. The other
+  values of `signature`: `good-untrusted`
   (a valid signature by a key git does not trust), `bad`, `expired`, `expired-key`, `revoked-key`,
   `cannot-check` (git has no key to check with), `none`. git itself says "no signature" for a commit with an
   SSH signature when the repository names no list of allowed signers; KI reads the commit's header and says

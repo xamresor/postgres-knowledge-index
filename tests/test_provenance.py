@@ -212,11 +212,17 @@ class GitFacts(unittest.TestCase):
         self.assertEqual(got["git"]["signature"], "cannot-check")     # signed; git alone says "none" here
         self.assertEqual(got["blame"]["signature"], "cannot-check")
         self.assertNotIn("signer", got["git"])
+        self.assertNotIn("signer_fingerprint", got["git"])
         ki_core._PROVENANCE_CACHE.clear()
         _git(self.repo, "config", "gpg.ssh.allowedSignersFile", allowed)
         got = ki_core.provenance("shop-api:app/Order.php:3: x", want="git,blame")["sources"][0]
         self.assertEqual((got["git"]["signature"], got["git"]["signer"]), ("good", "ann@example.com"))
         self.assertEqual((got["blame"]["signature"], got["blame"]["signer"]), ("good", "ann@example.com"))
+        # the key itself, not only its name: two keys may carry the same signer string
+        fingerprint = subprocess.run(["ssh-keygen", "-lf", key + ".pub"], capture_output=True, text=True,
+                                     check=True).stdout.split()[1]
+        self.assertEqual(got["git"]["signer_fingerprint"], fingerprint)
+        self.assertEqual(got["blame"]["signer_fingerprint"], fingerprint)
 
     def test_without_the_argument_there_are_no_git_facts(self):
         got = ki_core.provenance("shop-api:app/Order.php:2: class Order {}")

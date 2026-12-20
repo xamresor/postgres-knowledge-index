@@ -15,6 +15,9 @@ The single source of truth for the current version is the `VERSION` file. It is 
 ## [Unreleased]
 
 ### Added
+- **`signer_fingerprint` in `git` and `blame` of `_meta["ki/provenance"]`**: the fingerprint of the key that
+  signed, next to `signer`, for `good` and `good-untrusted`. A `signer` string can be the same for two keys; a
+  gateway pins the fingerprint. Asked for by a gateway built on these facts.
 - **`examples/provenance-poc/`**: a stand that shows `_meta["ki/provenance"]` on a made-up case, a vendor record
   against an e-mail. Signed and unsigned commits, a signed file with an unsigned line, a plain folder, and the
   raw answers of one run.

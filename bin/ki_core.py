@@ -881,20 +881,22 @@ def _git_last_commit(path: str) -> dict | None:
     git could check it. None when the file is in no git checkout or git does not answer in time."""
     try:
         p = subprocess.run(
-            _git_argv(path, "log", "-1", "--format=%H%x1f%aI%x1f%an%x1f%ae%x1f%G?%x1f%GS",
+            _git_argv(path, "log", "-1", "--format=%H%x1f%aI%x1f%an%x1f%ae%x1f%G?%x1f%GS%x1f%GF",
                       "--", os.path.basename(path)),
             capture_output=True, text=True, timeout=PROVENANCE_GIT_TIMEOUT, stdin=subprocess.DEVNULL,
             env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"})
     except (OSError, subprocess.SubprocessError):
         return None
     part = p.stdout.rstrip("\n").split("\x1f")
-    if p.returncode != 0 or len(part) != 6 or not _is_commit(part[0]):
+    if p.returncode != 0 or len(part) != 7 or not _is_commit(part[0]):
         return None
     state = "E" if part[4] == "N" and part[0] in _signed_commits(path, [part[0]]) else part[4]
     facts = {"commit": part[0], "date": part[1], "author": part[2], "author_email": part[3],
              "signature": _GIT_SIGNATURE.get(state, "cannot-check")}
     if part[4] in ("G", "U") and part[5]:
         facts["signer"] = part[5]
+    if part[4] in ("G", "U") and part[6]:
+        facts["signer_fingerprint"] = part[6]      # the key, not its name: two keys may carry one signer string
     return facts
 
 
@@ -1042,15 +1044,15 @@ def _git_blame(path: str, lines: list[int]) -> dict[int, dict]:
             key, _, value = row.partition(" ")
             info[cur][key] = value
     real = [c for c in info if set(c) != {"0"}]
-    signed: dict[str, tuple[str, str]] = {}
+    signed: dict[str, tuple[str, str, str]] = {}
     if real:
-        log = _git_run(path, "log", "--no-walk", "--format=%H%x1f%G?%x1f%GS", *real) or ""
+        log = _git_run(path, "log", "--no-walk", "--format=%H%x1f%G?%x1f%GS%x1f%GF", *real) or ""
         for row in log.split("\n"):
             part = row.split("\x1f")
-            if len(part) == 3:
-                signed[part[0]] = (part[1], part[2])
-        unchecked = _signed_commits(path, [c for c, (state, _) in signed.items() if state == "N"])
-        signed = {c: ("E" if c in unchecked else state, who) for c, (state, who) in signed.items()}
+            if len(part) == 4:
+                signed[part[0]] = (part[1], part[2], part[3])
+        unchecked = _signed_commits(path, [c for c, (state, _, _) in signed.items() if state == "N"])
+        signed = {c: ("E" if c in unchecked else state, who, key) for c, (state, who, key) in signed.items()}
     facts: dict[int, dict] = {}
     for n, commit in at.items():
         if set(commit) == {"0"}:
@@ -1064,10 +1066,12 @@ def _git_blame(path: str, lines: list[int]) -> dict[int, dict]:
             one["date"] = datetime.fromtimestamp(int(c["author-time"]), zone).isoformat()
         except (KeyError, ValueError, IndexError):
             pass
-        state, signer = signed.get(commit, ("E", ""))
+        state, signer, key = signed.get(commit, ("E", "", ""))
         one["signature"] = _GIT_SIGNATURE.get(state, "cannot-check")
         if state in ("G", "U") and signer:
             one["signer"] = signer
+        if state in ("G", "U") and key:
+            one["signer_fingerprint"] = key
         facts[n] = one
     return facts
 
