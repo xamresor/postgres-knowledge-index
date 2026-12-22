@@ -20,6 +20,7 @@ the rest of this page is the image, the volumes and the options.
 | qmd (embedding engine) | `@tobilu/qmd@2.5.3` | `/usr/local/bin/qmd` |
 | run_code sandbox | `sandbox/` with its packages | `/opt/ki/sandbox` |
 | rsync, git, ripgrep | Debian bookworm | system packages |
+| poppler-utils, pandoc, tesseract-ocr | Debian bookworm | system packages: the text of PDF, office files and scans |
 
 The `Dockerfile` pins every version. `tests/test_docker.py` fails when a pin is missing.
 
@@ -40,10 +41,11 @@ with the demo under its own name and port, builds, calls the tools over MCP, mak
 removes everything. `.dockerignore` is an allow-list: your `ki.projects.toml`, `aliases.toml`,
 `users.json`, `smtp.env` and the built index never go into the image.
 
-The image has no text extractors for PDF, DOCX and scans. Add them with a build argument:
+The image reads PDF, DOCX, ODT, RTF, EPUB and scans (OCR in English). For scans in other languages add their
+packages and name them in `.env` (`KI_OCR_LANGS=eng+deu`). `--build-arg EXTRACTORS=` builds an image without these tools:
 
 ```bash
-docker build --build-arg EXTRA_PACKAGES="poppler-utils pandoc tesseract-ocr" -t knowledge-index:local .
+docker build --build-arg EXTRA_PACKAGES="tesseract-ocr-deu" -t knowledge-index:local .
 ```
 
 The image leaves out the CUDA and Vulkan builds of llama.cpp (about 670 MB). For a GPU host, keep them with
@@ -72,7 +74,9 @@ brings the schema up to date (`pg.py migrate`) each time it starts. All data liv
 `docker compose exec db pg_dump -U ki ki > ki.sql` (user and database are `ki`; an install that started before the rename may still use `kb`: check `KI_DB_USER` and
 `KI_DB_NAME` in `.env`). What else to keep and a tested restore: [Backup and restore](backup.md).
 
-The port is published on `127.0.0.1` of the host only. `KI_PORT` in `.env` moves it to another host port (the
+The port is published on `127.0.0.1` of the host only, unless `KI_BIND` in `.env` names another address of the host, for
+example the one in your home or office network. That is plain HTTP: anyone on the network can read the token on its
+way. Do it only on a network you trust, never on a public address. `KI_PORT` in `.env` moves it to another host port (the
 default is 8899; inside the container it stays 8899). To serve a team, put a TLS proxy in front of it.
 For sign-in per person instead of one shared token, run `ki-http` as in [shared server](server.md).
 
@@ -174,6 +178,7 @@ off by default ([tools](tools.md)). The BSL add-ons (`fast-routes`, `metrics`, `
 variables, declare personal use with `KI_LICENSE_PERSONAL: "Your Name"` or set a key with `KI_LICENSE`.
 Call logs and the `audit` add-on stay on your server, and they hold the arguments of the queries.
 
+- The plugin `inbox` lets an agent put files into the index over MCP ([tools](tools.md#inbox-files-from-an-agent)).
 - `fast-routes` works at once: rustworkx is in the image (a paid add-on: a key or a personal-use declaration).
 - `code-mode` works in the `ki` container (Node and the packages are in the image); the separate sandbox container is below.
 - A plugin needs its folder in the data volume. For KI's own users, the image has the plugin. A `ki-http` that has

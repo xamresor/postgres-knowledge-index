@@ -82,11 +82,17 @@ class Dockerfile(unittest.TestCase):
                 self.assertRegex(image, r":\d+\.\d+\.\d+-[\w.-]+$", f"image without an exact version: {image}")
         self.assertIn("pg.py migrate", compose)       # the schema is brought up to date before serving
         # published on loopback only; KI_PORT moves the host port (a second stack on one machine)
-        self.assertIn('"127.0.0.1:${KI_PORT:-8899}:8899"', compose)
+        # KI_BIND opens it to a private network only when the owner says so
+        self.assertIn('"${KI_BIND:-127.0.0.1}:${KI_PORT:-8899}:8899"', compose)
         self.assertNotIn('"127.0.0.1:8899:8899"', compose)
 
     def test_the_port_variable_is_in_the_env_example(self):
         self.assertRegex(read("docker/postgres.env.example"), r"(?m)^# KI_PORT=8899")
+        self.assertRegex(read("docker/postgres.env.example"), r"(?m)^# KI_BIND=127\.0\.0\.1")
+
+    def test_the_image_brings_the_text_extractors(self):
+        self.assertIn('ARG EXTRACTORS="poppler-utils pandoc tesseract-ocr"', self.text)
+        self.assertRegex(self.text, r"apt-get install .*\$EXTRACTORS \$EXTRA_PACKAGES")
 
     def test_runtime_is_not_root_and_serves_ki_http(self):
         final = self.text.split("\nFROM ")[-1]

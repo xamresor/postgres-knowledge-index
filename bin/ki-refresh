@@ -6,6 +6,8 @@
 #
 # - The git checkouts come from the absolute paths in ki.projects.toml. A git project (`git = "<url>"`)
 #   is asked with `git ls-remote <url> <branch>`: its new commit triggers the build, no checkout needed.
+# - A code or docs folder that no git repository tracks is watched by the names, sizes and times of its files
+#   (KI_REFRESH_FOLDERS=off: not watched). Work in a git checkout still counts once it is committed.
 # - One build at a time: a flock on <data>/logs/update.lock (bin/ki takes the same lock). A tick during a
 #   build exits 0 at once. A tick that finds no change exits before it takes the lock, so it never
 #   blocks a --force that starts at the same minute.
@@ -122,6 +124,8 @@ for p in projects:
         for x in [v] if isinstance(v, str) else v:
             if isinstance(x, str) and x.startswith("/"):
                 print(x)
+                if k in ("code", "docs"):    # what a build reads as files: watched when git does not (heads)
+                    print(f"files\t{x}")
 PY
 }
 
@@ -136,12 +140,22 @@ heads() {
     sha=$(GIT_TERMINAL_PROMPT=0 timeout 60 git ls-remote -- "$url" "$ref" 2>/dev/null | awk 'NR==1{print $1}')
     echo "git $url $ref ${sha:-unknown}"
   done
-  printf '%s\n' "$paths" | { grep -v $'^git\t' || true; } | while read -r p; do
+  printf '%s\n' "$paths" | { grep -vE $'^(git|files)\t' || true; } | while read -r p; do
     [ -d "$p" ] || continue
     top=$(git -C "$p" rev-parse --show-toplevel 2>/dev/null) || continue
     echo "$top"
   done | sort -u | while read -r top; do
     echo "$top $(git -C "$top" rev-parse HEAD 2>/dev/null || echo unknown)"
+  done
+  # A code or docs folder no git repository tracks (a plain folder, or one the repository ignores) has no
+  # commit that says "changed": the names, sizes and times of its files do. KI_REFRESH_FOLDERS=off: not watched.
+  # The KI's own data folder and *.log files are left out: they change with every build, which would start the next.
+  [ "${KI_REFRESH_FOLDERS:-on}" != off ] || return 0
+  printf '%s\n' "$paths" | { grep $'^files\t' || true; } | cut -f2- | sort -u | while read -r p; do
+    [ -d "$p" ] || continue
+    [ -z "$(git -C "$p" ls-files . 2>/dev/null | head -c 1)" ] || continue
+    echo "$p files:$(find "$p" \( -name .git -o -name node_modules -o -name vendor -o -name .venv -o -name __pycache__ \
+      -o -path "$KI_DATA" \) -prune -o -type f ! -name '*.log' -printf '%P %s %T@\n' 2>/dev/null | LC_ALL=C sort | sha256sum | cut -c1-40)"
   done
 }
 
@@ -161,7 +175,7 @@ inputs() {
   # a `routes` that names a ready .json table or an OpenAPI file (.json, .yaml, .yml), anywhere (the git checkouts above skip a file). Its
   # content hash: size and mtime miss two versions of one size written in one second. A table over
   # 64 MB is not hashed every minute: size, inode and the mtime in nanoseconds.
-  printf '%s\n' "$paths" | { grep -v $'^git\t' || true; } | while read -r f; do
+  printf '%s\n' "$paths" | { grep -vE $'^(git|files)\t' || true; } | while read -r f; do
     if case "$f" in *.json|*.yaml|*.yml) true ;; *) false ;; esac && [ -f "$f" ]; then
       if [ "$(stat -c '%s' "$f")" -le 67108864 ]; then
         echo "routes $f $(sha256sum <"$f" | cut -d' ' -f1)"

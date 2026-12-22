@@ -64,18 +64,32 @@ where KI lost: whole documents read at once, no complete lists, slow keyword que
   pages it kept 99.8% of the letters with diacritics, `lav+eng` 96.1%, `eng+lav` 95.1%.
 - **The server describes itself by what it holds.** A documents-only instance describes itself as a search
   over its N documents, lists no graph or route tools, and `search` says what it searches.
-  `KI_TOOLS_BY_CONTENT=off` restores the old text. Whether an agent now picks KI next to other tools is not
-  measured.
+  `KI_TOOLS_BY_CONTENT=off` restores the old text. Next to other search tools an agent then called KI in 9 of
+  9 runs (0 of 3 before).
 - **`ki/provenance` version 1 is a written contract** (`docs/provenance-contract.md`): each field with its
   type and when it is present, stability rules, a fail-closed checklist, and the canonical form behind
   `provenance_sha256`. JSON Schema at `/schemas/ki-provenance-v1.schema.json`.
   `tests/test_provenance_contract.py` freezes the field list. The output is unchanged.
+- **The plugin `contrib/inbox`: an agent puts files into the index over MCP.** `inbox_put` saves a text or a small
+  binary file into the `docs` folder of the project `inbox`, `inbox_list` shows what is there. Off by default; only
+  a caller who may see that project can use it, and a file is replaced only with `replace: true`.
+- **`ki-refresh` sees changes in folders without git.** A `code` or `docs` folder that no repository tracks is
+  compared by the names, sizes and times of its files (`KI_REFRESH_FOLDERS=off` switches it off).
+- **`KI_BIND`** in the stack's `.env`: the host address the port is published on. The default stays `127.0.0.1`.
+- **`KI_EMBED_THREADS`**: the number of CPU threads of the embedding server.
 - **`signer_fingerprint` in `git` and `blame` of `_meta["ki/provenance"]`**: the fingerprint of the key that
   signed, next to `signer`, for `good` and `good-untrusted`. A `signer` string can be the same for two keys; a
   gateway pins the fingerprint. Asked for by a gateway built on these facts.
 - **`examples/provenance-poc/`**: a stand that shows `_meta["ki/provenance"]` on a made-up case, a vendor record
   against an e-mail. Signed and unsigned commits, a signed file with an unsigned line, a plain folder, and the
   raw answers of one run.
+
+### Changed
+- **The image reads PDF, office files and scans** (poppler, pandoc, tesseract with English). `--build-arg EXTRACTORS=`
+  leaves them out.
+- **A first build answers keyword search before the vectors are made.** The words of new projects go in before their vectors; the
+  build log says how many chunks are done and about how long the rest takes; vectors are stored as they come, so a
+  build that was stopped goes on where it was.
 
 ### Fixed
 - **A docs keyword search no longer hangs.** It reads all words in one pass: a 20-word query on 510 contracts
@@ -87,6 +101,10 @@ where KI lost: whole documents read at once, no complete lists, slow keyword que
   extracted.
 - **A second instance no longer restarts the shared embedder.** `KI_EMBED_RELEASE=auto` restarts
   `ki-embed.service` only when the unit belongs to this instance.
+- **Embeddings in a container with fewer cores than the machine are no longer about 60 times slower.** The engine
+  started one thread per core of the machine and its threads waited for each other. Measured with 4 of 6 cores: a
+  query took 2900 ms instead of 45 ms. It now counts the cores it really has and leaves one or two free, because
+  another busy program had the same effect.
 - **A project without a code file builds.** A folder of `.eml` or `.yaml` files alone failed every build
   ("No code files found") and stayed out of the index. It now gets an empty graph; `code_read`, `code_grep`
   and `file_info` answer for its files.

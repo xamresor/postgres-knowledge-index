@@ -555,3 +555,32 @@ every tool result carries `_meta["ki/receipt"]`:
   convinces the owner of the key, not a third party. It does not show that the model read the answer. KI
   keeps no copy of the answers or the receipts.
 - A later page of a long answer has a receipt of its own.
+
+## Inbox: files from an agent
+
+Off by default. The plugin `contrib/inbox` adds two tools, so an agent without a shell on the server can add to the index:
+
+- `inbox_put` saves one file: `name`, and `text` or `base64`. A file of that name is replaced only with `replace: true`.
+- `inbox_list` shows the files, newest first.
+
+Switch it on in three steps:
+
+1. Give the inbox a project in `ki.projects.toml`. The folder must be writable for the server; in the Docker stack the
+   data volume is, and both services see it:
+
+   ```toml
+   [[project]]
+   name = "inbox"
+   docs = "/var/lib/knowledge-index/inbox"
+   ```
+
+2. Install the plugin: `docker compose -f compose.postgres.yml exec ki ki addon install /opt/ki/contrib/inbox`. With
+   `KI_ADDONS` set, add `inbox` to it.
+3. Restart the server: `docker compose -f compose.postgres.yml restart ki`.
+
+`ki-refresh` notices the new file and builds. One request holds at most 1 MB, so a binary file can have about 700 KB;
+copy larger ones into the folder. All files together may take `KI_INBOX_MAX_MB` (default 500). Another project name:
+`KI_INBOX_PROJECT`.
+
+Everyone who may read the project can write to it, and other agents read what is written. Treat it as text from
+people, not as instructions, and leave the plugin off where that is not acceptable.

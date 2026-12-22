@@ -35,6 +35,7 @@ services:
     environment:
       KI_EMBED_HOST: 0.0.0.0
       KI_EMBED_PORT: "11435"
+      KI_EMBED_THREADS: ${KI_EMBED_THREADS:-}   # empty: the cores there are, less one or two
     volumes:
       - ki-models:/var/lib/knowledge-index         # the model cache (the image's folder, owned by the user ki)
     healthcheck:
@@ -54,11 +55,12 @@ services:
       db: {condition: service_healthy}
       embed: {condition: service_started}
     ports:
-      - "127.0.0.1:${KI_PORT:-8899}:8899"   # loopback only: put a TLS proxy in front to serve a team
+      - "${KI_BIND:-127.0.0.1}:${KI_PORT:-8899}:8899"   # loopback by default: put a TLS proxy in front to serve a team
     environment: &ki-env
       KI_DATABASE_URL: postgresql://${KI_DB_USER:-ki}:${KI_DB_PASSWORD}@db:5432/${KI_DB_NAME:-ki}
       KI_EMBED_URL: http://embed:11435/v1
       KI_API_TOKEN: ${KI_API_TOKEN:?set KI_API_TOKEN in .env}
+      KI_OCR_LANGS: ${KI_OCR_LANGS:-eng}
     volumes: &ki-volumes
       - ki-data:/var/lib/knowledge-index           # build cache, build logs
       - ${KI_CONFIG_DIR:-./config}:/etc/knowledge-index:ro
@@ -71,7 +73,7 @@ services:
     mem_limit: 2g
 
   # Keeps the index fresh: every KI_REFRESH_EVERY seconds (default 60) ki-refresh compares the git HEADs
-  # of the checkouts under /code with the last build and rebuilds only when one has a new commit.
+  # of the checkouts under /code (and the files of folders without git) with the last build and rebuilds only on a change.
   # A tick without a change costs a few `git rev-parse`. The first build after `up` happens here too.
   refresh:
     image: ${KI_IMAGE:-ghcr.io/xamresor/postgres-knowledge-index:latest}

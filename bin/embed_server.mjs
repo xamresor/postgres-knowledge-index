@@ -24,12 +24,14 @@
 //
 // Settings: KI_EMBED_PORT (11435), KI_EMBED_HOST (127.0.0.1), KI_QMD_DIR (the qmd package folder;
 // default: found from the `qmd` command), QMD_EMBED_MODEL (qmd's own variable, default
-// embeddinggemma-300M Q8), QMD_LLAMA_GPU / QMD_FORCE_CPU (qmd's own switches).
+// embeddinggemma-300M Q8), QMD_LLAMA_GPU / QMD_FORCE_CPU (qmd's own switches), KI_EMBED_THREADS (CPU
+// threads; default: the cores and the CPU quota this process has, less one or two, bin/embed_threads.mjs).
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { capThreads, coreLimit } from "./embed_threads.mjs";
 
 // The old KB_* names still work: a KB_X that is set, with KI_X not set, becomes KI_X.
 for (const k of Object.keys(process.env)) {
@@ -44,7 +46,8 @@ function qmdDir() {
 
 const { LlamaCpp } = await import(pathToFileURL(path.join(qmdDir(), "dist", "llm.js")).href);
 // The model stays loaded while the server runs: a search must not wait for a load.
-const llm = new LlamaCpp({ inactivityTimeoutMs: 0 });
+const cores = coreLimit();
+const llm = capThreads(new LlamaCpp({ inactivityTimeoutMs: 0 }), cores);
 const MAX_BODY = 32 * 1024 * 1024;
 let queue = Promise.resolve();   // one request at a time: the engine splits a batch over its contexts itself
 
@@ -124,7 +127,7 @@ const server = http.createServer((req, res) => {
 const port = parseInt(process.env.KI_EMBED_PORT || "11435", 10);
 const host = process.env.KI_EMBED_HOST || "127.0.0.1";
 server.listen(port, host, () => {
-  console.error(`embed server on http://${host}:${port}/v1 (model ${llm.embedModelName})`);
+  console.error(`embed server on http://${host}:${port}/v1 (model ${llm.embedModelName}, at most ${cores} CPU threads)`);
 });
 for (const sig of ["SIGINT", "SIGTERM"]) {
   process.on(sig, async () => { server.close(); try { await llm.dispose(); } catch {} process.exit(0); });
