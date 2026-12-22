@@ -9,6 +9,10 @@ To install and set it up for a person, read and follow one page, in one task:
 - [Set up Knowledge Index (for an AI agent)](https://knowledge-index.sereda.lv/agent-setup.md): install the Docker stack, configure, build, connect the agent, set the rules, check
   (Claude Code: step 5 runs an installer; Codex and Cursor: the sections "If you are Codex" and "If you are Cursor" on the same page)
 
+Documents it reads next to the code: Markdown, PDF, Word (.docx, .rtf), OpenDocument text, EPUB, HTML, Jupyter
+notebooks, plain text, and scans through local OCR. Not released yet: Excel, PowerPoint, .doc, mail, signed containers,
+subtitles.
+
 ## Docs
 
 - [Getting started](https://knowledge-index.sereda.lv/getting-started): what it is and the first run
@@ -18,6 +22,7 @@ To install and set it up for a person, read and follow one page, in one task:
 - [Install and configure](https://knowledge-index.sereda.lv/install): wiring the agent, in detail
 - [Configuration reference](https://knowledge-index.sereda.lv/configuration): every `KI_*` setting and `ki.projects.toml` key
 - [Tools and add-ons](https://knowledge-index.sereda.lv/tools): the MCP tools and what each answers
+- [Security and data flow](https://knowledge-index.sereda.lv/security): what leaves the server, image signatures, questionnaire answers
 - [Pricing](https://knowledge-index.sereda.lv/pricing): free core, add-ons, license
 
 ## Earlier prototype

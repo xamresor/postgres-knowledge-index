@@ -51,6 +51,15 @@ Routes and calls are read from source for Laravel (PHP), Go, Python, Java and Ko
 TypeScript frontends. The graph itself comes from a parser that covers many more languages.
 [Tools and add-ons](tools.md) lists what each tool reads.
 
+## Which files can it read?
+
+Besides code: Markdown, PDF, Word (`.docx`, `.rtf`), OpenDocument text, e-books (`.epub`), web pages, Jupyter
+notebooks, plain text formats, and scans and photos through OCR on your own machine. From `.csv` and `.tsv` files it
+takes the column names and the number of rows.
+
+Built and coming in the next release: Excel, PowerPoint, the older `.doc` and `.xls`, mail with its attachments
+(`.eml`, `.msg`), signed containers (`.edoc`, `.asice`) and subtitles.
+
 ## How do I install it?
 
 One Docker Compose file: `docker compose -f compose.postgres.yml up -d`. Or point your AI agent at

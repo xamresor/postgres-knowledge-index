@@ -1145,3 +1145,15 @@ html:not(.dark) .atlas-why-more span { background-image: linear-gradient(105deg,
 }
 .atlas-nocode h2, .atlas-nocode h3 { font-weight: 700; }
 .atlas-nocode-fact a { color: var(--atlas-pink); text-decoration: underline; text-underline-offset: 3px; }
+
+/* file types on the home page (AtlasFormats.vue) */
+.atlas-formats ul { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 28px 16px; margin: 28px 0 0; padding: 0; list-style: none; }
+.atlas-formats li { display: flex; flex-direction: column; align-items: center; margin: 0; text-align: center; }
+.atlas-ftype { display: block; width: 92px; height: 92px; transition: transform 0.18s ease; }
+.atlas-formats li:hover .atlas-ftype { transform: translateY(-4px); }
+@media (prefers-reduced-motion: reduce) { .atlas-formats li:hover .atlas-ftype { transform: none; } }
+.atlas-formats b { margin-top: 10px; font-size: 15px; line-height: 1.3; color: var(--vp-c-text-1); }
+.atlas-formats span { margin-top: 4px; font-family: var(--vp-font-family-mono); font-size: 12.5px; line-height: 1.5; color: var(--vp-c-text-2); }
+@media (max-width: 1000px) { .atlas-formats ul { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (max-width: 639px) { .atlas-formats ul { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.atlas-formats em { margin-top: 6px; padding: 1px 10px; border: 1px solid var(--atlas-pink); border-radius: 999px; font-size: 12px; font-style: normal; line-height: 1.6; color: var(--vp-c-text-2); }
