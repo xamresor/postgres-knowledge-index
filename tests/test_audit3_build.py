@@ -461,6 +461,7 @@ class OcrBudget(unittest.TestCase):
         live: list[int] = []
 
         def fake_run(cmd, **kw):
+            cmd = cmd[next((i for i, a in enumerate(cmd) if a in ("pdftoppm", "tesseract")), 0):]   # past the capped launcher run_tool uses under threads
             if cmd[0] == "pdftoppm":
                 rendered.append(cmd)
                 prefix = cmd[-1]
@@ -475,7 +476,8 @@ class OcrBudget(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, \
                 mock.patch.object(pdf_ocr, "shutil_which", return_value="/usr/bin/pdftoppm"), \
                 mock.patch("subprocess.run", side_effect=fake_run), \
-                mock.patch.dict(os.environ, {"KI_OCR_MAX_PAGES": "3"}):
+                mock.patch.dict(os.environ, {"KI_OCR_MAX_PAGES": "3", "KI_OCR_JOBS": "1"}):
+            # KI_OCR_JOBS=1: one page image at a time (with N jobs, at most N; tests/test_parsers.py)
             pdf = Path(d) / "many.pdf"
             pdf.write_bytes(b"%PDF")
             text = pdf_ocr.extract(pdf)

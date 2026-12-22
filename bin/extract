@@ -2,6 +2,7 @@
 """Extract documents that are not markdown into markdown, so the doc index can see them.
 
     ki-extract <file> [...]            print the extracted markdown (with provenance) to stdout
+    ki-extract --no-ocr <file> [...]   the same without OCR; exit 3 when only OCR could read a file (a scan)
     ki-extract --into <dir> [--root <docs>] [--prune] [--from0] <file>...
                                        write <dir>/<path>.md instead (bin/ki uses this)
     ki-extract --list                  which formats can be extracted on this machine, and why not
@@ -171,7 +172,8 @@ def main(argv: list[str]) -> int:
             print("--into needs at least one file", file=sys.stderr)
             return 2
     if into is None:
-        return _to_stdout(args)
+        no_ocr = bool(args) and args[0] == "--no-ocr"
+        return _to_stdout(args[1:] if no_ocr else args, no_ocr)
 
     manifest, kept = _load_manifest(into), {}
     for name in args:
@@ -269,8 +271,13 @@ def main(argv: list[str]) -> int:
     return 0
 
 
-def _to_stdout(args: list[str]) -> int:
-    failures = 0
+NEEDS_OCR = 3   # exit code of --no-ocr: a file only OCR could read (the server shows no text of a scan)
+
+
+def _to_stdout(args: list[str], no_ocr: bool = False) -> int:
+    """Print the text of each file. `no_ocr` (the server at answer time, bin/ki_core.py): the parsers that
+    read a text layer only; a file that only OCR could read is a scan, exit NEEDS_OCR."""
+    failures = scans = 0
     for name in args:
         path = Path(name)
         if not path.is_file():
@@ -278,6 +285,10 @@ def _to_stdout(args: list[str]) -> int:
             failures += 1
             continue
         mods = parsers.runnable(path)
+        if no_ocr and mods and all(m.CONFIDENCE == parsers.OCR for m in mods):
+            print(f"skip {path.name}: needs OCR (a scan)", file=sys.stderr)
+            scans += 1
+            continue
         if not mods:
             needed = parsers.MISSING_TOOLS.get(path.suffix.lower())
             why = f"install {', '.join(needed)}" if needed else "no parser for this format"
@@ -286,6 +297,10 @@ def _to_stdout(args: list[str]) -> int:
             continue
         errors = []
         for module in mods:                 # best first; the next one after an ExtractError
+            if no_ocr and module.CONFIDENCE == parsers.OCR:
+                print(f"skip {path.name}: needs OCR (a scan): {'; '.join(errors)}", file=sys.stderr)
+                scans += 1
+                break
             try:
                 sys.stdout.write(parsers.with_provenance(module.extract(path), path, module))
                 break
@@ -294,7 +309,7 @@ def _to_stdout(args: list[str]) -> int:
         else:
             print(f"skip {path.name}: {'; '.join(errors)}", file=sys.stderr)
             failures += 1
-    return 1 if failures else 0
+    return 1 if failures else NEEDS_OCR if scans else 0
 
 
 if __name__ == "__main__":

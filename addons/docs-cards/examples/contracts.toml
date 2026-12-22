@@ -1,0 +1,162 @@
+# Index cards for commercial contracts (add-on docs-cards). Copy to <config>/cards/<project>.toml and adapt:
+# drop what your questions never ask, add the clause kinds your lawyers look for. Every name you keep is
+# something an agent can filter on; every item costs output tokens on each document.
+about = "Commercial contracts between companies: licences, supply, distribution, services, partnerships."
+
+[[field]]
+name = "parties"
+type = "list"
+ask = "Each party that signs the contract, with the short name the contract gives it, e.g. Acme Ltd (Supplier)."
+
+[[field]]
+name = "contract_type"
+type = "text"
+ask = "What kind of contract this is, in two to four words, e.g. distribution agreement, software licence."
+
+[[field]]
+name = "agreement_date"
+type = "date"
+ask = "The date the contract is made or signed, as stated at its start or by the signatures."
+
+[[field]]
+name = "effective_date"
+type = "date"
+ask = "The date the contract starts to apply, when the text gives one apart from the signing date."
+
+[[field]]
+name = "expiry_date"
+type = "date"
+ask = "The date the initial term ends, when the text gives a date."
+
+[[field]]
+name = "term"
+type = "text"
+ask = "How long the contract runs, in the contract's words, e.g. five years from the effective date."
+
+[[field]]
+name = "renewal"
+type = "text"
+ask = "Whether and how the contract renews, with the notice period to stop a renewal."
+
+[[field]]
+name = "governing_law"
+type = "text"
+ask = "The country or state whose law governs the contract, e.g. England and Wales, New York."
+
+[[field]]
+name = "courts_or_arbitration"
+type = "text"
+ask = "Where disputes are decided: the courts named, or the arbitration body and its seat."
+
+# The checklist: a provision of each kind, wherever it sits in the contract.
+[[check]]
+name = "no_competing_business"
+ask = "A party may not run or join a business that competes with the other party, for some time or in some area."
+
+[[check]]
+name = "sole_dealing"
+ask = "A party must buy only from, sell only to, or appoint only the other party, or grants it sole rights in a territory or field."
+
+[[check]]
+name = "no_poaching_customers"
+ask = "A party may not approach or take away the other party's customers or clients."
+
+[[check]]
+name = "no_hiring_staff"
+ask = "A party may not hire or try to hire the other party's employees or contractors."
+
+[[check]]
+name = "no_bad_mouthing"
+ask = "A party may not say or publish anything that harms the other party's reputation."
+
+[[check]]
+name = "end_without_cause"
+ask = "A party may end the contract without giving a reason, usually by giving notice."
+
+[[check]]
+name = "first_right"
+ask = "A party gets the first chance to buy, license, negotiate or match an offer before others."
+
+[[check]]
+name = "change_of_owner"
+ask = "Something happens when a party is bought, merged or controlled by someone else: consent needed, the right to end, or a payment."
+
+[[check]]
+name = "transfer_needs_consent"
+ask = "A party may not transfer or assign the contract or its rights without the other party's consent."
+
+[[check]]
+name = "share_of_income"
+ask = "A party pays the other a share of its revenue or profit, or royalties counted on sales."
+
+[[check]]
+name = "minimum_purchase"
+ask = "A party must buy, sell or pay at least a stated amount or quantity in a period."
+
+[[check]]
+name = "volume_limit"
+ask = "A cap on how much may be bought, sold, used or produced, or a fee that changes past a volume threshold."
+
+[[check]]
+name = "ip_goes_to_other_party"
+ask = "Intellectual property made by one party becomes the property of the other party."
+
+[[check]]
+name = "ip_owned_together"
+ask = "Both parties own some intellectual property together."
+
+[[check]]
+name = "licence_granted"
+ask = "A party grants the other a licence to use its intellectual property, software, trademarks or know-how."
+
+[[check]]
+name = "licence_not_transferable"
+ask = "A licence that the licensee may not transfer or sublicense."
+
+[[check]]
+name = "licence_forever_or_irrevocable"
+ask = "A licence that has no end date or that the licensor cannot take back."
+
+[[check]]
+name = "source_code_with_third_party"
+ask = "Source code is deposited with an independent third party and released to the licensee on set events."
+
+[[check]]
+name = "duties_after_end"
+ask = "Duties that continue after the contract ends: transition help, support, selling off stock, returning materials."
+
+[[check]]
+name = "right_to_inspect_records"
+ask = "A party may inspect or audit the other party's books, records or premises."
+
+[[check]]
+name = "liability_without_limit"
+ask = "A party's liability has no cap, or some kinds of liability are left out of the cap."
+
+[[check]]
+name = "liability_cap"
+ask = "A party's liability is limited to a sum, to the fees paid, or excludes some kinds of damage."
+
+[[check]]
+name = "fixed_damages"
+ask = "A fixed sum is due when a party breaches or ends the contract early (agreed damages or penalty)."
+
+[[check]]
+name = "warranty_period"
+ask = "A warranty that lasts a stated time, e.g. products free of defects for twelve months."
+
+[[check]]
+name = "insurance_required"
+ask = "A party must hold insurance of a stated kind or amount."
+
+[[check]]
+name = "promise_not_to_sue"
+ask = "A party promises not to bring a claim against the other, e.g. over intellectual property."
+
+[[check]]
+name = "outside_beneficiary"
+ask = "Someone who does not sign the contract may enforce it or benefit from it."
+
+[[check]]
+name = "best_price_promise"
+ask = "A party must give the other terms at least as good as it gives anyone else."

@@ -14,7 +14,62 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+## [0.22.0] — 2026-12-22
+
+Search over documents, after a bench of 2026-12-21 on 510 English contracts and 45 Latvian legal texts showed
+where KI lost: whole documents read at once, no complete lists, slow keyword queries, Latvian keywords.
+
 ### Added
+- **Settings per project.** `profile` and `[project.settings]` in `ki.projects.toml`, shipped profiles
+  (`default`, `code`, `contracts`, `legal`, `scans`, `notes`; your own in `<config>/profiles.toml`), and
+  `ki settings show|check|doc|measure`. A build says which build-time setting changed; a search over a stale
+  project says "rebuild needed". Every search and build setting of this release is in one registry
+  (`bin/tuning.py`), with its scope, when a change applies, what it costs and what was measured:
+  [tuning](docs/tuning.md). The env variables work as before. `ki settings show` never prints `KI_CARDS_KEY`.
+- **`docs_get` reads a part of a document**: `line`/`lines`, `section`, or a hit's `path:line`. Without them,
+  a short document comes whole and a long one as its headings and first lines (`KI_DOCS_WHOLE_CHARS`,
+  default 8000); `whole=true` gives the old answer. Docs hits of `search` name their line and section. On a
+  replayed agent run over 510 contracts the output of `docs_get` fell from 362,651 to 131,741 characters;
+  one such read held the answer for 11 of 28 questions, so an agent often reads twice.
+- **`docs_grep`**: every document whose text matches a regular expression, as a complete, counted list
+  sorted by path, with the documents it could not search named (a scan without text, a file not on the
+  server, the time budget). Accents are ignored by default. On 510 contracts four patterns gave the same
+  document sets as `grep -rilE`, 0.2-0.5 s a call. `KI_DOCS_GREP_*`.
+- **Add-on `docs-cards`** (Postgres): a model fills an index card per document from a schema
+  (`<config>/cards/<project>.toml`) at build time; `docs_filter` lists every document whose card matches a
+  filter, with each value's line and quote, and marks the values whose quote was not found. On 20 contracts
+  with a small model, 272 of 274 values were found in the text; on 510 contracts 7,698 of 7,739 (13.5 M
+  tokens of a small model, 48 minutes). `KI_CARDS_*`.
+- **`docs_scan` in the `docs-cards` add-on** (Postgres): every document that has a topic no card field
+  names. Candidates come from vectors and `docs_grep`, a model judges each one with a line and a checked
+  quote, the pass runs in the background (start, then ask again), and the verdicts are kept, so the same
+  topic again is free and `docs_filter` can filter by it. On 510 contracts and two topics with a small
+  model: recall 0.57 and 0.81 against checked labels, precision 0.57 and 0.17; about 1.3 million tokens a
+  topic. Treat its list as candidates to confirm. `KI_SCAN_*`.
+- **Measured after the work** (2026-12-22, 3 agent runs a variant, an agent that has only KI): contract point
+  questions 29 of 29 as before; lists the card schema names, mean F1 0.63 → 0.97; lists it does not name,
+  recall 0.03 → 0.61; 8 lists together 0.48 → 0.83, level with SQL over cards. On a held-out set of 15
+  point questions and 6 lists: 15 of 15, mean F1 0.68, where grep, SQL over cards and all tools together
+  reached 0.67-0.70. Latvian: the agent answers from the scanned PDFs themselves, 23 of 23, in half the
+  tokens. Next to other tools an agent now calls KI (9 of 9 runs, 0 of 3 before). **Not reached:** a contract
+  run got slower and costlier (12 minutes and 461k new tokens against 9 and 303k), because the agent asks a
+  running `docs_scan` pass for its progress many times and its answers are long. Details: [tuning](docs/tuning.md).
+- **Keyword search word by word.** A plain question in `lex` mode, and every question under
+  `KI_DOCS_MODE=bm25`, is searched word by word and summed (`KI_DOCS_LEX_SPLIT`, default on). Numbers such as
+  `2021-43-01` are also kept as one term (`KI_DOCS_NUMBER_TERMS`, Postgres, next build). Keywords alone, the
+  right document in the top 5: 22 Latvian legal questions 7 -> 17 -> 19; 28 English contract questions
+  11 -> 28. A Latvian stemmer was tried and made it worse (17 -> 14): not added.
+- **OCR reads pages side by side** (`KI_OCR_JOBS`, default half the cores, at most 4); the text keeps the page
+  order. A 34-page scan: 492 s with 1 job, 171 s with 4. For Latvian scans use `KI_OCR_LANGS=lav`: on 62
+  pages it kept 99.8% of the letters with diacritics, `lav+eng` 96.1%, `eng+lav` 95.1%.
+- **The server describes itself by what it holds.** A documents-only instance describes itself as a search
+  over its N documents, lists no graph or route tools, and `search` says what it searches.
+  `KI_TOOLS_BY_CONTENT=off` restores the old text. Whether an agent now picks KI next to other tools is not
+  measured.
+- **`ki/provenance` version 1 is a written contract** (`docs/provenance-contract.md`): each field with its
+  type and when it is present, stability rules, a fail-closed checklist, and the canonical form behind
+  `provenance_sha256`. JSON Schema at `/schemas/ki-provenance-v1.schema.json`.
+  `tests/test_provenance_contract.py` freezes the field list. The output is unchanged.
 - **`signer_fingerprint` in `git` and `blame` of `_meta["ki/provenance"]`**: the fingerprint of the key that
   signed, next to `signer`, for `good` and `good-untrusted`. A `signer` string can be the same for two keys; a
   gateway pins the fingerprint. Asked for by a gateway built on these facts.
@@ -23,6 +78,15 @@ The single source of truth for the current version is the `VERSION` file. It is 
   raw answers of one run.
 
 ### Fixed
+- **A docs keyword search no longer hangs.** It reads all words in one pass: a 20-word query on 510 contracts
+  took more than 12 minutes and now 0.04 s, with the same ranking (587 queries compared; 568 gave the same
+  documents, order and scores, 16 timed out in the old code). A docs search has a time limit
+  (`KI_DOCS_TIMEOUT`, 20 s) and a word cap (`KI_DOCS_MAX_WORDS`, 32); the answer says what it left out.
+- **A scanned document is never OCR-ed at answer time.** PDF and office files are extracted within a budget
+  per answer (`KI_DOCS_EXTRACT_BUDGET`, 15 s); with `docs-text` the stored text is used and nothing is
+  extracted.
+- **A second instance no longer restarts the shared embedder.** `KI_EMBED_RELEASE=auto` restarts
+  `ki-embed.service` only when the unit belongs to this instance.
 - **A project without a code file builds.** A folder of `.eml` or `.yaml` files alone failed every build
   ("No code files found") and stayed out of the index. It now gets an empty graph; `code_read`, `code_grep`
   and `file_info` answer for its files.
@@ -33,6 +97,11 @@ The single source of truth for the current version is the `VERSION` file. It is 
   or blame to report. The docs say it too.
 - **The test guard answers before the driver check** (`pg.connect`): on an interpreter without psycopg,
   `make test` failed `test_the_live_schema_is_refused_in_a_test_process`.
+
+### Security
+- **`projects[].remote` in `_meta["ki/provenance"]` loses its query string and fragment** as well as its
+  login: a token in `?private_token=...` or `#...` of a git URL never reaches an answer. The field keeps its
+  name and type.
 
 ## [0.21.0] — 2026-12-18
 

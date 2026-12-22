@@ -4,8 +4,8 @@ Version of 2026-12-03.
 
 These terms govern commercial licences for the paid add-ons of Knowledge Index (KI), supplied by SIA Mariman,
 registration no. 40203317803, Latgales iela 315-31, Rīga, Latvia ("we"). KI runs on your own servers. The core and
-four add-ons (`code-grep`, `docs-text`, `code-mode`, `tool-multicall`) are free software under AGPL-3.0-or-later. Nine add-ons (`scip`, `audit`,
-`metrics`, `datadict`, `fast-routes`, `co-change`, `api-breaking`, `triage`, `review`) have separate production-use terms
+four add-ons (`code-grep`, `docs-text`, `code-mode`, `tool-multicall`) are free software under AGPL-3.0-or-later. Ten add-ons (`scip`, `audit`,
+`metrics`, `datadict`, `fast-routes`, `co-change`, `api-breaking`, `triage`, `review`, `docs-cards`) have separate production-use terms
 under the Business Source License 1.1 ([licenses](licenses.md)).
 
 ## Who sells

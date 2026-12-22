@@ -48,6 +48,9 @@ LOOPBACK = ("localhost", "127.0.0.1", "::1")
 SHOWN_FRAMES = 12
 CONTEXT_CHARS = 160
 
+# which content the tools answer for (bin/surface.py): errors and tickets mapped onto code
+CONTENT = {"triage_error": (frozenset({"code"}), ""), "triage_ticket": (frozenset({"code"}), "")}
+
 TOOLS = [
     {"name": "triage_error",
      "description": "Where an error happened, without reading the code: paste a stack trace, an error text "

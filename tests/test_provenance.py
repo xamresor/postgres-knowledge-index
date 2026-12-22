@@ -5,7 +5,8 @@ the main branch against an e-mail, a vendored file against the team's own code).
 each tool result names its sources as fields: the projects with their channel, remote, branch and the commit
 the last build saw, and each `path:line` the answer points at. The text of the answer does not change.
 
-* Only facts the index has. KI does not check commit signatures, so there is no signer field.
+* Only facts the index has. On request, `git` and `blame` name the signature state git reports; `signer`
+  and `signer_fingerprint` only when git checked the signature against the repository's allowed signers.
 * A remote never carries its credentials.
 * A caller sees the facts of the projects it may see, and of no other.
 * A call may ask for more with the argument `provenance`, one value or several with commas, or `all`:
@@ -65,6 +66,17 @@ class Facts(Base):
 
     def test_the_credentials_of_a_remote_stay_out(self):
         self.assertNotIn("s3cret", repr(ki_core.provenance("shop-api:app/Order.php:12: x")))
+
+    def test_a_token_in_the_query_or_fragment_of_a_remote_stays_out(self):
+        blocks = BLOCKS + [{"name": "vendor", "git": "https://git.example.com/v/lib.git?private_token=t0ken#k3y"}]
+        with mock.patch.object(ki_core, "_project_blocks", lambda cfg=None: blocks), \
+                mock.patch.object(ki_core, "PROJECTS", {b["name"]: [] for b in blocks}):
+            ki_core._PROVENANCE_CACHE.clear()
+            got = ki_core.provenance("vendor:src/a.php:3: x")
+        self.assertEqual(got["projects"], [{"project": "vendor", "channel": "git",
+                                            "remote": "https://git.example.com/v/lib.git"}])
+        self.assertNotIn("t0ken", repr(got))
+        self.assertNotIn("k3y", repr(got))
 
     def test_a_local_project_names_its_commit_and_no_folder(self):
         got = ki_core.provenance("[projects: shop-web]\n- .a() [calls] src/App.vue:L4")

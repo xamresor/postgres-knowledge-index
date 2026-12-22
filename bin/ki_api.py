@@ -145,7 +145,8 @@ def dispatch(method: str, path: str, query: dict, body: dict) -> dict:
     if method == "GET" and path == "/tools":
         return {"tools": ki_core.tools()}
     if method == "GET" and path == "/doc":
-        return {"text": ki_core.call_tool("docs_get", {"path": query.get("path", "")})}
+        # the whole document: a program asks for the text, not for an outline (docs_get with whole=true)
+        return {"text": ki_core.call_tool("docs_get", {"path": query.get("path", ""), "whole": True})}
     if method == "POST" and path == "/call":
         name = body.get("name", "")
         return {"text": ki_core.call_tool(name, body.get("arguments", {}) or {})}

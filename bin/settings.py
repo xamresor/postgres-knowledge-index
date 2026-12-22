@@ -84,6 +84,31 @@ REGISTRY: dict[str, Setting] = {s.key: s for s in (
             "After how many days the argument of a tool call (the question asked) is blanked. The call itself "
             "stays, so the counts per tool, user and day stay. 0: arguments are kept as long as the call.",
             "KI_RETENTION_ARGS_DAYS", minimum=1, answers=False),
+    # 2026-12-22: a bench agent made no KI search call next to other tools over a folder of contracts; the
+    # server called itself a code base and offered graph tools there (bin/surface.py).
+    Setting("tools_by_content", ("on", "off"), "on",
+            "What the server tells an agent: on (the default): the instructions and the tool list follow what the "
+            "caller's projects hold. A documents-only view is described as a search over its documents and lists "
+            "no code tools; a code view keeps the code text. off: every tool and the code text, as before.",
+            "KI_TOOLS_BY_CONTENT", answers=False),   # it changes which tools are offered, not an answer's text
+    # 2026-12-22: docs_get gave every document whole; on long contracts an agent read them page by page.
+    Setting("docs_whole_chars", ("0", "4000", "8000", "16000", "50000"), "8000",
+            "docs_get without a range gives a document of up to this many characters whole; a longer one as its "
+            "headings (with line numbers) and first lines, and the agent then reads a part by line or section. "
+            "0: always the whole document, in pages.",
+            "KI_DOCS_WHOLE_CHARS", minimum=1000),
+    Setting("docs_read_lines", ("20", "40", "80", "200"), "40",
+            "How many lines docs_get reads from `line` when the call does not say `lines`.",
+            "KI_DOCS_READ_LINES", minimum=1),
+    Setting("docs_part_chars", ("0", "2000", "4000", "8000", "16000"), "4000",
+            "A section, or lines read from `line` without `lines`, stop at this many characters (at a line end, one "
+            "line at least) and say where the rest goes on. 0: no budget. Lines asked for with `lines` are read as "
+            "asked.",
+            "KI_DOCS_PART_CHARS", minimum=500),
+    Setting("docs_hit_section", ("on", "off"), "on",
+            "on: each docs hit of search names the line it matched and the section around it (heading path and "
+            "line range), to read with docs_get. off: the hit names its file and lines only.",
+            "KI_DOCS_HIT_SECTION"),
 )}
 
 

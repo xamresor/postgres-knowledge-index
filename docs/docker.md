@@ -169,7 +169,7 @@ KI_ADDONS: tool-multicall,fast-routes,metrics
 ```
 
 The admin pages need no add-on: they are part of the core. `code-grep` and `docs-text` keep text on the server and are
-off by default ([tools](tools.md)). The BSL add-ons (`fast-routes`, `metrics`, `audit`, `scip`, `datadict`, `co-change`, `api-breaking`, `review`) are in
+off by default ([tools](tools.md)). The BSL add-ons (`fast-routes`, `metrics`, `audit`, `scip`, `datadict`, `co-change`, `api-breaking`, `review`, `docs-cards`) are in
 `addons/`: free for personal use, a license for a company's work ([licenses](licenses.md)). With only environment
 variables, declare personal use with `KI_LICENSE_PERSONAL: "Your Name"` or set a key with `KI_LICENSE`.
 Call logs and the `audit` add-on stay on your server, and they hold the arguments of the queries.

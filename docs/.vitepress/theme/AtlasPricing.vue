@@ -13,7 +13,7 @@ import AtlasContactForm from './AtlasContactForm.vue'
 
     <p class="atlas-free-banner">
       <strong>For personal use everything is free, add-ons too.</strong>
-      The core and the four add-ons a company needs to work with it are AGPL-3.0, free for anyone. Nine optional
+      The core and the four add-ons a company needs to work with it are AGPL-3.0, free for anyone. Ten optional
       add-ons are under BSL 1.1. To use those in a company's work, the company needs a license, per seat.
     </p>
 

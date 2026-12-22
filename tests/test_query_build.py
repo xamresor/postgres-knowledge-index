@@ -85,11 +85,23 @@ class BuildTest(unittest.TestCase):
 
 class IntegrationTest(unittest.TestCase):
     def test_core_uses_a_document_for_auto_and_hybrid_but_not_for_explicit_modes(self):
+        import os
+        from unittest import mock
         import ki_core
         auto = ki_core._qmd_cmd({"mode": "auto"}, "на каком порту работает doc-search")[2]
         self.assertIn("lex: порту", auto)
+        # since 2026-12-22 (KI_DOCS_LEX_SPLIT, on by default) a plain question in `lex` mode is split too,
+        # without a `vec:` line; query syntax (quotes, -word) stays the caller's decision
         lex = ki_core._qmd_cmd({"mode": "lex"}, "на каком порту работает doc-search")[2]
-        self.assertNotIn("lex: ", lex, "an explicit mode is the caller's decision, not ours")
+        self.assertIn("lex: порту", lex)
+        self.assertNotIn("vec:", lex)
+        negated = ki_core._qmd_cmd({"mode": "lex"}, "порту doc-search -beta")[2]
+        self.assertNotIn("lex: ", negated, "query syntax is the caller's decision, not ours")
+        quoted = ki_core._qmd_cmd({"mode": "lex"}, 'на каком порту "работает doc-search"')[2]
+        self.assertIn('lex: "работает doc-search"', quoted, "a quoted part stays a phrase")
+        with mock.patch.dict(os.environ, {"KI_DOCS_LEX_SPLIT": "off"}):
+            lex = ki_core._qmd_cmd({"mode": "lex"}, "на каком порту работает doc-search")[2]
+        self.assertNotIn("lex: ", lex)
         vec = ki_core._qmd_cmd({"mode": "vec"}, "на каком порту")[2]
         self.assertNotIn("lex: ", vec)
 

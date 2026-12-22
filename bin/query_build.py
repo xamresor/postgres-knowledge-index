@@ -77,15 +77,43 @@ def terms(query: str, max_terms: int = MAX_TERMS) -> list[str]:
     return out
 
 
+def has_syntax(query: str) -> bool:
+    """True if a keyword query is a query document or holds a -negation: the caller's own query, which
+    goes to the keyword search as written. (A "quoted phrase" alone is not: questions quote titles.)"""
+    return is_structured(query) or bool(re.search(r"(^|\s)-\w", query))
+
+
+QUOTED = re.compile(r'"([^"]*)"')
+
+
+def phrases(query: str) -> list[str]:
+    """The "quoted" parts of a question with two words or more, in order (a law's or a document's title)."""
+    out = []
+    for m in QUOTED.finditer(query):
+        p = " ".join(m.group(1).split())
+        if len(p.split()) > 1 and p not in out:
+            out.append(p)
+    return out
+
+
 def is_structured(query: str) -> bool:
     """True if the caller already wrote a query document — then we must not rewrite it."""
     return bool(re.match(r"^\s*(intent|lex|vec|hyde)\s*:", query, re.MULTILINE))
 
 
-def build(query: str, want_vector: bool = True) -> str:
+NUMBER = re.compile(r"[0-9]+(?:[-./][0-9]+)+")
+
+
+def build(query: str, want_vector: bool = True, number_terms: bool = False, keep_phrases: bool = False) -> str:
     """A qmd query document for `query`. Falls back to the raw text when there is nothing to split.
 
     `want_vector=False` keeps it purely lexical (used when the caller asked for `mode=lex`).
+    `number_terms=True` (Postgres, KI_DOCS_NUMBER_TERMS): a number written with dots or dashes
+    (`2021-43-01`, `4.1`) also gets a line with its digits joined, the term the build stores for it
+    (bin/pg_lex.py `joined_numbers`). The lines come after the words: qmd's way of fusing counts the
+    first list double.
+    `keep_phrases=True` (a `lex` question): each "quoted" part of two words or more is one more line, as
+    a phrase, after the words.
     """
     if is_structured(query):
         return query
@@ -95,6 +123,11 @@ def build(query: str, want_vector: bool = True) -> str:
     if not words:
         return query
     lines = [f"intent: {query}"] + [f"lex: {w}" for w in words]
+    if keep_phrases:
+        lines += [f'lex: "{p}"' for p in phrases(query)]
+    if number_terms:
+        joined = [re.sub(r"[^0-9]", "", w) for w in words if NUMBER.fullmatch(w)]
+        lines += [f"lex: {j}" for j in dict.fromkeys(joined) if j not in words]
     if want_vector:
         lines.append(f"vec: {query}")
     return "\n".join(lines)

@@ -1405,6 +1405,7 @@ TOOL_EXAMPLES = {
     "run_code": {"code": "const r = ki('contracts_search', {query: 'login'});\n"
                          "return r.split('\\n').filter(l => l.startsWith('POST')).join('\\n')"},
     "contracts_search": {"query": "POST login"},
+    "docs_grep": {"pattern": "refund|chargeback", "ignore_case": True},
     "connections": {},
     "problems": {},
     "version": {},

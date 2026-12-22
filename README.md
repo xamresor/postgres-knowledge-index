@@ -101,6 +101,7 @@ Off until you install them; an add-on that is off adds no tool, page or route.
 | `audit` | an Audit tab: sign-ins, admin actions, every tool call with user and argument (paid for company use) | the admin pages |
 | `scip` | precise edges from SCIP indexes (paid for company use) | a SCIP indexer or a ready `index.scip` |
 | `datadict` | the meaning of each table (paid for company use) | a `datadict/<project>.toml` file |
+| `docs-cards` | an index card per document, filled by your model from your schema: `docs_filter` lists every document with a given fact or clause, `docs_scan` judges every document on a topic the schema does not name (paid for company use) | Postgres, a card schema, a model |
 
 The first four are part of the AGPL core. The paid ones are free for personal use: see the License section.
 `ki addon list` shows what is on, `ki addon remove <name>` switches one off. The admin pages (`/admin`:
@@ -138,8 +139,8 @@ versions must stay under the AGPL, and that includes running a changed KI as a s
 can then ask for the source of what they use. Versions up to 0.13.0 were released under GPL-3.0-or-later.
 
 The core and the add-ons `code-grep`, `docs-text`, `code-mode` and `tool-multicall` are AGPL: free for anyone,
-companies too. Nine optional add-ons in `addons/` (`scip`, `audit`, `metrics`, `datadict`, `fast-routes`,
-`co-change`, `api-breaking`, `triage`, `review`) are under the Business Source License 1.1: free for personal and
+companies too. Ten optional add-ons in `addons/` (`scip`, `audit`, `metrics`, `datadict`, `fast-routes`,
+`co-change`, `api-breaking`, `triage`, `review`, `docs-cards`) are under the Business Source License 1.1: free for personal and
 non-commercial use; a company that uses them in its work needs a license for one named holder: EUR 15 per seat per
 month, or EUR 150 per seat per year, excl. VAT, sold by SIA Mariman (registration no. 40203317803, Latgales iela 315-31, Rīga,
 Latvia). A free 30-day trial key covers all of them. See [docs/licenses.md](docs/licenses.md).

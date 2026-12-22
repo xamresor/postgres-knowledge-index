@@ -24,6 +24,9 @@ API_FILE_RE = re.compile(r"(Http/Resources|Http/Requests|Http/Controllers|Models
 COMMON = {"id", "data", "type", "name", "status", "message", "errors", "created_at", "updated_at", "required",
           "nullable", "string", "integer", "boolean", "array", "sometimes", "date", "numeric", "email"}
 
+# which content the tool answers for (bin/surface.py): a backend diff against frontend code
+CONTENT = {"api_breaking": (frozenset({"code"}), "")}
+
 TOOLS = [{
     "name": "api_breaking",
     "description": "For a backend diff: response or request fields it removes and routes it drops that "

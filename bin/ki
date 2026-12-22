@@ -6,7 +6,7 @@
 # clusters + renders the full graph.html, and (re)indexes docs into qmd.
 #
 # Usage: bin/ki build | update | graph | docs | label | status | coverage | qmd-backend | add <path|url> [name] |
-#        remove <name> | sync | host-access [show] | clean | --version
+#        remove <name> | sync | host-access [show] | settings ... | clean | --version
 set -euo pipefail
 # The old KB_* names still work: a KB_X that is set, with KI_X not set, becomes KI_X (bin/ki_env.py does the same in Python).
 for _v in $(compgen -e KB_ || true); do _n="KI_${_v#KB_}"; [ -n "${!_n+x}" ] || export "$_n=${!_v}"; done
@@ -254,9 +254,10 @@ for i, p in enumerate(projects, 1):
         sys.exit(f"error: {cfg}: project {name!r}: `keep_repo` must be true or false")
     if p.get("keep_repo") and not p.get("git"):
         sys.exit(f"error: {cfg}: project {name!r}: `keep_repo` needs `git`")
-    for k in sorted(set(p) - set(KEYS) - {"keep_repo"}):
-        print(f"warning: {cfg}: project {name!r}: unknown key `{k}` (known: {', '.join(KEYS + ('keep_repo',))})",
-              file=sys.stderr)
+    # `profile` and `[project.settings]`: the project's tunable settings, checked below (bin/tuning.py)
+    for k in sorted(set(p) - set(KEYS) - {"keep_repo", "profile", "settings"}):
+        print(f"warning: {cfg}: project {name!r}: unknown key `{k}` "
+              f"(known: {', '.join(KEYS + ('keep_repo', 'profile', 'settings'))})", file=sys.stderr)
     out = val(p, "graph_out") or default_out
     if out not in GRAPH_OUT:
         sys.exit(f"error: {cfg}: project {name!r}: `graph_out` must be one of {', '.join(GRAPH_OUT)}")
@@ -278,6 +279,11 @@ for i, p in enumerate(projects, 1):
                              "its folders relative to the repository")
     elif val(p, "branch"):
         sys.exit(f"error: {cfg}: project {name!r}: `branch` needs `git`")
+# A profile that does not exist, a setting the registry does not know or a value it does not allow stops the
+# build with its name (`ki settings check` says the same without building).
+import tuning
+for problem in tuning.problems():
+    sys.exit(f"error: {problem}")
 # `serves` names the projects whose route tables the calls are matched against: each one must be a
 # project with `routes`, or the HTTP linker has no table to read.
 with_routes = {p["name"] for p in projects if p.get("routes")}
@@ -303,6 +309,12 @@ for p in projects:
 PY
 }
 read_projects() { [ -z "$PROJECTS" ] || printf '%s\n' "$PROJECTS"; }
+
+# The build-time settings of one project (bin/tuning.py: its own value, its profile, the server setting,
+# the default), as KEY=value lines in PENV: the extraction tools get them as their environment.
+PENV=()
+tuning_env() { mapfile -t PENV < <("$PY" "$KI/bin/tuning.py" env "$1"); }
+penv() { local kv; for kv in "${PENV[@]}"; do [ "${kv%%=*}" = "$1" ] && { echo "${kv#*=}"; return; }; done; }
 
 # The migration folders of the Laravel projects. bin/link_data.py reads them for the FK edges, and the build
 # signature hashes them. The app folder is `routes`; when `routes` names a ready route table (Docker: the
@@ -1055,6 +1067,10 @@ build_docs() {
   mkdir -p "$DOCS_STAGE"
   local staged=0 keep=()
   local roots=() synced readme
+  # A build-time setting of a project that changed since its last build: said here; every document is
+  # extracted again anyway (the stage is new each build), and the Postgres sync embeds a project again
+  # when its chunking changed (bin/pg_docs.py).
+  "$PG_PY" "$KI/bin/tuning.py" changed $(read_projects | cut -d'|' -f1) "$SELF_DOCS" || true
   # A synced project (`ki sync`) also gives the README at the top of its repository (its code folder).
   synced=" $("$PY" "$KI/bin/sync_sources.py" names "$CFG" "$SYNCED" 2>/dev/null | tr '\n' ' ') "
   while IFS='|' read -r name code docs routes calls serves git branch gout; do
@@ -1071,6 +1087,7 @@ build_docs() {
   for root in "${roots[@]}"; do
     name="${root%%|*}"; docs="${root#*|}"; readme="${docs#*|}"; docs="${docs%%|*}"
     keep+=("$name")
+    tuning_env "$name"
     mkdir -p "$DOCS_STAGE/$name"
     if [ -z "$docs" ]; then   # a README alone
       cp -- "$readme" "$DOCS_STAGE/$name/README.md"
@@ -1094,7 +1111,7 @@ build_docs() {
     # Extracted files carry a provenance header, so an OCR'd scan is never mistaken for authored
     # text. bin/extract skips a source whose size and mtime did not change, and --prune removes the
     # extract of a deleted source. KI_EXTRACT=0 switches extraction off and removes the extracts.
-    if [ "${KI_EXTRACT:-1}" != "0" ]; then
+    if [ "$(penv KI_EXTRACT)" != "0" ]; then
       # An unreadable folder under the docs root makes find exit 1: warn and go on, so the other
       # projects' docs and the qmd update still run. Without a full list, --prune is left out: the
       # extracts of the unreadable folder stay until it can be read again.
@@ -1108,7 +1125,7 @@ build_docs() {
         prune=""
       fi
       if [ -n "$prune" ] || [ -s "$list" ]; then
-        { "$PY" "$KI/bin/extract" --into "$DOCS_STAGE/$name" --root "$docs" $prune --from0 <"$list" 2>&1 || true; } \
+        { env "${PENV[@]}" "$PY" "$KI/bin/extract" --into "$DOCS_STAGE/$name" --root "$docs" $prune --from0 <"$list" 2>&1 || true; } \
           | sed 's/^/    /'
       fi
       rm -f "$list"
@@ -1125,29 +1142,30 @@ build_docs() {
   # Documents that live inside the code folders (a package README, a vendor's API spec as PDF next to its
   # client): staged under ki-in-code/<code folder>/, so the doc index sees them although they are not in the
   # docs folder. Only document formats: a .txt, .csv or picture next to code is data, not a doc.
-  # KI_IN_CODE_DOCS=0 switches it off.
+  # KI_IN_CODE_DOCS=0 (or the project's `in_code_docs = "0"`) switches it off.
   local c i dest n_in
-  if [ "${KI_IN_CODE_DOCS:-1}" != "0" ]; then
-    while IFS='|' read -r name code docs routes calls serves git branch gout; do
-      [ -n "$code" ] || continue
-      rm -rf "$DOCS_STAGE/$name/ki-in-code"
-      n_in=0; i=0
-      IFS=',' read -ra cs <<<"$code"
-      for c in "${cs[@]}"; do
-        i=$((i + 1))
-        [ -d "$c" ] || continue
-        # inside the docs folder already staged: skip it here
-        if [ -n "$docs" ] && { [[ "$docs" == "$c" ]] || [[ "$docs" == "$c"/* ]]; }; then continue; fi
-        dest="$DOCS_STAGE/$name/ki-in-code/$i-$(basename "$c")"
-        local list; list="$(mktemp)"
-        find "$c" \( -name node_modules -o -name vendor -o -name .git -o -name dist -o -name build \) -prune -o \
-          -type f \( -iname '*.md' -o -iname '*.pdf' -o -iname '*.docx' -o -iname '*.odt' -o -iname '*.rtf' \
-          -o -iname '*.rst' -o -iname '*.adoc' \) "${SECRET_FIND[@]}" -print0 2>/dev/null >"$list" || true
-        if [ -s "$list" ]; then
-          mkdir -p "$dest"
-          local md other
-          md="$(mktemp)"; other="$(mktemp)"
-          "$PY" - "$list" "$c" "$md" "$other" <<'PYEOF'
+  while IFS='|' read -r name code docs routes calls serves git branch gout; do
+    [ -n "$code" ] || continue
+    rm -rf "$DOCS_STAGE/$name/ki-in-code"
+    tuning_env "$name"
+    [ "$(penv KI_IN_CODE_DOCS)" != "0" ] || continue
+    n_in=0; i=0
+    IFS=',' read -ra cs <<<"$code"
+    for c in "${cs[@]}"; do
+      i=$((i + 1))
+      [ -d "$c" ] || continue
+      # inside the docs folder already staged: skip it here
+      if [ -n "$docs" ] && { [[ "$docs" == "$c" ]] || [[ "$docs" == "$c"/* ]]; }; then continue; fi
+      dest="$DOCS_STAGE/$name/ki-in-code/$i-$(basename "$c")"
+      local list; list="$(mktemp)"
+      find "$c" \( -name node_modules -o -name vendor -o -name .git -o -name dist -o -name build \) -prune -o \
+        -type f \( -iname '*.md' -o -iname '*.pdf' -o -iname '*.docx' -o -iname '*.odt' -o -iname '*.rtf' \
+        -o -iname '*.rst' -o -iname '*.adoc' \) "${SECRET_FIND[@]}" -print0 2>/dev/null >"$list" || true
+      if [ -s "$list" ]; then
+        mkdir -p "$dest"
+        local md other
+        md="$(mktemp)"; other="$(mktemp)"
+        "$PY" - "$list" "$c" "$md" "$other" <<'PYEOF'
 import sys
 names = [n for n in open(sys.argv[1], "rb").read().split(b"\0") if n]
 root = sys.argv[2].encode().rstrip(b"/") + b"/"
@@ -1156,24 +1174,23 @@ other = [n for n in names if not n.lower().endswith(b".md")]
 open(sys.argv[3], "wb").write(b"\0".join(md))
 open(sys.argv[4], "wb").write(b"\0".join(other))
 PYEOF
-          if [ -s "$md" ]; then
-            rsync -a --chmod=u+rwX --safe-links --from0 --files-from="$md" "$c/" "$dest/" 2>/dev/null || true
-          fi
-          if [ -s "$other" ] && [ "${KI_EXTRACT:-1}" != "0" ]; then
-            { "$PY" "$KI/bin/extract" --into "$dest" --root "$c" --from0 <"$other" 2>&1 || true; } | sed 's/^/    /'
-          fi
-          rm -f "$md" "$other"
-          n_in=$((n_in + $(find "$dest" -name '*.md' | wc -l)))
+        if [ -s "$md" ]; then
+          rsync -a --chmod=u+rwX --safe-links --from0 --files-from="$md" "$c/" "$dest/" 2>/dev/null || true
         fi
-        rm -f "$list"
-      done
-      if [ "$n_in" -gt 0 ]; then
-        [[ " ${keep[*]} " == *" $name "* ]] || keep+=("$name")
-        echo "  [$name] staged $n_in docs from the code folders"
-        staged=1
+        if [ -s "$other" ] && [ "$(penv KI_EXTRACT)" != "0" ]; then
+          { env "${PENV[@]}" "$PY" "$KI/bin/extract" --into "$dest" --root "$c" --from0 <"$other" 2>&1 || true; } | sed 's/^/    /'
+        fi
+        rm -f "$md" "$other"
+        n_in=$((n_in + $(find "$dest" -name '*.md' | wc -l)))
       fi
-    done < <(read_projects)
-  fi
+      rm -f "$list"
+    done
+    if [ "$n_in" -gt 0 ]; then
+      [[ " ${keep[*]} " == *" $name "* ]] || keep+=("$name")
+      echo "  [$name] staged $n_in docs from the code folders"
+      staged=1
+    fi
+  done < <(read_projects)
   # drop the staged docs of a project that left ki.projects.toml
   local d
   for d in "$DOCS_STAGE"/*/; do
@@ -1210,6 +1227,8 @@ PYEOF
       echo "error: the docs sync into Postgres failed — the database keeps the previous docs" >&2
       return 1
     fi
+    # the settings these projects were built with: a later change says "rebuild needed" (bin/tuning.py)
+    "$py" "$KI/bin/tuning.py" mark-built "${keep[@]}" || echo "  warning: the build settings were not stored" >&2
     [ "${BUILD_KIND:-}" = "update" ] || KI_COLLECTION="$COLLECTION" "$py" "$KI/bin/pg_docs.py" status || true
     return 0
   fi
@@ -1260,6 +1279,7 @@ PYEOF
     | LC_ALL=C sort | tr '\n' ' ' > "$CACHE/qmd-collections.new" && mv -f "$CACHE/qmd-collections.new" "$CACHE/qmd-collections"
   qmd update 2>/dev/null || true
   qmd_embed
+  "$PY" "$KI/bin/tuning.py" mark-built "${keep[@]}" || echo "  warning: the build settings were not stored" >&2
   [ "${BUILD_KIND:-}" = "update" ] || qmd status || true   # `ki update` discards this output anyway
 }
 
@@ -1584,6 +1604,7 @@ case "${1:-build}" in
           exec "$PG_PY" "$KI/bin/host_access.py" run "$CFG" "$SYNCED" ;;
   clean)  take_build_lock; ki_clean ;;
   license) shift; "$PG_PY" "$KI/bin/license.py" "$@" ;;   # set <key> | show | clear | personal "<name>"
+  settings) shift; "$PG_PY" "$KI/bin/tuning.py" "$@" ;;   # show [project] | get <key> [project] | check | doc [--write <file>] | profiles | measure <questions>
   privacy) shift; "$PG_PY" "$KI/bin/privacy.py" "$@" ;;   # retention | prune | export --user <n> | erase --user <n> [--account] [--force]
-  *) echo "usage: ki {build|graph|docs|update|label|status|coverage|open|vendor|qmd-backend|addon|license|privacy|add|remove|sync|host-access|clean|--version}"; exit 1 ;;
+  *) echo "usage: ki {build|graph|docs|update|label|status|coverage|open|vendor|qmd-backend|addon|license|settings|privacy|add|remove|sync|host-access|clean|--version}"; exit 1 ;;
 esac

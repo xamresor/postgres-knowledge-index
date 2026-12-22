@@ -44,12 +44,14 @@ import os
 import re
 import sys
 import threading
+import time
 import unicodedata
 
 import embed_client
 import pg
 import pg_backend
 import pg_lex
+import tuning
 import vector_key
 
 try:
@@ -78,6 +80,49 @@ def keep_text() -> bool:
     snippets, `docs_get` and phrase search. Off (the default) the index holds no text (CONTRIBUTING.md, hard rule)."""
     import addons
     return addons.on("docs-text")
+
+
+def docs_timeout(projects=()) -> float:
+    """Setting `docs_timeout` (KI_DOCS_TIMEOUT, bin/tuning.py): seconds one docs search may run in the
+    database (all its statements together), default 20. 0 = no limit. A bad server value reads as the
+    default. Per project: the value of the searched projects when they agree, else the server value."""
+    return float(tuning.value_for("docs_timeout", projects))
+
+
+def max_words(projects=()) -> int:
+    """Setting `docs_max_words` (KI_DOCS_MAX_WORDS): the most different words (or quoted phrases) one keyword
+    query keeps, default 32. Over it, the shortest words are left out and the answer names them. A bad
+    server value reads as the default. Per project as docs_timeout."""
+    return int(tuning.value_for("docs_max_words", projects))
+
+
+class TimedOut(Exception):
+    """A docs search ran past KI_DOCS_TIMEOUT. The message tells the agent how to narrow the query."""
+
+    def __init__(self, seconds: float):
+        super().__init__(
+            f"docs search stopped after {seconds:g} s (KI_DOCS_TIMEOUT): the query is too broad for this index. "
+            f"Narrow it: fewer and rarer words, a quoted phrase, a project or scope, or mode \"vec\"")
+
+
+def number_terms(project: str | None = None) -> bool:
+    """Setting `docs_number_terms` (KI_DOCS_NUMBER_TERMS, per project): `on` (the default) = the keyword
+    index also holds each number written with dots, dashes or slashes as one term, its digits joined
+    (`2021-43-01` -> `20214301`, bin/pg_lex.py `joined_numbers`); `off` = only its parts, as FTS5 keeps them.
+    Read at build time; a change is noticed by the next build, which writes the keyword terms of every
+    document again (no embedding)."""
+    return tuning.value("docs_number_terms", project) == "on"
+
+
+def term_rule(project: str | None = None) -> str:
+    """The rule the keyword terms of a document are made by, stored per collection in `meta`: a build
+    under another rule writes the terms again. `porter` = FTS5 `porter unicode61` alone, the rule of every
+    index built before the rule was stored."""
+    return "porter+numbers" if number_terms(project) else "porter"
+
+
+def _rule_key(collection: str) -> str:
+    return f"docs_terms:{collection}"
 
 
 def prefix() -> str:
@@ -458,10 +503,11 @@ def chunk_sections(content: str, target: int = SECTION_TARGET, low: int = SECTIO
     return [((" › ".join(heads) + "\n\n" + text) if heads else text, at) for heads, text, at in joined]
 
 
-def embedding_chunks(content: str, count_tokens=None) -> list[tuple[str, int]]:
-    """The chunks a document is embedded in: by section (the default since 2026-11-28) or qmd's (KI_CHUNKING=qmd).
-    Cut from the files at build time, so it works with the add-on `docs-text` off."""
-    if os.environ.get("KI_CHUNKING", "").strip().lower() == "qmd":
+def embedding_chunks(content: str, count_tokens=None, project: str | None = None) -> list[tuple[str, int]]:
+    """The chunks a document is embedded in: by section (the default since 2026-11-28) or qmd's (KI_CHUNKING=qmd,
+    or the project's `chunking`, bin/tuning.py). Cut from the files at build time, so it works with the add-on
+    `docs-text` off."""
+    if tuning.value("chunking", project) == "qmd":
         return chunk_for_embedding(content, count_tokens)
     return chunk_sections(content)
 
@@ -552,6 +598,9 @@ def rrf(lists: list[list[dict]], weights: list[float], k: int = RRF_K, bonus: bo
             else:
                 e["score"] += w / (k + rank + 1)
                 e["top"] = min(e["top"], rank)
+                if "chunkPos" in r and "chunkPos" not in e["result"]:
+                    # where the vector chunk is: the hit's line when the server keeps no text (2026-12-22)
+                    e["result"] = {**e["result"], "chunkPos": r["chunkPos"]}
     if bonus:
         for e in scores.values():
             e["score"] += 0.05 if e["top"] == 0 else 0.02 if e["top"] <= 2 else 0.0
@@ -630,24 +679,62 @@ _WEIGHT = (f"CASE field WHEN 0 THEN {FIELD_WEIGHTS[0]}::float8 WHEN 1 THEN {FIEL
            f"ELSE {FIELD_WEIGHTS[2]}::float8 END")
 
 
+def _units(positive: list, negative: list) -> tuple[list, list[int], int]:
+    """The distinct phrases of a query ("units": positive ones first, then negative ones), and for each
+    positive phrase, in query order, the number of its unit. A repeated phrase is read once; it still
+    counts once per time it is written, as in FTS5."""
+    units: list = []
+    of: dict = {}
+    for ph in positive:
+        if ph not in of:
+            of[ph] = len(units)
+            units.append(ph)
+    order = [of[ph] for ph in positive]
+    n_pos = len(units)
+    for ph in negative:
+        if ph not in of:
+            of[ph] = len(units)
+            units.append(ph)
+    return units, order, n_pos
+
+
 def _match_sql(match: str) -> tuple[list[str], str, list] | None:
-    """CTEs and the select of the documents that match an FTS5 string, with each phrase's weighted
-    frequency f<k>. None when the string has no positive phrase."""
+    """CTEs and the select of the documents that match an FTS5 string. None when the string has no
+    positive phrase.
+
+    The CTE `occ` (u, doc_id, f) holds each unit's weighted frequency per document (see `_units`). All
+    single words of the query are read in ONE pass over the postings (a join with the list of words), so
+    the cost grows with the postings read, not with a join per word: one CTE per word, joined, ran for
+    over 12 minutes with 20 words on 22 672 chunks (2026-12-21). A phrase of several words keeps a
+    subquery of its own. The CTE `ph` (k, u) maps each positive phrase, in query order, to its unit."""
     positive, negative = pg_lex.parse_match(match)
     if not positive:
         return None
-    ctes, args = [], []
-    for k, ph in enumerate(positive):
-        sql, a = _occurrences(ph)
-        ctes.append(f"f{k} AS (SELECT doc_id, sum(n * {_WEIGHT}) AS f FROM ({sql}) o GROUP BY doc_id)")
-        args += a
-    for k, ph in enumerate(negative):
-        sql, a = _occurrences(ph)
-        ctes.append(f"n{k} AS (SELECT DISTINCT doc_id FROM ({sql}) o)")
-        args += a
-    sel = "SELECT f0.doc_id FROM f0" + "".join(f" JOIN f{k} USING (doc_id)" for k in range(1, len(positive)))
-    if negative:
-        sel += " WHERE " + " AND ".join(f"f0.doc_id NOT IN (SELECT doc_id FROM n{k})" for k in range(len(negative)))
+    units, order, n_pos = _units(positive, negative)
+    words, branches, args = [], [], []
+    for u, (tokens, prefix_match) in enumerate(units):
+        if len(tokens) == 1:
+            lo = tokens[0]
+            # C collation: the words that start with `lo` are those in [lo, lo with its last letter + 1);
+            # the word itself alone is in [lo, lo + U+0001) (a text holds no U+0000)
+            hi = (lo[:-1] + chr(ord(lo[-1]) + 1)) if prefix_match else lo + "\x01"
+            words.append((u, lo, hi))
+        else:
+            sql, a = _occurrences((tokens, prefix_match))
+            branches.append(f"SELECT {u} AS u, doc_id, sum(n * {_WEIGHT}) AS f FROM ({sql}) o GROUP BY doc_id")
+            args += a
+    if words:
+        values = ", ".join("(%s::int, %s::text COLLATE \"C\", %s::text COLLATE \"C\")" for _ in words)
+        branches.insert(0, f"SELECT w.u, p.doc_id, sum(p.tf * {_WEIGHT.replace('field', 'p.field')}) AS f "
+                           f"FROM (VALUES {values}) w(u, lo, hi) "
+                           f"JOIN doc_postings p ON p.term >= w.lo AND p.term < w.hi GROUP BY 1, 2")
+        args = [x for w in words for x in w] + args
+    ph = ", ".join(f"({k}, {u})" for k, u in enumerate(order))
+    ctes = [f"occ AS ({' UNION ALL '.join(branches)})", f"ph(k, u) AS (VALUES {ph})"]
+    having = f"count(*) FILTER (WHERE u < {n_pos}) = {n_pos}"
+    if len(units) > n_pos:
+        having += f" AND count(*) FILTER (WHERE u >= {n_pos}) = 0"
+    sel = f"SELECT doc_id FROM occ GROUP BY doc_id HAVING {having}"
     return ctes, sel, args
 
 
@@ -657,24 +744,22 @@ def bm25(conn, match: str, limit: int | None = None) -> list[tuple[int, float]]:
 
     Per phrase k: idf = ln((N - hits + 0.5) / (hits + 0.5)), at least 1e-6; f = the phrase's
     occurrences weighted by field. score = -sum idf * f * (k1 + 1) / (f + k1 * (1 - b + b * D / avgdl)),
-    D = the document's tokens over all fields, avgdl = the mean D, N = active documents."""
+    D = the document's tokens over all fields, avgdl = the mean D, N = active documents. The sum runs in
+    query order (as FTS5 adds the phrases), so the scores are the same floats as one sum written out."""
     built = _match_sql(match)
     if built is None:
         return []
     ctes, sel, args = built
-    n = len(pg_lex.parse_match(match)[0])
-    hits = ", ".join(f"(SELECT count(*) FROM f{k})::float8 AS h{k}" for k in range(n))
-    idf = [f"(CASE WHEN ln((s.n - h.h{k} + 0.5) / (h.h{k} + 0.5)) <= 0 THEN 1e-6::float8 "
-           f"ELSE ln((s.n - h.h{k} + 0.5) / (h.h{k} + 0.5)) END)" for k in range(n)]
-    terms = " + ".join(
-        f"{idf[k]} * ((f{k}.f * {K1 + 1.0!r}::float8) / (f{k}.f + {K1!r}::float8 * "
-        f"(1 - {B!r}::float8 + {B!r}::float8 * l.ntok / (s.tok / s.n))))" for k in range(n))
+    idf = ("(CASE WHEN ln((s.n - h.h + 0.5) / (h.h + 0.5)) <= 0 THEN 1e-6::float8 "
+           "ELSE ln((s.n - h.h + 0.5) / (h.h + 0.5)) END)")
+    term = (f"{idf} * ((o.f * {K1 + 1.0!r}::float8) / (o.f + {K1!r}::float8 * "
+            f"(1 - {B!r}::float8 + {B!r}::float8 * l.ntok / (s.tok / s.n))))")
     sql = (f"WITH {', '.join(ctes)}, "
            f"s AS (SELECT count(*)::float8 AS n, sum(ntok)::float8 AS tok FROM doc_lengths), "
-           f"h AS (SELECT {hits}), m AS ({sel}) "
-           f"SELECT m.doc_id, -({terms}) AS score FROM m "
-           + "".join(f"JOIN f{k} ON f{k}.doc_id = m.doc_id " for k in range(n))
-           + "JOIN doc_lengths l ON l.doc_id = m.doc_id CROSS JOIN s CROSS JOIN h ORDER BY 2, 1"
+           f"h AS (SELECT u, count(*)::float8 AS h FROM occ GROUP BY u), m AS ({sel}) "
+           f"SELECT m.doc_id, -sum({term} ORDER BY ph.k) AS score FROM m CROSS JOIN ph "
+           f"JOIN occ o ON o.u = ph.u AND o.doc_id = m.doc_id JOIN h ON h.u = ph.u "
+           f"JOIN doc_lengths l ON l.doc_id = m.doc_id CROSS JOIN s GROUP BY m.doc_id ORDER BY 2, 1"
            + (" LIMIT %s" if limit else ""))
     rows = conn.execute(sql, args + ([limit] if limit else [])).fetchall()
     return [(r[0], float(r[1])) for r in rows]
@@ -693,11 +778,61 @@ def _docs(conn, ids: list[int]) -> dict[int, tuple]:
     return {r[0]: r[1:] for r in rows}
 
 
-def fts_search(conn, query: str, limit: int, collections: list[str]) -> list[dict]:
-    """qmd searchFTS for one `lex:` query in these collections."""
+_PART = re.compile(r'\s*(?:(AND|NOT)\s+)?("[^"]*"\*?)')
+
+
+def cap_words(match: str, most: int) -> tuple[str, list[str]]:
+    """An FTS5 string of `pg_lex.fts5_query` with at most `most` different positive phrases -> (the
+    string, the left-out phrases as written, in query order). The longest phrases stay (the most
+    specific words), ties by their place; the kept ones keep their order; negations stay."""
+    parts = [(m.group(1), m.group(2)) for m in _PART.finditer(match)]
+    positive = list(dict.fromkeys(p for op, p in parts if op != "NOT"))
+    if len(positive) <= most:
+        return match, []
+    keep = set(sorted(positive, key=lambda p: (-len(p.rstrip("*")), positive.index(p)))[:most])
+    out = ""
+    for op, p in parts:
+        if op == "NOT":
+            out += f" NOT {p}"
+        elif p in keep:
+            out += f" AND {p}" if out else p
+    return out, [p.rstrip("*").strip('"') for p in positive if p not in keep]
+
+
+def _capped(query: str) -> str | None:
+    """The FTS5 string of one keyword query, cut to max_words(); the left-out words are noted for the
+    answer (last_dropped_words)."""
     match = pg_lex.fts5_query(query)
     if not match:
+        return None
+    match, dropped = cap_words(match, max_words(getattr(_LAST, "projects", ())))
+    if dropped:
+        _LAST.dropped = list(dict.fromkeys(getattr(_LAST, "dropped", []) + dropped))
+    return match
+
+
+def last_dropped_words() -> list[str]:
+    """The words the keyword cap (KI_DOCS_MAX_WORDS) left out of the last search of this thread."""
+    return list(getattr(_LAST, "dropped", []))
+
+
+def _arm(conn) -> None:
+    """Inside a search with a time budget: the statement that follows may run for what is left of it."""
+    deadline = getattr(_LAST, "deadline", None)
+    if deadline is None:
+        return
+    left = int((deadline - time.monotonic()) * 1000)
+    if left <= 0:
+        raise TimedOut(_LAST.budget)
+    conn.execute(f"SET LOCAL statement_timeout = {left}")
+
+
+def fts_search(conn, query: str, limit: int, collections: list[str]) -> list[dict]:
+    """qmd searchFTS for one `lex:` query in these collections."""
+    match = _capped(query)
+    if not match:
         return []
+    _arm(conn)
     ranked = bm25(conn, match, limit * 10)
     docs = _docs(conn, [i for i, _ in ranked])
     wanted = set(collections)
@@ -722,7 +857,9 @@ def fts_sum_search(conn, queries: list[str], limit: int, collections: list[str])
     vector list, recall@5 0.91 -> 0.97 and MRR 0.80 -> 0.86 against qmd's way."""
     total: dict[int, float] = {}
     for q in queries:
-        match = pg_lex.fts5_query(q)
+        match = _capped(q)
+        if match:
+            _arm(conn)
         for i, score in (bm25(conn, match, 500) if match else []):
             total[i] = total.get(i, 0.0) + abs(score)
     ranked = sorted(total.items(), key=lambda kv: (-kv[1], kv[0]))
@@ -741,6 +878,16 @@ def fts_sum_search(conn, queries: list[str], limit: int, collections: list[str])
 
 
 _LAST = threading.local()
+
+
+def stored_text(conn, collection: str, path: str) -> str | None:
+    """The text the index keeps of one active document (add-on `docs-text`), None without it."""
+    if not keep_text():
+        return None
+    row = conn.execute("SELECT c.doc FROM doc_documents d JOIN doc_content c ON c.hash = d.hash "
+                       "WHERE d.active AND d.collection = %s AND d.path = %s", (collection, path)).fetchone()
+    conn.rollback()
+    return row[0] if row and row[0] else None
 
 
 def last_keywords_counted() -> bool:
@@ -770,17 +917,19 @@ def keywords_count(conn, words: list[str], hits: list[dict], collections: list[s
     return docs_grade.coverage(terms, df, held, index.size()) >= docs_grade.COVERAGE_MIN
 
 
-def fusion() -> str:
+def fusion(collections=None) -> str:
     """`sum` (the default since 2026-11-25) = one summed keyword list and the vector lists, equal
     weights, no first-place bonus. KI_DOCS_FUSION=qmd = qmd's way: a list per word, the first one
-    double, a bonus for a first place."""
-    return "qmd" if os.environ.get("KI_DOCS_FUSION", "").strip().lower() == "qmd" else "sum"
+    double, a bonus for a first place. Per project (bin/tuning.py): the value of the searched projects
+    when they agree, else the server value."""
+    return tuning.value_for("docs_fusion", tuning.projects_of(collections))
 
 
 def vec_search(conn, vector: list[float], model: str, limit: int, collections: list[str]) -> list[dict]:
     """qmd searchVec: the limit x 3 nearest chunks (cosine), their active documents in these
     collections, the best chunk per file."""
     v = "[" + ",".join(repr(float(x)) for x in vector) + "]"
+    _arm(conn)
     rows = conn.execute(
         "WITH nn AS (SELECT hash, pos, embedding <=> %s::vector AS dist FROM doc_chunks WHERE model = %s "
         "ORDER BY embedding <=> %s::vector LIMIT %s) "
@@ -823,20 +972,31 @@ def search(conn, searches: list[dict], collections: list[str] | None = None, lim
     embedder the vec/hyde ones are skipped, as qmd skips them without vectors. An embedder that fails
     raises embed_client.EmbedError."""
     _LAST.keywords = True
+    _LAST.dropped = []
     if not searches:
         return []
     _validate(searches)
+    _LAST.projects = tuning.projects_of(collections)
+    budget = docs_timeout(_LAST.projects)
+    _LAST.budget = budget
+    _LAST.deadline = time.monotonic() + budget if budget > 0 else None
     try:
+        _arm(conn)       # every statement of this search runs inside the budget (SET LOCAL: until the rollback)
         return _search(conn, searches, collections, limit, min_score, explain, intent, embedder)
+    except Exception as e:
+        if psycopg is not None and isinstance(e, psycopg.errors.QueryCanceled) and _LAST.deadline is not None:
+            raise TimedOut(budget) from None
+        raise
     finally:
-        conn.rollback()   # read only: do not hold a snapshot open
+        _LAST.deadline = None
+        conn.rollback()   # read only: do not hold a snapshot open; ends the SET LOCAL
 
 
 def _search(conn, searches, collections, limit, min_score, explain, intent, embedder) -> list[dict]:
     colls = _collection_set(conn, collections)
     lists: list[list[dict]] = []
     meta: list[dict] = []
-    summed = fusion() == "sum"
+    summed = fusion(colls) == "sum"
     if summed:
         words = [s["query"] for s in searches if s["type"] == "lex"]
         hits = fts_sum_search(conn, words, 20, colls) if words else []
@@ -923,11 +1083,14 @@ def _explain(traces: dict, cand: dict, rank: int, score: float) -> dict:
 
 def _hit_without_text(cand: dict, rank: int, explain: bool, traces: dict) -> dict:
     """A hit when the server keeps no document text (add-on `docs-text` off): path, title, score and the
-    document id. No snippet; `line` is 1 because the server cannot know where in the file the match is
-    (what is lost: the best-matching line and chunk range)."""
+    document id. No snippet; `line` is 1 because the server cannot know where in the file the match is.
+    A vector hit keeps `chunkPos`, the stored position of its chunk: bin/ki_core.py turns it into a line
+    with the file it reads (`_locate_hits`)."""
     score = 1 / rank
     hit = {"file": cand["displayPath"], "title": cand["title"], "score": _round2(score),
            "snippet": "", "line": 1, "docid": f"#{docid(cand['hash'])}"}
+    if isinstance(cand.get("chunkPos"), int):
+        hit["chunkPos"] = cand["chunkPos"]
     if explain:
         hit["explain"] = _explain(traces, cand, rank, score)
     return hit
@@ -973,7 +1136,7 @@ def _get(conn, filename: str, cwd: str) -> str:
             path = path[:m.start()]
     if from_line is not None:
         from_line = max(1, from_line)
-    sel = ("SELECT d.collection, d.path, c.doc, d.hash FROM doc_documents d JOIN doc_content c "
+    sel = ("SELECT d.collection, d.path, c.doc, d.hash, d.title FROM doc_documents d JOIN doc_content c "
            "ON c.hash = d.hash WHERE d.active AND ")
     if _is_docid(path):
         row = conn.execute("SELECT collection, path FROM doc_documents WHERE active AND hash LIKE %s "
@@ -1018,12 +1181,12 @@ def _get(conn, filename: str, cwd: str) -> str:
                 doc = conn.execute(sel + "d.path ILIKE %s ORDER BY d.id LIMIT 1", (_like(base),)).fetchone()
     if not doc:
         return missing
-    coll, rel, body, h = doc
+    coll, rel, body, h, title = doc
     header = f"qmd://{coll}/{rel}  #{docid(h)}"
     if not body or not keep_text():
         where = f"{coll}/{rel}" + (f", from line {from_line}" if from_line else "") \
             + (f", {max_lines} lines" if max_lines else "")
-        return (f"{header}\n---\n\n(the server keeps no document text: the add-on `docs-text` is off. "
+        return (f"{header}\nTitle: {title}\n---\n\n(the server keeps no document text: the add-on `docs-text` is off. "
                 f"Read the file in your own checkout: {where}. To keep the text here: ki addon install docs-text)")
     start = from_line or 1
     if from_line is not None or max_lines is not None:
@@ -1072,15 +1235,23 @@ def read_collection(folder: str) -> dict[str, dict]:
 
 def _postings(collection: str, path: str, title: str, body: str, keep: bool = True):
     """(rows of doc_postings without the id, number of tokens) of one document. `keep` False (add-on
-    `docs-text` off): the positions are empty arrays; the term frequencies stay."""
+    `docs-text` off): the positions are empty arrays; the term frequencies stay.
+
+    With KI_DOCS_NUMBER_TERMS a joined number is one more term at the position of its first part; it
+    does not count in the document's length (FTS5 would not see it)."""
     rows, ntok = [], 0
+    numbers = number_terms(tuning.project_of_collection(collection))
     for field, text in enumerate((f"{collection}/{path}", title, body)):
         positions: dict[str, list[int]] = {}
         toks = pg_lex.tokenize(text)
         ntok += len(toks)
         for i, t in enumerate(toks):
             positions.setdefault(t, []).append(i)
-        rows += [(t, field, len(p), p if keep else []) for t, p in positions.items()]
+        if numbers:
+            for t, i in pg_lex.joined_numbers(text):
+                if t not in positions or i not in positions[t]:
+                    positions.setdefault(t, []).append(i)
+        rows += [(t, field, len(p), sorted(p) if keep else []) for t, p in positions.items()]
     return rows, ntok
 
 
@@ -1121,9 +1292,11 @@ def _align_key(conn, emb, log) -> None:
         log(f"  embeddings: KI_VECTOR_KEY changed; {n} stored vectors dropped, all are made again")
 
 
-def _embed_missing(conn, wanted: dict[str, tuple[str, str]], emb, log) -> dict[str, list]:
+def _embed_missing(conn, wanted: dict[str, tuple[str, str]], emb, log, project: str | None = None,
+                   rechunk: bool = False) -> dict[str, list]:
     """Chunks and vectors of the content hashes in `wanted` (hash -> (content, title)) that have no
-    complete set of chunks of this model yet. -> hash -> [(seq, pos, vector)]."""
+    complete set of chunks of this model yet; with `rechunk` (the project's chunking changed since its
+    last build) all of them. -> hash -> [(seq, pos, vector)]."""
     if emb is None or not wanted:
         return {}
     have = dict(conn.execute("SELECT hash, count(*) FROM doc_chunks WHERE model = %s AND hash = ANY(%s) "
@@ -1131,8 +1304,8 @@ def _embed_missing(conn, wanted: dict[str, tuple[str, str]], emb, log) -> dict[s
     conn.rollback()
     todo = []
     for h, (content, title) in sorted(wanted.items()):
-        chunks = embedding_chunks(content, getattr(emb, "count_tokens", None))
-        if have.get(h) == len(chunks):
+        chunks = embedding_chunks(content, getattr(emb, "count_tokens", None), project)
+        if have.get(h) == len(chunks) and not rechunk:
             continue
         todo += [(h, seq, pos, text, title) for seq, (text, pos) in enumerate(chunks)]
     if not todo:
@@ -1149,7 +1322,8 @@ def _embed_missing(conn, wanted: dict[str, tuple[str, str]], emb, log) -> dict[s
     return out
 
 
-def sync_project(conn, collections: list[tuple[str, str, bool]], emb=None, log=print) -> dict:
+def sync_project(conn, collections: list[tuple[str, str, bool]], emb=None, log=print,
+                 project: str | None = None) -> dict:
     """Bring the collections of one project ((name, folder, include_by_default), ...) in line with their
     folders, in one transaction: a search meanwhile sees the old documents whole. The vectors of new
     content are made before the transaction starts. -> counts."""
@@ -1159,14 +1333,31 @@ def sync_project(conn, collections: list[tuple[str, str, bool]], emb=None, log=p
     for docs in read.values():
         for path, d in sorted(docs.items()):
             wanted.setdefault(d["hash"], (d["content"], extract_title(d["content"], path)))
-    vectors = _embed_missing(conn, wanted, emb, log)
+    rechunk = bool(project) and any(k == "chunking" for k, _a, _b in tuning.changed(project, fresh=True))
+    vectors = _embed_missing(conn, wanted, emb, log, project, rechunk)
     keep = keep_text()
     # switched on after a build without text: documents whose stored text is empty are written again
     textless = {r[0] for r in conn.execute("SELECT hash FROM doc_content WHERE doc = ''")} if keep else set()
     conn.rollback()
     stats = {"indexed": 0, "updated": 0, "unchanged": 0, "removed": 0, "embedded": sum(map(len, vectors.values()))}
+    stored = {}
+    for name, _f, _d in collections:
+        row = conn.execute("SELECT value FROM meta WHERE key = %s", (_rule_key(name),)).fetchone()
+        has_docs = conn.execute("SELECT 1 FROM doc_documents WHERE collection = %s AND active LIMIT 1",
+                                (name,)).fetchone()
+        # no rule stored: a new collection takes the current one, an older index was made by `porter`
+        stored[name] = row[0] if row else ("porter" if has_docs else None)
+    conn.rollback()
     with conn.transaction():
         for name, folder, default in collections:
+            rule = term_rule(tuning.project_of_collection(name))
+            rewrite = stored[name] is not None and stored[name] != rule
+            if rewrite:
+                log(f"  keyword terms of {name}: the rule changed ({stored[name]} -> {rule}, KI_DOCS_NUMBER_TERMS); "
+                    "the terms of every document are written again (no embedding)")
+            if stored[name] != rule:
+                conn.execute("INSERT INTO meta VALUES (%s, %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+                             (_rule_key(name), rule))
             conn.execute("INSERT INTO doc_collections (name, path, include_by_default) VALUES (%s, %s, %s) "
                          "ON CONFLICT (name) DO UPDATE SET path = EXCLUDED.path, "
                          "include_by_default = EXCLUDED.include_by_default", (name, os.path.realpath(folder), default))
@@ -1177,6 +1368,8 @@ def sync_project(conn, collections: list[tuple[str, str, bool]], emb=None, log=p
                 old = existing.get(path)
                 if old and old[2] == d["hash"] and old[3] == d["title"] and old[4] and d["hash"] not in textless:
                     stats["unchanged"] += 1
+                    if rewrite:
+                        _write_document(conn, old[0], name, path, d["title"], d["content"], keep)
                     continue
                 # the text goes in only with the add-on `docs-text`; the row stays as the hash's anchor
                 conn.execute("INSERT INTO doc_content (hash, doc) VALUES (%s, %s) "
@@ -1227,6 +1420,23 @@ def clear_text(conn) -> int:
     return n
 
 
+def keep_cards() -> bool:
+    """The add-on `docs-cards` is switched on (addons/docs-cards). Its cards hold quotes of the documents,
+    so with it off none may stay. Switched on but not licensed counts as on: the cards cost model calls,
+    and they stay until the add-on is switched off."""
+    import addons
+    return "docs-cards" in addons.enabled()
+
+
+def clear_cards(conn) -> int:
+    """The add-on `docs-cards` is off: its tables (bin/pg_migrations/024_doc_cards.sql and the topics of
+    025_doc_topics.sql, whose verdicts quote the documents too) are emptied."""
+    with conn.transaction():
+        conn.execute("DELETE FROM doc_scan_jobs")
+        conn.execute("DELETE FROM doc_topics")         # its doc_topic_docs go with it (ON DELETE CASCADE)
+        return conn.execute("DELETE FROM doc_cards").rowcount
+
+
 def sync_stage(conn, stage: str, contract_stage: str | None = None, emb=None, log=print) -> dict:
     """Every project folder of `stage` (bin/ki stages each project's docs into `<stage>/<project>`) and
     its contract docs (`<contract stage>/<project>`), one transaction per project. Collections of
@@ -1235,6 +1445,8 @@ def sync_stage(conn, stage: str, contract_stage: str | None = None, emb=None, lo
     pg.migrate(conn)
     if not keep_text():
         clear_text(conn)
+    if not keep_cards():
+        clear_cards(conn)
     names = sorted(n for n in os.listdir(stage) if not n.startswith(".") and os.path.isdir(os.path.join(stage, n))) \
         if os.path.isdir(stage) else []
     cnames = sorted(n for n in os.listdir(contract_stage) if not n.startswith(".")
@@ -1248,10 +1460,12 @@ def sync_stage(conn, stage: str, contract_stage: str | None = None, emb=None, lo
         if n in cnames:
             colls.append((f"{contract_prefix()}{n}", os.path.join(contract_stage, n), False))
         keep |= {c[0] for c in colls}
-        out[n] = sync_project(conn, colls, emb, log)
+        out[n] = sync_project(conn, colls, emb, log, project=n)
     with conn.transaction():
         conn.execute("DELETE FROM doc_collections WHERE (starts_with(name, %s) OR starts_with(name, %s)) "
                      "AND NOT name = ANY(%s)", (f"{prefix()}-", contract_prefix(), sorted(keep)))
+        conn.execute("DELETE FROM meta WHERE starts_with(key, 'docs_terms:') AND NOT EXISTS "
+                     "(SELECT 1 FROM doc_collections c WHERE 'docs_terms:' || c.name = meta.key)")
         conn.execute("DELETE FROM doc_content c WHERE NOT EXISTS (SELECT 1 FROM doc_documents d WHERE d.hash = c.hash)")
         conn.execute("DELETE FROM doc_chunks k WHERE NOT EXISTS "
                      "(SELECT 1 FROM doc_documents d WHERE d.hash = k.hash AND d.active)")

@@ -55,7 +55,7 @@ def _log(msg: str) -> None:
 
 
 def handle_message(msg, *, call, instructions, extra_tools=(), extra_calls=None, on_call=None,
-                   on_initialize=None, log=_log, provenance=None) -> dict | None:
+                   on_initialize=None, log=_log, provenance=None, tools=None) -> dict | None:
     """One JSON-RPC message -> answer (None for a notification). Never raises.
 
     `call(name, args) -> text` runs a core tool (ToolError = an error answer). `instructions()` is the
@@ -63,10 +63,11 @@ def handle_message(msg, *, call, instructions, extra_tools=(), extra_calls=None,
     `extra_calls[name](args) -> text`. `on_call(name, args, ok, seconds)` counts a core tool call.
     `provenance(text, want, ledger) -> dict | None` (`want`: the call's argument `provenance`; `ledger`:
     what the tools of the call reported, ki_core.sources_ledger) names the sources of a core tool's answer for the result's `_meta`
-    (ki_core.provenance with the caller's projects); without it the result carries none."""
+    (ki_core.provenance with the caller's projects); without it the result carries none. `tools()` is the
+    core tool list of the caller (ki_core.tools with the caller's projects); without it, every project's."""
     try:
         return _handle(msg, call, instructions, extra_tools, extra_calls or {}, on_call, on_initialize, log,
-                       provenance)
+                       provenance, tools or ki_core.tools)
     except Exception as e:  # noqa: BLE001 — one bad message must not drop the connection
         log(f"rpc: internal error {type(e).__name__}: {str(e)[:200]}")
         if not isinstance(msg, dict) or "id" not in msg:
@@ -75,7 +76,7 @@ def handle_message(msg, *, call, instructions, extra_tools=(), extra_calls=None,
 
 
 def _handle(msg, call, instructions, extra_tools, extra_calls, on_call, on_initialize, log,
-            provenance=None) -> dict | None:
+            provenance=None, tools=None) -> dict | None:
     if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
         return rpc_error(msg.get("id") if isinstance(msg, dict) else None, -32600, "invalid request")
     method, mid = msg.get("method"), msg.get("id")
@@ -108,7 +109,7 @@ def _handle(msg, call, instructions, extra_tools, extra_calls, on_call, on_initi
     if method == "ping":
         return rpc_result(mid, {})
     if method == "tools/list":
-        return rpc_result(mid, {"tools": [*ki_core.tools(), *extra_tools]})
+        return rpc_result(mid, {"tools": [*(tools or ki_core.tools)(), *extra_tools]})
     if method == "tools/call":
         if not isinstance(params, dict):
             return rpc_error(mid, -32602, "params must be an object")

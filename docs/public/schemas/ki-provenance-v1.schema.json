@@ -1,0 +1,215 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://knowledge-index.sereda.lv/schemas/ki-provenance-v1.schema.json",
+  "title": "ki/provenance, version 1",
+  "description": "The value of _meta[\"ki/provenance\"] of a Knowledge Index tool result: where the answer came from, as data. Normative text: docs/provenance-contract.md. Objects stay open: KI may add optional fields inside version 1, and a consumer must ignore the ones it does not know. Enumerations listed under `examples` are open: a consumer must treat an unknown value as the least trusted case.",
+  "type": "object",
+  "required": ["version", "coverage", "projects", "sources"],
+  "additionalProperties": true,
+  "properties": {
+    "version": {
+      "description": "The version of this contract. Closed: always 1 here. Another number is another contract.",
+      "type": "integer",
+      "const": 1
+    },
+    "coverage": {
+      "description": "How far to rely on `sources`. Open enumeration. Only `complete` means every source of the answer is in the list.",
+      "type": "string",
+      "examples": ["complete", "partial", "code-sites", "none"]
+    },
+    "note": {
+      "description": "Plain text for a person, sent with `coverage: none`. Not for rules.",
+      "type": "string"
+    },
+    "projects": {
+      "description": "Each project the answer names, sorted by `project` (code point order). Every non-null `sources[].project` is here.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/project"}
+    },
+    "sources": {
+      "description": "Each place the answer came from, at most 200, in the order the tools reported them. No two entries share (project, path, line, kind).",
+      "type": "array",
+      "items": {"$ref": "#/$defs/source"}
+    },
+    "sources_cut": {
+      "description": "Present and true when there were more than 200 sources: the list is cut.",
+      "type": "boolean",
+      "const": true
+    },
+    "files_cut": {
+      "description": "Present and true when a limit (files, blamed lines, time) left some source without its `git`, `blame` or `file` lookup.",
+      "type": "boolean",
+      "const": true
+    },
+    "index": {
+      "description": "The index that answered. Only when the call asked for `index` (and always with `file_info`).",
+      "type": "object",
+      "required": ["ki"],
+      "additionalProperties": true,
+      "properties": {
+        "ki": {
+          "description": "The KI version that answered, e.g. 0.21.0.",
+          "type": "string"
+        },
+        "built": {
+          "description": "The time of the last build that ended without a fault, in the local time of the build process, without a zone: YYYY-MM-DD HH:MM:SS. Absent when no good build is readable.",
+          "type": "string",
+          "pattern": "^\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d$"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "project": {
+      "type": "object",
+      "required": ["project"],
+      "additionalProperties": true,
+      "properties": {
+        "project": {
+          "description": "The project name as the server's config names it.",
+          "type": "string"
+        },
+        "channel": {
+          "description": "How the server gets the project. Open enumeration. Absent when the server has no config block for the name.",
+          "type": "string",
+          "examples": ["git", "local"]
+        },
+        "remote": {
+          "description": "With `channel: git`: the git remote, without a login. May be a path on the server.",
+          "type": "string"
+        },
+        "branch": {
+          "description": "With `channel: git`: the configured branch. Absent when none is configured (the remote HEAD).",
+          "type": "string"
+        },
+        "commit": {
+          "description": "The commit the last good build indexed. Absent when the build did not record one.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{40,64}$"
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": ["project", "path", "line", "kind"],
+      "additionalProperties": true,
+      "properties": {
+        "project": {
+          "description": "The project of the file. null: not known (several projects hold that path, or a doc of no project; see `collection`).",
+          "type": ["string", "null"]
+        },
+        "path": {
+          "description": "The path as the tools print it, inside the project (code) or inside its docs (doc).",
+          "type": "string"
+        },
+        "line": {
+          "description": "The line the answer points at; null when it points at the whole file. Read 0 as null.",
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "kind": {
+          "description": "Open enumeration: `code` (a file in a code folder) or `doc` (a document of the docs index).",
+          "type": "string",
+          "examples": ["code", "doc"]
+        },
+        "collection": {
+          "description": "A doc of no project (`project: null`, `kind: doc`): the docs collection it is in.",
+          "type": "string"
+        },
+        "git": {"$ref": "#/$defs/git"},
+        "blame": {"$ref": "#/$defs/blame"},
+        "file": {"$ref": "#/$defs/file"}
+      }
+    },
+    "git": {
+      "description": "With `provenance: git`: the last commit that changed the file, read at answer time. Absent when the server holds no git checkout of the file, the file is hidden, or a limit cut it (`files_cut`).",
+      "type": "object",
+      "additionalProperties": true,
+      "dependentRequired": {"commit": ["date", "signature"]},
+      "properties": {
+        "commit": {"$ref": "#/$defs/commitId"},
+        "date": {"$ref": "#/$defs/authorDate"},
+        "author": {"$ref": "#/$defs/author"},
+        "author_email": {"$ref": "#/$defs/authorEmail"},
+        "signature": {"$ref": "#/$defs/signature"},
+        "signer": {"$ref": "#/$defs/signer"},
+        "signer_fingerprint": {"$ref": "#/$defs/signerFingerprint"},
+        "state": {
+          "description": "The file on disk is not its last commit. Open enumeration: `modified` (differs, staged or not), `untracked` (git never saw it; then `state` is the only field). Absent: as committed.",
+          "type": "string",
+          "examples": ["modified", "untracked"]
+        }
+      }
+    },
+    "blame": {
+      "description": "With `provenance: blame`: the commit that last changed the source's line. `{\"committed\": false}` for a line in no commit yet. Absent for a source without a line, a line the file does not have, or a limit (`files_cut`).",
+      "type": "object",
+      "additionalProperties": true,
+      "dependentRequired": {"commit": ["signature"]},
+      "properties": {
+        "commit": {"$ref": "#/$defs/commitId"},
+        "date": {"$ref": "#/$defs/authorDate"},
+        "author": {"$ref": "#/$defs/author"},
+        "author_email": {"$ref": "#/$defs/authorEmail"},
+        "signature": {"$ref": "#/$defs/signature"},
+        "signer": {"$ref": "#/$defs/signer"},
+        "signer_fingerprint": {"$ref": "#/$defs/signerFingerprint"},
+        "committed": {
+          "description": "Present and false when the line is in no commit yet (the working copy).",
+          "type": "boolean",
+          "const": false
+        }
+      }
+    },
+    "file": {
+      "description": "With `provenance: file`: the file as the server holds it at answer time.",
+      "type": "object",
+      "required": ["size", "modified"],
+      "additionalProperties": true,
+      "properties": {
+        "size": {"description": "Bytes.", "type": "integer", "minimum": 0},
+        "modified": {
+          "description": "The file's modification time, UTC, seconds: YYYY-MM-DDTHH:MM:SSZ. Anyone who can write the file can set it.",
+          "type": "string",
+          "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ$"
+        },
+        "sha256": {
+          "description": "Lowercase hex SHA-256 of the bytes. Absent for a file over 8 MB and for a caller without source access.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "commitId": {
+      "description": "A full commit id, lowercase hex (SHA-1 or SHA-256 repository).",
+      "type": "string",
+      "pattern": "^[0-9a-f]{40,64}$"
+    },
+    "authorDate": {
+      "description": "The author date of the commit, ISO 8601 with the author's offset (never Z): YYYY-MM-DDTHH:MM:SS+HH:MM. A claim, like the author.",
+      "type": "string",
+      "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d[+-]\\d\\d:\\d\\d$"
+    },
+    "author": {
+      "description": "The author name the commit claims. Unverified. Absent for a caller without source access.",
+      "type": "string"
+    },
+    "authorEmail": {
+      "description": "The author e-mail the commit claims. Unverified. Absent for a caller without source access.",
+      "type": "string"
+    },
+    "signature": {
+      "description": "The state of the commit's signature as git checks it on the server. Closed enumeration. Only `good` makes `author` more than a claim, and only for the key in `signer_fingerprint`.",
+      "type": "string",
+      "enum": ["good", "good-untrusted", "bad", "expired", "expired-key", "revoked-key", "cannot-check", "none"]
+    },
+    "signer": {
+      "description": "With `good` and `good-untrusted` only: the signer as git names it (a GnuPG user id or an SSH principal). Two keys can carry the same string: pin `signer_fingerprint`. Absent for a caller without source access.",
+      "type": "string"
+    },
+    "signerFingerprint": {
+      "description": "With `good` and `good-untrusted` only: the fingerprint of the key that signed (git %GF): hex for GnuPG (the signing subkey, if any), SHA256:... for SSH. Absent for a caller without source access.",
+      "type": "string"
+    }
+  }
+}

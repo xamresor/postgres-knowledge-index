@@ -29,6 +29,9 @@ MIN_RATIO = 0.4                # together / changes of the rarer file
 NOISE = re.compile(r"(\.tsbuildinfo|\.lock|lock\.json|lock\.yaml|\.map|\.min\.js|/dist/|/build/|/\.next/|"
                    r"/public/(js|css|build)/|/storage/|/node_modules/|/vendor/)$|(/dist/|/build/|/\.next/|/vendor/)")
 
+# which content the tools answer for (bin/surface.py): git history of code, so not in a documents-only view
+CONTENT = {"co_change": (frozenset({"code"}), ""), "co_change_gaps": (frozenset({"code"}), "")}
+
 TOOLS = [
     {"name": "co_change",
      "description": "Files that usually change in the same commit as this one, from git history: the "

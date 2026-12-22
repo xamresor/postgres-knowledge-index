@@ -122,7 +122,7 @@ class DispatchTest(unittest.TestCase):
 
     def test_doc_takes_its_path_from_the_query_string(self):
         ki_api.dispatch("GET", "/doc", {"path": "a/b.md"}, {})
-        self.call.assert_called_once_with("docs_get", {"path": "a/b.md"})
+        self.call.assert_called_once_with("docs_get", {"path": "a/b.md", "whole": True})
 
     def test_unknown_route_is_404(self):
         with self.assertRaises(ki_api.ApiError) as ctx:

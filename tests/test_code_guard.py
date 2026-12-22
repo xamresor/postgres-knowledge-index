@@ -13,6 +13,7 @@ from _kitest import BIN  # noqa: F401
 
 import code_guard
 import ki_core
+import settings
 
 
 class Guard(unittest.TestCase):
@@ -31,7 +32,7 @@ class Guard(unittest.TestCase):
 
     def settings(self, lines="off", alert="200"):
         values = {"code_lines_per_day": lines, "code_files_alert_per_hour": alert}
-        return mock.patch("settings.get", side_effect=lambda k: values[k])
+        return mock.patch("settings.get", side_effect=lambda k: values.get(k, settings.REGISTRY[k].default))
 
     def test_local_server_is_never_limited(self):
         with self.settings(lines="500"):
@@ -102,7 +103,7 @@ class ThroughTheTools(unittest.TestCase):
 
     def test_lines_read_count_against_the_quota(self):
         values = {"code_lines_per_day": "500", "code_files_alert_per_hour": "off", "contracts": "all"}
-        with mock.patch("settings.get", side_effect=lambda k: values[k]), \
+        with mock.patch("settings.get", side_effect=lambda k: values.get(k, settings.REGISTRY[k].default)), \
                 code_guard.caller("ann"):
             for _ in range(5):
                 ki_core.call_tool("code_read", {"path": "api:app/X.php", "lines": 100}, {"api"}, "ann")
@@ -135,7 +136,7 @@ class ThroughTheTools(unittest.TestCase):
     def test_lines_read_through_a_batch_count_against_the_quota(self):
         values = {"code_lines_per_day": "250", "code_files_alert_per_hour": "off", "contracts": "all"}
         read = {"tool": "code_read", "args": {"path": "api:app/X.php", "lines": 100}}
-        with mock.patch("settings.get", side_effect=lambda k: values[k]):
+        with mock.patch("settings.get", side_effect=lambda k: values.get(k, settings.REGISTRY[k].default)):
             # with a quota the calls of a batch run in turn: each one sees what the one before it read
             out = self.batch({"name": "ann"}, True, [read, read, read, read])
             self.assertEqual(out.count("used up"), 1)       # 100 + 100 + 100 lines pass 250, the fourth is refused

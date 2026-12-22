@@ -98,6 +98,13 @@ With `--project`, `.mcp.json` gets the server with the header `Authorization: Be
 token stays in the environment of each person. Commit `.mcp.json`, `.claude/` and `CLAUDE.md` so the team gets
 the same setup.
 
+**Next to other search tools**, say in the prompt what KI holds and when to use it, for example: "For
+questions about the documents in `<folder>`, start with the `ki` search tool (`mcp__ki__search`); read a hit
+with `mcp__ki__docs_get`. Use Grep only for exact strings." Name the tools in full: two tools may both be
+called `search`. In a bench over a folder of contracts, an agent with KI next to its own file tools made no
+KI search call at all (0 of 3 runs). A documents-only KI now describes itself as a search over its
+documents; whether the agent then picks it is not measured.
+
 ## 6. Check
 
 Run the same installer with `--check` and the same `--project`:

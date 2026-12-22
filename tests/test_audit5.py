@@ -292,6 +292,7 @@ class ToolExitCode(unittest.TestCase):
 
         def fake(errors: dict):
             def run(cmd, timeout):
+                cmd = cmd[next((i for i, a in enumerate(cmd) if a in ("pdftoppm", "tesseract")), 0):]   # past the capped launcher run_tool uses under threads
                 if cmd[0] == "tesseract":
                     return "page text", ""
                 page = int(cmd[2])
@@ -300,7 +301,9 @@ class ToolExitCode(unittest.TestCase):
                 Path(cmd[-1] + f"-{page}.png").write_bytes(b"png")
                 return "", ""
             return run
-        with mock.patch.object(pdf_ocr, "shutil_which", lambda name: "/bin/true"):
+        # one page at a time (KI_OCR_JOBS=1): parallel pages are tested in tests/test_parsers.py
+        with mock.patch.object(pdf_ocr, "shutil_which", lambda name: "/bin/true"), \
+                mock.patch.dict(os.environ, {"KI_OCR_JOBS": "1"}):
             with mock.patch.object(pdf_ocr, "run_tool", fake({3: "Wrong page range given: the first page (3) "
                                                                  "can not be after the last page (2)."})):
                 self.assertEqual(pdf_ocr.extract(doc).count("page text"), 2)

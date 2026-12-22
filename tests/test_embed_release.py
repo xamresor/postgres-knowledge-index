@@ -5,7 +5,10 @@ bin/embed_server.mjs runs the model through qmd's engine with Vulkan on the inte
 embeds many chunks leaves about 5 GB of shared GPU memory in the unit (measured 2026-11-27), held until a
 restart. `embed_client.release_after_build` restarts the unit when the sync embedded something and the
 endpoint is that unit. KI_EMBED_RELEASE: `auto` (default) = only when the user unit ki-embed.service is
-active and serves KI_EMBED_URL; `off` = never; any other value = the name of the unit to restart.
+active, serves KI_EMBED_URL and belongs to this instance (its KI_HOME, or else its working folder, is
+this instance's data folder); `off` = never; any other value = the name of the unit to restart.
+A second KI instance on the same machine (a bench, a test stand) shares the unit but does not own it: it
+only logs a hint (2026-12-21: a bench build restarted the embedder of the live server).
 """
 from __future__ import annotations
 
@@ -22,7 +25,7 @@ FAKE = """#!/bin/sh
 echo "$*" >> "{log}"
 case "$*" in
   *is-active*) [ "{active}" = 1 ] && exit 0 || exit 3 ;;
-  *show*Environment*) echo "Environment={env}" ;;
+  *show*Environment*) echo "Environment={env}"; echo "WorkingDirectory={wd}" ;;
 esac
 exit 0
 """
@@ -36,16 +39,20 @@ class Release(unittest.TestCase):
         os.makedirs(self.bin)
         self.log = os.path.join(self.tmp.name, "calls")
         # PATH is the fake folder only: a test never reaches the real systemctl of this machine
-        self.env = mock.patch.dict(os.environ, {"PATH": self.bin,
+        self.home = os.path.join(self.tmp.name, "home")
+        os.makedirs(self.home)
+        self.env = mock.patch.dict(os.environ, {"PATH": self.bin, "KI_HOME": self.home,
                                                 "KI_EMBED_URL": "http://127.0.0.1:11435/v1"})
         self.env.start()
         self.addCleanup(self.env.stop)
         os.environ.pop("KI_EMBED_RELEASE", None)
 
-    def systemctl(self, active: bool = True, env: str = "KI_EMBED_HOST=127.0.0.1 KI_EMBED_PORT=11435"):
+    def systemctl(self, active: bool = True, env: str = "KI_EMBED_HOST=127.0.0.1 KI_EMBED_PORT=11435",
+                  wd: str | None = None):
         path = os.path.join(self.bin, "systemctl")
         with open(path, "w", encoding="utf-8") as f:
-            f.write(FAKE.format(log=self.log, active=1 if active else 0, env=env))
+            f.write(FAKE.format(log=self.log, active=1 if active else 0, env=env,
+                                wd=self.home if wd is None else wd))
         os.chmod(path, 0o755)
 
     def restarts(self) -> list[str]:
@@ -105,6 +112,34 @@ class Release(unittest.TestCase):
 
     def test_a_unit_without_a_port_setting_serves_the_default_port(self):
         self.systemctl(env="")
+        self.assertTrue(self.release(5))
+
+    def test_a_unit_of_another_instance_is_left_alone_with_a_hint(self):
+        other = os.path.join(self.tmp.name, "live")
+        os.makedirs(other)
+        self.systemctl(wd=other)
+        self.assertFalse(self.release(5))
+        self.assertEqual(self.restarts(), [])
+        hint = " ".join(self.lines)
+        self.assertIn("ki-embed.service", hint)
+        self.assertIn("KI_EMBED_RELEASE=ki-embed.service", hint)
+
+    def test_the_units_own_ki_home_decides_over_its_working_folder(self):
+        other = os.path.join(self.tmp.name, "live")
+        os.makedirs(other)
+        self.systemctl(env=f"KI_EMBED_PORT=11435 KI_HOME={self.home}", wd=other)
+        self.assertTrue(self.release(5))
+        self.systemctl(env=f"KI_EMBED_PORT=11435 KI_HOME={other}", wd=self.home)
+        self.assertFalse(self.release(5))
+
+    def test_a_unit_without_a_home_is_not_owned(self):
+        self.systemctl(wd="")
+        self.assertFalse(self.release(5))
+        self.assertEqual(self.restarts(), [])
+
+    def test_a_unit_named_in_the_setting_is_restarted_whoever_owns_it(self):
+        self.systemctl(wd=os.path.join(self.tmp.name, "live"))
+        os.environ["KI_EMBED_RELEASE"] = "ki-embed.service"
         self.assertTrue(self.release(5))
 
     def test_a_failed_restart_is_a_line_not_an_error(self):

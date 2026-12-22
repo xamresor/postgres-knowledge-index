@@ -28,7 +28,9 @@ import re
 import resource
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 from pathlib import Path
 
 __all__ = ["ExtractError", "TransientError", "ToolFailed", "for_path", "runnable", "available", "extract", "with_provenance",
@@ -69,7 +71,18 @@ def _mb(name: str, default: float) -> int:
     return max(1, int(value * 2**20))
 
 
-def run_tool(cmd: list[str], timeout: float) -> tuple[str, str]:
+_CAPPED_EXEC = ("import os, resource, sys\n"
+                "mem, size = int(sys.argv[1]), int(sys.argv[2])\n"
+                "resource.setrlimit(resource.RLIMIT_DATA, (mem, mem))\n"
+                "resource.setrlimit(resource.RLIMIT_FSIZE, (size, size))\n"
+                "try:\n"
+                "    os.execvp(sys.argv[3], sys.argv[3:])\n"
+                "except OSError as e:\n"
+                "    sys.stderr.write(f'{sys.argv[3]}: {e}\\n')\n"
+                "    sys.exit(127)\n")
+
+
+def run_tool(cmd: list[str], timeout: float, env: dict[str, str] | None = None) -> tuple[str, str]:
     """Run an extraction tool with caps: (stdout, stderr) as text.
 
     A small file can expand without limit: a .docx is a zip, a PNG can have 50 000 x 50 000 pixels.
@@ -78,7 +91,8 @@ def run_tool(cmd: list[str], timeout: float) -> tuple[str, str]:
     Output over the cap is cut, and the text says so; stderr is kept up to 4 KI. A tool that exits with
     an error (also one that runs out of memory) raises ToolFailed: the text it wrote before is not the
     whole document. The only failure that keeps its output is the cut at the output cap, with the note.
-    A timeout or an OS error is transient: the next build tries again.
+    A timeout or an OS error is transient: the next build tries again. `env`: the tool's environment
+    (default: this process's).
     """
     out_cap = _mb("KI_EXTRACT_MAX_OUTPUT_MB", DEFAULT_MAX_OUTPUT_MB)
     mem_cap = _mb("KI_EXTRACT_MAX_MEM_MB", DEFAULT_MAX_MEM_MB)
@@ -87,10 +101,14 @@ def run_tool(cmd: list[str], timeout: float) -> tuple[str, str]:
         resource.setrlimit(resource.RLIMIT_DATA, (mem_cap, mem_cap))
         resource.setrlimit(resource.RLIMIT_FSIZE, (out_cap + 1, out_cap + 1))
 
+    # preexec_fn is not safe while other threads run (the OCR of a scan reads pages in threads,
+    # KI_OCR_JOBS): the child could deadlock before exec. Then a fresh interpreter sets the caps and execs.
+    threaded = threading.active_count() > 1
+    run_cmd = [sys.executable, "-I", "-c", _CAPPED_EXEC, str(mem_cap), str(out_cap + 1), *cmd] if threaded else cmd
     try:
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-            proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=timeout,
-                                  preexec_fn=limits)
+            proc = subprocess.run(run_cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=timeout,
+                                  preexec_fn=None if threaded else limits, env=env)
             out.seek(0)
             data = out.read(out_cap + 1)
             err.seek(0)

@@ -31,6 +31,7 @@ import fnmatch
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -54,6 +55,7 @@ import pg_backend
 import pg_docs
 import query_build
 import settings
+import tuning
 import warm
 from alias_expand import expand as expand_aliases, load_aliases
 
@@ -72,7 +74,7 @@ MAX_OUT = 200_000   # sanity cap on one producer's text; callers get it in pages
 #   full  - the same with an LLM reranker: a better order, but the reranker model loads (~1.5 GB) and
 #           on a CPU each search takes 1-2 minutes (measured 2026-11-19: 81 s and 97 s).
 #   bm25  - keywords only (`qmd search`), no model at all (~70 MB).
-DOCS_MODE = os.environ.get("KI_DOCS_MODE", "light")
+DOCS_MODE = tuning.value("docs_mode")
 
 # The surface's own contract number, bumped when a tool's shape changes in a breaking way.
 # Deliberately NOT the repo version: the repo can release many times without touching the contract,
@@ -615,7 +617,7 @@ _SITE = re.compile(r"(?:(?<![\w/.-])([A-Za-z0-9][\w.-]*)[ :])?((?:[\w@.-]+/)*[\w
 # reads: its answer is `partial`, and the code sites of its text are added.
 _LEDGER: contextvars.ContextVar[dict | None] = contextvars.ContextVar("ki_sources", default=None)
 # `search` reports every source on its usual paths and says so itself when one of them cannot (_ledger_gap).
-LEDGER_TOOLS = {"code_grep", "code_read", "file_info", "docs_get", "version", "search"}
+LEDGER_TOOLS = {"code_grep", "code_read", "file_info", "docs_get", "docs_grep", "version", "search"}
 # The tools that answer from the index (the graph, the routes, the build's own lists): names, relations and
 # places, no text of a file. Each one reports the places and projects of its own rows (_note_index).
 INDEX_TOOLS = {"graph_explain", "graph_affected", "graph_path", "graph_routes", "repo_map", "contracts_search",
@@ -791,6 +793,12 @@ _FILE_SITE = re.compile(r"^([A-Za-z0-9][\w.-]*):((?:[\w@.-]+/)*[\w@.-]+\.\w+)$")
 _URL_LOGIN = re.compile(r"^(\w[\w+.-]*://)[^/@]*@")
 
 
+def _shown_remote(url: str) -> str:
+    """A git remote as `ki/provenance` shows it: without the login (`https://user:token@`) and without the
+    query string and fragment (`?private_token=...`, `#...`), where a token can sit too."""
+    return re.split(r"[?#]", _URL_LOGIN.sub(r"\1", url), maxsplit=1)[0]
+
+
 def _heads_text() -> str:
     """The commits the built index holds, written by the build itself when its graph is done (bin/ki
     keep_graph): `git <remote> <ref> <commit>` for a git project and `<checkout> <commit>` for a local one.
@@ -830,13 +838,14 @@ def _is_commit(sha) -> bool:
 
 def _project_facts(block: dict) -> dict:
     """Channel, remote, branch and commit of one `[[project]]`, as far as the index knows them. A remote
-    loses its login (`https://user:token@host/…`); a local project names no folder of the server."""
+    loses its login (`https://user:token@host/…`), query string and fragment; a local project names no
+    folder of the server."""
     name = block["name"]
     remote, local = _heads()
     git = block.get("git")
     if isinstance(git, str) and git:
         branch = block.get("branch") if isinstance(block.get("branch"), str) else ""
-        facts = {"project": name, "channel": "git", "remote": _URL_LOGIN.sub(r"\1", git)}
+        facts = {"project": name, "channel": "git", "remote": _shown_remote(git)}
         if branch:
             facts["branch"] = branch
         sha = remote.get((git, branch or "HEAD"))
@@ -2022,12 +2031,26 @@ def _plugin_answer(part: str, args: dict, allowed: set[str] | None, out: str) ->
     return out
 
 
+def _docs_grep_on() -> bool:
+    import docs_grep as _dg  # noqa: PLC0415
+    return _dg.enabled()
+
+
 def instructions(projects: list[str] | None = None) -> str:
     """The `instructions` an MCP client shows the model in every session: which tool for which
-    question, and how far to trust an answer. Short on purpose — it is paid for on every turn."""
+    question, and how far to trust an answer. Short on purpose — it is paid for on every turn.
+    The text follows what the projects hold (bin/surface.py): code, documents or both."""
+    import surface  # noqa: PLC0415
+    if surface.by_content():
+        return surface.instructions(projects, _code_instructions)
     seen = f"Projects you can see: {', '.join(projects)}. " if projects else ""
+    return _code_instructions("Code knowledge base over several repos (a Laravel API and its frontends). ", seen)
+
+
+def _code_instructions(lead: str, seen: str) -> str:
+    """The text for code: `lead` says what the server holds, `seen` which projects the caller sees."""
     return (
-        "Code knowledge base over several repos (a Laravel API and its frontends). " + seen +
+        lead + seen +
         "First look at an unknown project -> repo_map. Which tool: an endpoint and who calls it -> contracts_search (fast, the best first step); "
         "one symbol and its neighbours -> graph_explain; what breaks if X changes -> graph_affected; "
         + ("several independent lookups -> batch; " if addons.on("tool-multicall") else "")
@@ -2037,6 +2060,7 @@ def instructions(projects: list[str] | None = None) -> str:
         + _plugin_instructions() +
         "a diff or a pull request to review -> review_context (pass the git diff); "
         + ("an exact string, field name, config key, SQL or error text -> code_grep (not for callers: graph_affected); " if addons.on("code-grep") else "") +
+        ("every document that mentions X, as a complete list -> docs_grep; " if _docs_grep_on() else "") +
         "a free question -> search (domain docs, code or both). "
         "Trust tag after each edge: scip checked by a compiler index, ext from the syntax, inf matched by "
         "name and can be wrong, der derived by KI. in_domain only groups a symbol with its "
@@ -2099,7 +2123,8 @@ TOOLS = [
      "description": "A free question in plain words. Docs: the best documents with their file and "
                     "matching lines (written docs, PDFs, and a code map per domain). Code: the best "
                     "matching classes and functions with file:line, the source of the best functions, "
-                    "and their callers and callees.",
+                    "and their callers and callees. Each docs hit names its path:line and Section: read "
+                    "that part with docs_get, not the whole document.",
      "inputSchema": {"type": "object", "properties": {
          "q": {"type": "string", "description": "the question or terms"},
          "domain": {"type": "string", "enum": ["docs", "code", "both"],
@@ -2208,7 +2233,7 @@ TOOLS = [
      "description": "Run a short TypeScript (or JavaScript) program that calls the other tools and returns "
                     "only what you need, in one request: loops, filters, joins of several answers. The "
                     "program is a function body with these globals: `declare function ki(tool: "
-                    "'search'|'graph_routes'|'graph_path'|'graph_explain'|'graph_affected'|'docs_get'|"
+                    "'search'|'graph_routes'|'graph_path'|'graph_explain'|'graph_affected'|'docs_get'|'docs_grep'|"
                     "'contracts_search'|'connections'|'problems'|'review_context'|'repo_map'|'version' (and 'code_grep' when its add-on is on), args?: Record<string, unknown>): "
                     "string` (the tool's text answer, same arguments as the tool; throws on an error) and "
                     "`declare function print(...values: unknown[]): void`; `return` gives the result. Types "
@@ -2234,9 +2259,40 @@ TOOLS = [
                                                      "project": {"type": "string", "description": "limit to these project(s): a name, several comma-separated, or 'all'. Default: the session's project(s), widening to all when nothing is found"}},
                      "required": ["symbol"]}},
     {"name": "docs_get",
-     "description": "Fetch a full document by its qmd path or id (e.g. from a search result).",
-     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}},
+     "description": "Read a document, or the part of it a search hit points to: pass the hit's path:line "
+                    "(or line and lines), or section with a heading from the hit's Section line; that is the "
+                    "cheap path, search then read the part. Without them a short document comes whole and a "
+                    "long one as its headings with line numbers and its first lines; whole=true gives all of it.",
+     "inputSchema": {"type": "object", "properties": {
+         "path": {"type": "string", "description": "qmd path or id from a search hit; a hit's path:line "
+                                                   "(or path:first-last) reads from that line"},
+         "line": {"type": "integer", "description": "first line to read (lines as docs_get numbers them)"},
+         "lines": {"type": "integer", "description": f"how many lines (default 40, max {READ_MAX})"},
+         "section": {"type": "string", "description": "a heading or a heading path (\"Terms › Payment\"): "
+                                                      "read that section"},
+         "whole": {"type": "boolean", "description": "the whole document, in pages (default false)"}},
                      "required": ["path"]}},
+    {"name": "docs_grep",
+     "description": "Exact text search over every document, for 'find every document that mentions X': "
+                    "answers how many documents match and lists each one (path, title, matching lines), "
+                    "complete and sorted by path, and names the documents it could not search. For 'what "
+                    "does the document say about X' use search. Diacritics are folded: 'Riga' finds 'R\u012bga'.",
+     "inputSchema": {"type": "object", "properties": {
+         "pattern": {"type": "string", "description": "regular expression (ripgrep syntax), e.g. "
+                                                     "'escrow agent|source code escrow'"},
+         "ignore_case": {"type": "boolean"},
+         "fold": {"type": "boolean", "description": "a letter matches its accented forms and back "
+                                                   "(default true)"},
+         "lines": {"type": "boolean", "description": "show the matching lines with their numbers, per "
+                                                    "document (default false: one line per document)"},
+         "limit": {"type": "integer", "description": "with lines: matching lines shown per document "
+                                                    "(default 5, max 100); the rest is counted"},
+         "glob": {"type": "string", "description": "only documents whose indexed path matches, e.g. '*.md' "
+                                                  "or 'contracts/**'"},
+         "path": {"type": "string", "description": "only this folder (same as glob '<folder>/**')"},
+         "project": {"type": "string", "description": "limit to these project(s): a name, several "
+                                                     "comma-separated, or 'all'. Default: all the caller may see"}},
+                     "required": ["pattern"]}},
     {"name": "contracts_search",
      "description": "Search the HTTP contracts between the services: API routes with their "
                     "controller action and middleware, plus the frontend call sites of each route "
@@ -2267,19 +2323,33 @@ TOOLS = [
 # Every tool that can answer at length takes `page`. Answers are cut into pages of PAGE_CHARS at blank
 # lines or line ends; `search` cuts one text too (its docs hits and its widened code answer), so a page
 # is the same with or without the cursor. Each page says how to get the next one. Nothing is dropped.
-PAGE_CHARS = int(os.environ.get("KI_PAGE_CHARS", "6000"))
+PAGE_CHARS = int(tuning.value("page_chars"))
 PAGE_MIN, PAGE_MAX = 1000, 50_000
 UNPAGED = {"version"}
 SELF_PAGED = {"search"}
 # External add-ons (bin/plugins.py): their tools join the list while they are installed and on.
 PLUGIN_TOOLS: dict[str, object] = {}
+
+
+def register_plugin_tool(mod, tool: dict, tools: list | None = None) -> bool:
+    """One tool of a plugin joins the list (`tools`, default TOOLS). A plugin that says `LEDGER = True`
+    reports every source its tools name (note_source), so its tools count as reporting tools: an answer
+    of them alone is `complete` in the provenance."""
+    tools = TOOLS if tools is None else tools
+    if not tool.get("name") or any(x["name"] == tool["name"] for x in tools):
+        return False
+    tools.append({**tool, "inputSchema": json.loads(json.dumps(tool.get("inputSchema") or {"type": "object"}))})
+    PLUGIN_TOOLS[tool["name"]] = mod
+    if getattr(mod, "LEDGER", False) is True:
+        LEDGER_TOOLS.add(tool["name"])
+    return True
+
+
 try:
     import plugins as _plugins
     for _mod in _plugins.active(addons.enabled()):
         for _t in getattr(_mod, "TOOLS", []):
-            if _t.get("name") and not any(x["name"] == _t["name"] for x in TOOLS):
-                TOOLS.append({**_t, "inputSchema": json.loads(json.dumps(_t.get("inputSchema") or {"type": "object"}))})
-                PLUGIN_TOOLS[_t["name"]] = _mod
+            register_plugin_tool(_mod, _t)
 except Exception as _e:  # noqa: BLE001 — a broken plugin never takes the core down
     sys.stderr.write(f"ki: plugins not loaded: {_e}\n")
 for _t in TOOLS:
@@ -2335,15 +2405,21 @@ def tool_on(name: str) -> bool:
         return False    # a user with no source code: the tools that print it are not offered
     if name in DISK_TOOLS:
         return (name == "code_grep" and addons.on("code-grep")) or _local_code()
+    if name == "docs_grep":
+        return _docs_grep_on()
     if name == "file_info":   # facts about a file, no line of it: also for a user without source access
         return _local_code()
     return addons.tool_on(name)
 
 
-def tools() -> list[dict]:
-    """The tools this server publishes: the core ones and those of the add-ons that are on."""
-    return [({**t, "_meta": {**(t.get("_meta") or {}), "anthropic/alwaysLoad": True}}
-             if t["name"] in ALWAYS_LOAD else t) for t in TOOLS if tool_on(t["name"])]
+def tools(projects: list[str] | None = None) -> list[dict]:
+    """The tools this server publishes to a caller who sees `projects` (None: every project): the core
+    ones and those of the add-ons that are on, without the ones that cannot answer for what the projects
+    hold (bin/surface.py; the setting tools_by_content=off lists them all)."""
+    import surface  # noqa: PLC0415
+    out = [({**t, "_meta": {**(t.get("_meta") or {}), "anthropic/alwaysLoad": True}}
+            if t["name"] in ALWAYS_LOAD else t) for t in TOOLS if tool_on(t["name"])]
+    return surface.compose(out, projects) if surface.by_content() else out
 
 _JSON_TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool,
                "object": dict, "array": list}
@@ -2661,8 +2737,11 @@ def _qmd_cmd(args: dict, query: str) -> list[str]:
     mode = args.get("mode", "auto")
     if DOCS_MODE == "bm25":
         mode = "lex"  # the server has no model to spare
-    verb = "search" if mode == "lex" else "query"
-    if mode == "vec":
+    verb = "search" if mode == "lex" and not _lex_words(query, _projects(args)) else "query"
+    if mode == "lex" and verb == "query":
+        # a plain question: one `lex:` line per word, no `vec:` line, no reranker (lex loads no model)
+        query = query_build.build(query, want_vector=False, keep_phrases=True)
+    elif mode == "vec":
         # Not `qmd vsearch`: it always expands the query with the 1.7B generation model (a 1.3 GB
         # download and minutes on a CPU). A `vec:` query document embeds the text as it is, as the
         # warm worker does (_searches).
@@ -2670,7 +2749,7 @@ def _qmd_cmd(args: dict, query: str) -> list[str]:
     elif verb == "query":
         query = query_build.build(query, want_vector=not args.get("_lex_only"))
     cmd = [verb, query]
-    if verb == "query" and DOCS_MODE == "light":
+    if verb == "query" and (DOCS_MODE == "light" or mode == "lex"):
         cmd.append("--no-rerank")
     for c in resolve_collections(args)[0]:
         cmd += ["-c", c]
@@ -2813,6 +2892,7 @@ def _docs_allowed(args: dict, q: str, allowed: set[str], groups: list[tuple[list
     failed = ""
     for collections, limit in groups:
         hits, note, raw = _docs_hits({**args, "_collections": collections, "limit": limit}, q)
+        note = tuning.stale_note(collections) + note
         if hits is None:
             failed = failed or raw
             continue
@@ -2824,22 +2904,75 @@ def _docs_allowed(args: dict, q: str, allowed: set[str], groups: list[tuple[list
         return "(no results in your projects)"
     found.sort(key=lambda h: -warm._num(h.get("score")))   # stable: the own collections first on a tie
     note = next((n for n in notes if n), "")
-    return (note + warm.format_hits(_note_hits(found[:keep])))[:MAX_OUT]
+    return (note + warm.format_hits(_note_hits(_locate_hits(found[:keep]))))[:MAX_OUT]
 
 
 def _empty(out: str) -> bool:
     return out in ("(no results)", "") or out.startswith("No results found")
 
 
+def _projects(args: dict) -> list[str]:
+    """The projects a docs search covers, for the per-project settings (bin/tuning.py); [] = all."""
+    try:
+        return tuning.projects_of(resolve_collections(args)[0])
+    except ToolError:
+        return []
+
+
+def lex_split(projects=()) -> bool:
+    """Setting `docs_lex_split` (KI_DOCS_LEX_SPLIT, per project): `on` (the default) = a plain question in `lex` mode (and every question under
+    KI_DOCS_MODE=bm25) is searched word by word, as `auto` mode searches its keyword half; `off` = the
+    question goes to the keyword search as one query, which wants every word in the document (qmd `search`).
+    Measured 2026-12-22 on 22 Latvian legal questions: the right document in the top 5 for 7 (off) and 17
+    (on) of them; a missing question word or another word form dropped the document."""
+    return tuning.value_for("docs_lex_split", projects) == "on"
+
+
+def _lex_words(q: str, projects=()) -> bool:
+    """A `lex` query that is split into its words: a plain question of two words or more."""
+    return lex_split(projects) and not query_build.has_syntax(q) and len(query_build.terms(q)) > 1
+
+
+def _number_terms(projects=()) -> bool:
+    """The keyword index holds joined number terms (Postgres, `docs_number_terms` of the searched projects)."""
+    if not pg_docs.enabled():
+        return False
+    return tuning.value_for("docs_number_terms", projects) == "on"
+
+
+_SPLIT = threading.local()      # .dropped: the keyword lines the word cap left out of this thread's last search
+
+
+def _cap_lex_lines(searches: list[dict], projects=()) -> list[dict]:
+    """A question searched word by word keeps at most KI_DOCS_MAX_WORDS keyword lines (Postgres): the
+    longest stay, in their order, and the answer names the ones left out, as it does for one keyword query."""
+    _SPLIT.dropped = []
+    if not pg_docs.enabled():
+        return searches
+    lex = [i for i, s in enumerate(searches) if s["type"] == "lex"]
+    most = pg_docs.max_words(projects)
+    if len(lex) <= most:
+        return searches
+    keep = set(sorted(lex, key=lambda i: (-len(searches[i]["query"]), i))[:most])
+    _SPLIT.dropped = [searches[i]["query"] for i in lex if i not in keep]
+    return [s for i, s in enumerate(searches) if s["type"] != "lex" or i in keep]
+
+
 def _searches(args: dict, q: str) -> tuple[list[dict], str | None]:
     """The typed sub-queries (and intent) `qmd query` would run for this mode — for the qmd worker."""
+    _SPLIT.dropped = []
+    projects = _projects(args)
     mode = "lex" if DOCS_MODE == "bm25" else args.get("mode", "auto")
+    lex_only = bool(args.get("_lex_only"))
     if mode == "lex":
-        return [{"type": "lex", "query": q}], None
+        if not _lex_words(q, projects):
+            return [{"type": "lex", "query": q}], None
+        lex_only = True
     if mode == "vec":
         return [{"type": "vec", "query": q}], None
     searches, intent = [], None
-    for line in query_build.build(q, want_vector=not args.get("_lex_only")).split("\n"):
+    for line in query_build.build(q, want_vector=not lex_only, number_terms=_number_terms(projects),
+                                  keep_phrases=mode == "lex").split("\n"):
         kind, sep, text = line.partition(":")
         kind, text = kind.strip(), text.strip()
         if not sep or not text:
@@ -2848,7 +2981,8 @@ def _searches(args: dict, q: str) -> tuple[list[dict], str | None]:
             intent = text
         elif kind in ("lex", "vec", "hyde"):
             searches.append({"type": kind, "query": text})
-    return _cap_searches(searches) or [{"type": "lex", "query": q}, {"type": "vec", "query": q}], intent
+    return (_cap_lex_lines(_cap_searches(searches), projects)
+            or [{"type": "lex", "query": q}, {"type": "vec", "query": q}]), intent
 
 
 QMD_MAX_SEARCHES = 10   # qmd's MCP `query` refuses a call with more sub-queries than this
@@ -2912,16 +3046,25 @@ def _docs_hits(args: dict, q: str) -> tuple[list[dict] | None, str, str]:
         def found(db, ss, emb):
             return pg_docs.search(db, ss, resolve_collections(args)[0], args.get("limit") or 5,
                                   args.get("min_score") or 0.0, bool(args.get("explain")), None, emb)
+
+        def dropped() -> str:
+            words = list(dict.fromkeys(pg_docs.last_dropped_words() + getattr(_SPLIT, "dropped", [])))
+            return (f"[the keyword query keeps {pg_docs.max_words(_projects(args))} words (KI_DOCS_MAX_WORDS); left out: "
+                    f"{', '.join(words)}]\n\n") if words else ""
         try:
             with _Job(DOCS_JOBS, "docs"), pg_docs.conn() as db:
                 try:
-                    return found(db, searches, pg_docs.embedder() if wants_vec else None), note, ""
+                    hits = found(db, searches, pg_docs.embedder() if wants_vec else None)
+                    return hits, note + dropped(), ""
                 except pg_docs.embed_client.EmbedError as e:
                     lex = [s for s in searches if s["type"] == "lex"]
                     if args.get("mode", "auto") != "auto" or not lex:
                         return None, "", f"(docs search failed: {e})"
                     why = "timed out" if e.timeout else f"unavailable ({e})"
-                    return found(db, lex, None), f"{note}[semantic search {why} — keyword (BM25) results below]\n\n", ""
+                    hits = found(db, lex, None)
+                    return hits, f"{note}{dropped()}[semantic search {why} — keyword (BM25) results below]\n\n", ""
+        except pg_docs.TimedOut as e:
+            return None, "", f"({e})"
         except ToolError:
             raise
         except Exception as e:  # noqa: BLE001 — a database or query error is the answer, not a crash
@@ -2945,12 +3088,13 @@ def _docs_once(args: dict, q: str) -> str:
     copies of docs that are in the doc collections too: their hits are dropped (bin/ki also excludes
     them from qmd's default search)."""
     hits, note, raw = _docs_hits(args, q)
+    note = tuning.stale_note(resolve_collections(args)[0]) + note
     if hits is None:
         if raw and not raw.startswith("(") and not _empty(raw):
             _ledger_gap()      # qmd's own text, not its hits: the docs in it are not reported
         return note + raw
     hits = [h for h in hits if access.contract_project(warm.hit_path(h)) is None]
-    return (note + warm.format_hits(_note_hits(hits)))[:MAX_OUT]
+    return (note + warm.format_hits(_note_hits(_locate_hits(hits))))[:MAX_OUT]
 
 
 def search_code(args: dict, allowed: set[str] | None = None) -> str:
@@ -3054,45 +3198,117 @@ def _doc_shown(coll: str, rel: str, path: str) -> str:
     return f"{name}:{rel}"
 
 
-_EXTRACT_CACHE: dict[str, tuple[float, str]] = {}
+# What a document read at answer time can be. The build extracts each PDF and office file once (OCR for a
+# scan); the index keeps that text only with the add-on `docs-text` (Postgres) or in qmd's own index (file
+# backend). Without it the server reads the file again at answer time, and that must stay cheap: a scan is
+# never OCR-ed here (2026-12-21: one search over scans ran 15+ minutes, OCR of each hit one after another),
+# and the other extractions share a time budget per call.
+EXTRACTED_FORMATS = (".pdf", ".docx", ".odt", ".rtf", ".epub")
+SCAN_FORMATS = (".png", ".jpg", ".jpeg", ".tif", ".tiff")      # pictures: OCR is the only way to read them
+EXTRACT_FILE_TIMEOUT = 60          # seconds, one file at most
+SCAN_NOTE = ("(a scanned document: the server shows its text only with the add-on `docs-text`, which keeps "
+             "the text the build read; open the file itself)")
+
+
+def docs_extract_budget(projects=()) -> float:
+    """Setting `docs_extract_budget` (KI_DOCS_EXTRACT_BUDGET, per project): seconds one answer may spend
+    extracting PDF and office files without the add-on `docs-text` (default 15). 0 = extract nothing at
+    answer time. A bad server value reads as the default. Over several projects: their value when they
+    agree, else the server value."""
+    return float(tuning.value_for("docs_extract_budget", projects))
+
+
+def _index_keeps_text() -> bool:
+    """Does the doc index keep the documents' text? The file backend (qmd's index) does; Postgres only
+    with the add-on `docs-text`. Then nothing is extracted at answer time."""
+    return not pg_docs.enabled() or pg_docs.keep_text()
+
+
+class _ExtractBudget:
+    """The time one call may spend in bin/extract, across all its files."""
+
+    def __init__(self, seconds: float | None = None, projects=()):
+        self.seconds = docs_extract_budget(projects) if seconds is None else seconds
+        self.deadline = time.monotonic() + self.seconds
+
+    def left(self) -> float:
+        return self.deadline - time.monotonic()
+
+
+# path -> (mtime, state, text). state: "text" | "scan" | "timeout" | "failed". A timeout is remembered
+# when the file had at least half the budget, so a file that never fits is not tried on every answer.
+_EXTRACT_CACHE: dict[str, tuple[float, str, str | None]] = {}
+
+
+def _read_doc_state(path: str, limit: int = 200_000,
+                    budget: _ExtractBudget | None = None) -> tuple[str | None, str]:
+    """(the text of a doc file at answer time or None, why): "text", "scan" (only OCR could read it:
+    never done here), "timeout" (over the budget now or before), "failed". A Markdown or text file is
+    read from disk. A PDF or office file: bin/extract without OCR, within `budget`, kept in memory per file
+    and mtime."""
+    low = path.lower()
+    if low.endswith(SCAN_FORMATS):
+        return None, "scan"
+    if not low.endswith(EXTRACTED_FORMATS):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                return f.read(limit), "text"
+        except OSError:
+            return None, "failed"
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return None, "failed"
+    hit = _EXTRACT_CACHE.get(path)
+    if hit and hit[0] == mtime:
+        return (hit[2] or "")[:limit] or None, hit[1]
+    budget = budget or _ExtractBudget()
+    timeout = min(EXTRACT_FILE_TIMEOUT, budget.left())
+    if timeout <= 0:
+        return None, "timeout"
+    try:
+        p = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "extract"),
+                            "--no-ocr", path], capture_output=True, text=True, timeout=timeout)
+        state, text = ("scan", None) if p.returncode == 3 else ("text", p.stdout) if p.stdout else ("failed", None)
+    except subprocess.TimeoutExpired:
+        if timeout < budget.seconds / 2:
+            return None, "timeout"           # cut short by the files before it: try again next time
+        state, text = "timeout", None
+    except (OSError, subprocess.SubprocessError):
+        return None, "failed"
+    if len(_EXTRACT_CACHE) > 256:
+        _EXTRACT_CACHE.clear()
+    _EXTRACT_CACHE[path] = (mtime, state, text)
+    return (text or "")[:limit] or None, state
 
 
 def _read_doc(path: str, limit: int = 200_000) -> str | None:
-    """The text of a doc file at answer time. A PDF or office file is extracted again (bin/extract, the
-    parser the build used), and the text is kept in memory per file and mtime; the index stores none."""
-    if path.lower().endswith((".pdf", ".docx", ".odt", ".rtf", ".epub")):
-        try:
-            mtime = os.path.getmtime(path)
-        except OSError:
-            return None
-        hit = _EXTRACT_CACHE.get(path)
-        if hit and hit[0] == mtime:
-            return hit[1][:limit]
-        try:
-            out = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "extract"), path], capture_output=True,
-                                 text=True, timeout=60).stdout
-        except (OSError, subprocess.SubprocessError):
-            return None
-        if len(_EXTRACT_CACHE) > 64:
-            _EXTRACT_CACHE.clear()
-        _EXTRACT_CACHE[path] = (mtime, out)
-        return out[:limit] or None
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            return f.read(limit)
-    except OSError:
-        return None
+    """The text of a doc file at answer time (see _read_doc_state), None when it is not read."""
+    return _read_doc_state(path, limit)[0]
+
+
+def _over_budget_note(seconds: float) -> str:
+    return (f"(text not read: extraction is over the time budget of this answer, KI_DOCS_EXTRACT_BUDGET="
+            f"{seconds:g} s; docs_get reads one document with the whole budget)")
 
 
 DOC_SNIPPET_LINES, DOC_LINE_MAX = 2, 200
+DOC_SECTION_ANY = 20   # a document of up to twice this many lines: its hits name any section
 
 
 def _doc_paths(out: str, q: str) -> str:
-    """Under each doc hit: the file to open and the lines that hold most of the question's words. The
-    index holds no text, so without this a hit was a title the agent had to find on disk itself."""
+    """Under each doc hit: the file to open, the section the hit is in and the lines that hold most of the
+    question's words. The index holds no text, so without this a hit was a title the agent had to find on
+    disk itself. A hit at line 1 (the index keeps no text, so the search could not say where) gets the line
+    that holds most of the words; the hit's `path:line` and its `Section:` are what docs_get reads."""
     import code_search  # noqa: PLC0415
+    import doc_parts  # noqa: PLC0415
     qw = set(code_search.query_words(q))
     lines = []
+    hit_projects = sorted({p for p in (tuning.project_of_collection(h.group(1)) for h in
+                                       (_DOC_HIT.match(x.strip()) for x in out.splitlines()) if h) if p})
+    kept = _index_keeps_text()
+    budget = None
     for line in out.splitlines():
         lines.append(line)
         m = _DOC_HIT.match(line.strip())
@@ -3102,23 +3318,76 @@ def _doc_paths(out: str, q: str) -> str:
         if not path:
             continue
         lines.append(f"File: {_doc_shown(m.group(1), m.group(2), path)}")
-        text = _read_doc(path)
-        if not text or not qw:
+        if path.lower().endswith(EXTRACTED_FORMATS + SCAN_FORMATS):
+            if kept:
+                continue      # the index keeps the text: the hit's snippet came from it, nothing to extract
+            if path.lower().endswith(SCAN_FORMATS):
+                lines.append(f"  {SCAN_NOTE}")
+                continue
+            if sum(len(x) + 1 for x in lines) > PAGE_CHARS:
+                continue      # past the first page of the answer (KI_PAGE_CHARS): its text would not be shown
+            budget = budget or _ExtractBudget(projects=hit_projects)
+            text, why = _read_doc_state(path, DOC_READ_MAX, budget=budget)
+            if why == "scan":
+                lines.append(f"  {SCAN_NOTE}")
+            elif why == "timeout":
+                lines.append(f"  {_over_budget_note(budget.seconds)}")
+        else:
+            text = _read_doc(path, DOC_READ_MAX)
+        if not text:
             continue
-        rows = text.splitlines()
+        rows = text.split("\n")       # numbered as docs_get numbers them
         skip = 0
         if rows and rows[0].strip() == "---":     # the provenance header of an extracted file
             skip = next((i + 1 for i in range(1, len(rows)) if rows[i].strip() == "---"), 0)
         extracted = not path.lower().endswith(".md")
-        best = []
-        for n, t in enumerate(rows[skip:], skip + 1):
-            k = len(qw & set(code_search.words(t)))
-            if k:
-                best.append((-k, n, t.strip()))
-        for _, n, t in sorted(sorted(best)[:DOC_SNIPPET_LINES], key=lambda x: x[1]):
+        # a line scores by the question's words it holds, each weighted by how rare it is in this
+        # document: in a contract "agreement" is on every line, "california" on the one that answers
+        found = []
+        for n, t in enumerate(rows[skip:], skip + 1) if qw else ():
+            have = qw & set(code_search.words(t))
+            if have:
+                found.append((n, t.strip(), have))
+        df: dict[str, int] = {}
+        for _n, _t, have in found:
+            for w in have:
+                df[w] = df.get(w, 0) + 1
+        size = len(rows) - skip
+        best = [(-sum(math.log((1 + size) / df[w]) for w in have), n, t) for n, t, have in found]
+        top = sorted(best)[:DOC_SNIPPET_LINES]
+        hit = line.strip()
+        at = int(hit[m.end(2) + 1:m.end()])
+        if at <= 1 and top:
+            at = top[0][1]
+            lines[-2] = f"qmd://{m.group(1)}/{m.group(2)}:{at}{hit[m.end():]}"
+        if _docs_hit_section(tuning.project_of_collection(m.group(1))):
+            found = doc_parts.section_at(rows, at)
+            # a section that is most of a long document (a contract's title line in capitals) says nothing
+            if found and ((found[2] - found[1] + 1) * 2 <= len(rows) or len(rows) <= 2 * DOC_SECTION_ANY):
+                lines.append(f"Section: {doc_parts.shown_path(found[0])} (lines {found[1]}-{found[2]})")
+        for _, n, t in sorted(top, key=lambda x: x[1]):
             mark = "~" if extracted else f"{n}:"     # an extracted text has no line numbers of the file
             lines.append(f"  {mark} {t[:DOC_LINE_MAX]}{'…' if len(t) > DOC_LINE_MAX else ''}")
     return "\n".join(lines)
+
+
+def _locate_hits(hits: list[dict]) -> list[dict]:
+    """A docs hit without a line (the index keeps no text: line 1) that a vector chunk found gets the line
+    of that chunk, from the chunk's stored position and the file the server reads anyway. The position
+    counts characters of the default chunking, UTF-16 units of qmd's (KI_CHUNKING=qmd)."""
+    for h in hits:
+        pos = h.pop("chunkPos", None)
+        if not isinstance(pos, int) or pos <= 0 or int(h.get("line") or 1) > 1:
+            continue
+        m = _DOC_HIT.match(warm.hit_path(h) + ":1")
+        path = _doc_file(m.group(1), m.group(2)) if m else None
+        text = _read_doc(path, DOC_READ_MAX) if path else None
+        if not text:
+            continue
+        if os.environ.get("KI_CHUNKING", "").strip().lower() == "qmd":
+            text = pg_docs.from_units(pg_docs.to_units(text)[:pos])
+        h["line"] = text[:pos].count("\n") + 1
+    return hits
 
 
 def _doc_texts(q: str, allowed: set[str] | None) -> list[str]:
@@ -3135,10 +3404,20 @@ def _doc_texts(q: str, allowed: set[str] | None) -> list[str]:
     finally:
         _LEDGER.reset(token)
     texts = []
+    budget = _ExtractBudget()
     for line in found.splitlines():
         m = _DOC_HIT.match(line.strip())
         path = _doc_file(m.group(1), m.group(2)) if m else None
-        text = _read_doc(path) if path else None
+        if not path:
+            continue
+        if path.lower().endswith(EXTRACTED_FORMATS + SCAN_FORMATS) and pg_docs.enabled() and pg_docs.keep_text():
+            try:      # the text the build read, kept by the add-on `docs-text`: nothing to extract
+                with pg_docs.conn() as db:
+                    text = pg_docs.stored_text(db, m.group(1), m.group(2))
+            except Exception:  # noqa: BLE001 — a doc that cannot be read only ranks nothing
+                text = None
+        else:
+            text = _read_doc_state(path, budget=budget)[0]
         if text:
             texts.append(text)
     return texts
@@ -3310,34 +3589,333 @@ def _graph_ready() -> bool:
     return pg_backend.on() or os.path.exists(GRAPH)
 
 
-def docs_get(path: str, allowed: set[str] | None = None) -> str:
-    """One document by its path or id. The answer is read up to MAX_OUT characters (the process is
-    stopped there). A limited caller: a `qmd://` path of a project it may not see is refused before
-    qmd runs; a fuzzy id or partial path is checked on the path qmd resolved."""
+DOC_READ_MAX = 20_000_000   # characters of one document docs_get reads before it cuts a part (the answer is still MAX_OUT)
+
+
+# The four docs_get settings are per project (bin/tuning.py); their server value is the Settings page's
+# (bin/settings.py). `project` None: the server value.
+def _docs_whole_chars(project: str | None = None) -> int:
+    """KI_DOCS_WHOLE_CHARS (setting `docs_whole_chars`): docs_get gives a document of up to this many
+    characters whole; a longer one as an outline and its first lines. 0: always whole (before 2026-12-22)."""
+    return int(tuning.value("docs_whole_chars", project))
+
+
+def _docs_read_lines(project: str | None = None) -> int:
+    """KI_DOCS_READ_LINES (setting `docs_read_lines`): the lines a docs_get with `line` and no `lines` reads."""
+    return max(1, int(tuning.value("docs_read_lines", project)))
+
+
+def _docs_hit_section(project: str | None = None) -> bool:
+    """KI_DOCS_HIT_SECTION (setting `docs_hit_section`): a docs search hit names its section and line."""
+    return tuning.value("docs_hit_section", project) == "on"
+
+
+def _docs_part_chars(project: str | None = None) -> int:
+    """KI_DOCS_PART_CHARS (setting `docs_part_chars`): a section, or lines read without `lines`, stop at
+    this many characters (at a line end, one line at least). 0: no budget."""
+    return int(tuning.value("docs_part_chars", project))
+
+
+def _budget_end(lines: list[str], start: int, end: int, budget: int) -> int:
+    """The last line from `start` up to `end` that keeps lines start.. within `budget` characters."""
+    if budget <= 0:
+        return end
+    size = 0
+    for n in range(start, end + 1):
+        size += len(lines[n - 1]) + len(str(n)) + 3
+        if size > budget and n > start:
+            return n - 1
+    return end
+
+
+_DOC_RANGE = re.compile(r"^(.*\.\w+):(\d+)(?:[-:](\d+))?$")
+_NUMBERED_LINE = re.compile(r"^(\d+): ?(.*)$", re.S)
+
+
+def _doc_range(path: str, args: dict) -> tuple[str, dict]:
+    """A path with its line as the hits write it (`x.md:120`, `x.md:120-160`, qmd's `x.md:120:40`): the
+    plain path, and `line` / `lines` from it unless the call gave them."""
+    m = _DOC_RANGE.match(path.strip())
+    if not m:
+        return path, args
+    start = int(m.group(2))
+    extra = {"line": args.get("line") or start}
+    if m.group(3) and not args.get("lines"):
+        end = int(m.group(3))
+        extra["lines"] = end - start + 1 if path.strip()[m.end(2)] == "-" else end
+    return m.group(1), {**args, **extra}
+
+
+def _doc_body(out: str) -> tuple[str, list[str]] | None:
+    """(header, lines) of a docs answer `header\\n---\\n\\n1: text...` (qmd get, the add-on docs-text)."""
+    head, sep, body = out.partition("\n---\n\n")
+    if not sep:
+        return None
+    rows = body.split("\n")
+    lines = []
+    for row in rows:
+        m = _NUMBERED_LINE.match(row)
+        if m is None:      # not numbered: keep the text as it is (a wrapped line of qmd's answer)
+            if not lines:
+                return None
+            lines[-1] += "\n" + row
+            continue
+        lines.append(m.group(2))
+    return head, lines
+
+
+def _doc_part(head: str, lines: list[str], path: str, args: dict, project: str | None = None) -> str:
+    """The part of a document a docs_get asks for (see the tool's description): a line range, a section,
+    the whole text, or by default the whole text when it is short and an outline when it is long."""
+    import doc_parts  # noqa: PLC0415
+    total = len(lines)
+    head = head.rstrip()
+    if args.get("whole"):
+        return f"{head}\n---\n\n{doc_parts.numbered(lines, 1, total)}"
+    if args.get("section"):
+        heads = doc_parts.headings(lines)
+        found = doc_parts.find_section(lines, str(args["section"]), heads)
+        if found is None:
+            return (f"{head}\n---\n\n(no section {str(args['section'])!r} in this document; its headings, "
+                    f"line: heading:)\n{doc_parts.outline(lines, heads)}")
+        names, first, last = found
+        end = _budget_end(lines, first, min(last, first + READ_MAX - 1), _docs_part_chars(project))
+        more = f"\n... (more below: line {end + 1}; the section ends at line {last})" if end < last else ""
+        return (f"{head}\nsection: {doc_parts.shown_path(names)}, lines {first}-{end} of {total}\n---\n\n"
+                f"{doc_parts.numbered(lines, first, end)}{more}")
+    if args.get("line") or args.get("lines"):
+        start = min(max(1, int(args.get("line") or 1)), max(1, total))
+        count = max(1, min(int(args.get("lines") or _docs_read_lines(project)), READ_MAX))
+        end = min(total, start + count - 1)
+        if not args.get("lines"):     # lines asked for are read as asked; a default read keeps the budget
+            end = _budget_end(lines, start, end, _docs_part_chars(project))
+        more = f"\n... (more below: line {end + 1})" if end < total else ""
+        return (f"{head}\nlines {start}-{end} of {total}\n---\n\n{doc_parts.numbered(lines, start, end)}{more}")
+    limit = _docs_whole_chars(project)
+    size = sum(len(x) + 1 for x in lines)
+    if limit <= 0 or size <= limit:
+        return f"{head}\n---\n\n{doc_parts.numbered(lines, 1, total)}"
+    heads = doc_parts.headings(lines)
+    return (f"{head}\n---\n\n[a long document: {total} lines, {size:,} characters. Below: its headings and "
+            f"first lines. Read a part: docs_get with line=N lines=M, or section=\"<a heading>\"; the "
+            f"whole text: whole=true]\n\nheadings (line: heading):\n{doc_parts.outline(lines, heads)}\n\n"
+            f"first lines:\n{doc_parts.head_lines(lines)}")
+
+
+def docs_get(path: str, allowed: set[str] | None = None, args: dict | None = None) -> str:
+    """One document by its path or id, or a part of it (`args`: line, lines, section, whole; see the tool's
+    description). The answer is read up to MAX_OUT characters (the process is stopped there). A limited
+    caller: a `qmd://` path of a project it may not see is refused before qmd runs; a fuzzy id or partial
+    path is checked on the path qmd resolved."""
+    path, args = _doc_range(path, dict(args or {}))
     if allowed is not None and path.strip().startswith("qmd://") and not access.doc_allowed(path, allowed):
         return "(document not found in your projects)"
     if pg_docs.enabled():   # the same text as `qmd get`, from the docs tables
         try:
             with pg_docs.conn() as db:
-                out = pg_docs.get(db, path, KI)[:MAX_OUT] or "(no results)"
+                out = pg_docs.get(db, path, KI)[:DOC_READ_MAX] or "(no results)"
         except Exception as e:  # noqa: BLE001
             out = f"(error: {e})"
     else:
-        out = run(["qmd", "get", path], cwd=KI, timeout=TIMEOUT_DOCS)
+        out = run(["qmd", "get", path], cwd=KI, timeout=TIMEOUT_DOCS, limit=DOC_READ_MAX)
     # qmd resolves ids and partial paths fuzzily, so check the resolved path in the answer's first
     # line, not the argument. Same answer for "missing" and "not allowed": no existence leak.
     if allowed is not None and not access.doc_allowed(out.lstrip().split("\n", 1)[0], allowed):
         return "(document not found in your projects)"
     if out.lstrip().startswith("qmd://"):
         _note_doc(out.lstrip().split()[0])
+    hit = _DOC_HIT.match(out.lstrip().split("\n", 1)[0].split()[0] + ":1") if out.strip() else None
+    project = tuning.project_of_collection(hit.group(1)) if hit else None
     if "the server keeps no document text" in out:
         # no text in the index: read the file where it lives (docs folder, project map, code folder)
         m = _DOC_HIT.match(out.lstrip().split()[0] + ":1")
         path = _doc_file(m.group(1), m.group(2)) if m else None
-        text = _read_doc(path, MAX_OUT) if path else None
+        if not path:
+            return out[:MAX_OUT]
+        budget = _ExtractBudget(projects=[project] if project else ())
+        text, why = _read_doc_state(path, DOC_READ_MAX, budget=budget)
+        title = re.search(r"(?m)^Title: .*$", out)
+        head = (f"{out.lstrip().split()[0]}\n{title.group(0) + chr(10) if title else ''}"
+                f"File: {_doc_shown(m.group(1), m.group(2), path)}")
         if text:
-            return f"{out.lstrip().split()[0]}\nFile: {_doc_shown(m.group(1), m.group(2), path)}\n---\n\n{text}"[:MAX_OUT]
+            rows = text.split("\n")
+            if len(rows) > 1 and rows[-1] == "":
+                rows.pop()
+            return _doc_part(head, rows, path, args, project)[:MAX_OUT]
+        if why == "scan":
+            return f"{head}\n---\n\n{SCAN_NOTE}"
+        if why == "timeout":
+            return (f"{head}\n---\n\n(the text could not be extracted within {budget.seconds:g} s "
+                    f"(KI_DOCS_EXTRACT_BUDGET); open the file itself)")
+        return out[:MAX_OUT]
+    parsed = _doc_body(out.strip()) if out.lstrip().startswith("qmd://") else None
+    if parsed is None:
+        return out[:MAX_OUT]
+    return _doc_part(parsed[0], parsed[1], path, args, project)[:MAX_OUT]
+
+
+# --- docs_grep: every document whose text matches a pattern (bin/docs_grep.py has the why) ----------------
+# Files whose text docs_get extracts (bin/extract); any other document file is read as it is.
+_DOCS_EXTRACTED = (".pdf", ".docx", ".odt", ".rtf", ".epub", ".png", ".jpg", ".jpeg", ".tif", ".tiff")
+
+
+def _docs_walk(name: str) -> list[dict]:
+    """File mode: the documents of a project as the build stages them, with the qmd path the doc index
+    gives each one: the docs folder (Markdown and every format a parser claims), the project map, the
+    documents of the code folders. The secrets and the folders the build skips are left out."""
+    import parsers  # noqa: PLC0415
+    import project_files  # noqa: PLC0415
+    block = next((b for b in _project_blocks() if b.get("name") == name), None) or {}
+    claimed = set(parsers.registry()) | {".md"}
+    roots: list[tuple[str, str, tuple]] = []
+    if isinstance(block.get("docs"), str) and block["docs"]:
+        roots.append(("", block["docs"], tuple(claimed)))
+    roots.append(("ki-map/", os.path.join(KI, "map", name), (".md",)))
+    code = block.get("code")
+    for i, c in enumerate([code] if isinstance(code, str) else list(code or []), 1):
+        docs = block.get("docs")
+        if isinstance(c, str) and c and not (isinstance(docs, str) and docs and
+                                             (docs == c or docs.startswith(c.rstrip("/") + "/"))):
+            roots.append((f"ki-in-code/{i}-{os.path.basename(c.rstrip('/'))}/", c, DOC_FORMATS))
+    skip = {"node_modules", "vendor", ".git", "dist", "build"}
+    out = []
+    for prefix, root, exts in roots:
+        if not os.path.isdir(root):
+            continue
+        base = os.path.realpath(root)
+        for d, subs, files in os.walk(base):
+            subs[:] = sorted(x for x in subs if x not in skip and not (prefix and x in project_files.EXCLUDE_NAMES))
+            for f in files:
+                full = os.path.join(d, f)
+                rel = os.path.relpath(full, base)
+                if not f.lower().endswith(exts) or os.path.islink(full) or project_files.secret(rel.split(os.sep)):
+                    continue
+                staged = prefix + (rel if f.lower().endswith(".md") else rel + ".md")
+                try:
+                    path = pg_docs.handelize(staged)
+                except ValueError:
+                    continue
+                out.append({"coll": f"{COLLECTION}-{name}", "path": path, "file": full, "title": None,
+                            "id": None, "stored": False})
     return out
+
+
+def _docs_listed(names: list[str]) -> list[dict]:
+    """The indexed documents of these projects: the docs tables in Postgres mode, else the files."""
+    if not pg_docs.enabled():
+        return [d for n in names for d in _docs_walk(n)]
+    colls = [f"{COLLECTION}-{n}" for n in names]
+    with pg_docs.conn() as db:
+        rows = db.execute("SELECT d.id, d.collection, d.path, d.title, c.doc <> '' FROM doc_documents d "
+                          "JOIN doc_content c ON c.hash = d.hash WHERE d.active AND d.collection = ANY(%s)",
+                          (colls,)).fetchall()
+    keep = pg_docs.keep_text()
+    return [{"coll": c, "path": p, "file": None, "title": t, "id": i, "stored": bool(s) and keep}
+            for i, c, p, t, s in rows]
+
+
+def docs_grep(args: dict, allowed: set[str] | None) -> str:
+    """Every document of the caller's projects whose text matches `pattern`: the count, then one line per
+    document (or its matching lines), complete and sorted by path. The text is the stored text of the
+    add-on `docs-text`, else the file on this server as docs_get reads it; a document with neither is
+    counted apart and named at the end."""
+    import docs_grep as dg  # noqa: PLC0415
+    import pg_code  # noqa: PLC0415
+    pattern = str(args.get("pattern") or "")
+    if not pattern or len(pattern) > 500:
+        raise ToolError("docs_grep: 'pattern' must be 1-500 characters")
+    projects, label, _ = scope_projects({**args, "project": args.get("project") or "all"}, allowed)
+    names = sorted(PROJECTS) if projects is None else sorted(projects)
+    ignore_case = bool(args.get("ignore_case"))
+    fold = dg.fold_default(names) if args.get("fold") is None else bool(args.get("fold"))
+    lines_mode = bool(args.get("lines"))
+    per_doc = max(1, min(int(args.get("limit") or dg.lines_per_doc(names)), dg.LINES_MAX))
+    rx = dg.fold_diacritics(pattern) if fold else pattern
+    try:
+        dg.check_pattern(rx, ignore_case)
+    except dg.BadPattern as e:
+        raise ToolError(f"docs_grep: bad pattern: {e}") from None
+    glob = _grep_glob(args)
+    want = pg_code.Glob(glob) if glob else None
+    deadline = time.monotonic() + dg.timeout_seconds(names)
+    with _Job(DOCS_JOBS, "docs"):
+        docs = _docs_listed(names)
+        docs = [d for d in docs if (want is None or want.matches(d["path"], False))
+                and (allowed is None or access.doc_allowed(f"qmd://{d['coll']}/{d['path']}", allowed))]
+        docs.sort(key=lambda d: (d["coll"], pg_code.sort_key(d["path"])))
+        found: dict[int, list] = {}            # index in docs -> [(line, text)]
+        holes: dict[str, list[str]] = {}
+        stored = [k for k, d in enumerate(docs) if d["stored"]]
+        if stored:
+            try:
+                with pg_docs.conn() as db:
+                    got = dg.grep_stored(db, [docs[k]["id"] for k in stored], rx, ignore_case, deadline)
+            except dg.BadPattern as e:
+                raise ToolError(f"docs_grep: bad pattern: {e}") from None
+            if got is None:
+                holes.setdefault(dg.LATE, []).extend(stored)
+            else:
+                by_id = {docs[k]["id"]: k for k in stored}
+                found.update({by_id[i]: v for i, v in got.items()})
+        on_disk: dict[str, int] = {}
+        for k, d in enumerate(docs):
+            if d["stored"]:
+                continue
+            path = d["file"] or _doc_file(d["coll"], d["path"])
+            if not path:
+                holes.setdefault(dg.MISSING, []).append(k)
+            elif path.lower().endswith(_DOCS_EXTRACTED):
+                text, why = dg.text_layer(path, deadline)
+                rows = dg.grep_text(text, rx, ignore_case, deadline) if text is not None else None
+                if text is not None and rows is None:
+                    why = dg.LATE
+                if why:
+                    holes.setdefault(why, []).append(k)
+                elif rows:
+                    found[k] = rows
+                d["text"] = text
+            else:
+                on_disk[path] = k
+                d["file"] = path
+        if on_disk:
+            got, late = dg.grep_files(list(on_disk), rx, ignore_case, deadline)
+            found.update({on_disk[f]: v for f, v in got.items() if f in on_disk})
+            if late:
+                holes.setdefault(dg.LATE, []).extend(on_disk[f] for f in late)
+    if docs and len(holes.get(dg.MISSING, [])) == len(docs):
+        return (f"[projects: {label}]\n\n(no document text on this server: the document files are not here and the "
+                "add-on `docs-text` is off, so nothing can be searched. To keep the text in the index: "
+                "ki addon install docs-text, then ki build)")
+    for k in found:                            # titles of the matches (file mode reads them from the text)
+        d = docs[k]
+        if d["title"] is None:
+            text = d.get("text")
+            if text is None:
+                text = _read_doc(d["file"], 20_000) or ""
+            d["title"] = pg_docs.extract_title(text, d["path"])
+    missing = sum(len(v) for v in holes.values())
+    total_lines = sum(len(v) for v in found.values())
+    rows = [dg.summary(len(found), len(docs) - missing, {r: v for r, v in holes.items()}, lines_mode,
+                       total_lines, per_doc)]
+    for k in sorted(found):
+        d, hits = docs[k], found[k]
+        uri = f"qmd://{d['coll']}/{d['path']}"
+        n = len(hits)
+        if not lines_mode:
+            _note_doc(uri)
+            rows.append(f"{uri}  {n} line{'s' if n != 1 else ''}  \"{d['title']}\"")
+            continue
+        more = f", {n - per_doc} more not shown (raise 'limit', up to {dg.LINES_MAX})" if n > per_doc else ""
+        rows.append(f"{uri}: {n} line{'s' if n != 1 else ''}{more}")
+        for line, text in hits[:per_doc]:
+            _note_doc(uri, line)
+            rows.append(f"  L{line}: {text}")
+    if holes:
+        rows.append("")
+        rows.append(f"Not searchable ({missing}):")
+        for why in sorted(holes):
+            rows += [f"{why}: qmd://{docs[k]['coll']}/{docs[k]['path']}" for k in sorted(holes[why])]
+    return f"[projects: {label}]\n\n" + "\n".join(rows)
 
 
 # --- what leaves the server: one pass over every tool answer (2026-12-17) -------------------------------
@@ -3374,7 +3952,7 @@ _SECRETS = (
 # three base64url parts that start like a JSON header, only right after a name that says "credential"
 _JWT = re.compile(r"(?i)((?:token|secret|key|jwt|bearer|auth\w*|passw\w*|pwd|cookie|session)\w*[\"']?\s*"
                   r"(?:=>|[:=])?\s*[\"']?)(eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})")
-_STRUCT = re.compile(r"\[projects?: |\[page \d+ of \d+|\(no page \d+: the answer has|=== .* ===\s*$|"
+_STRUCT = re.compile(r"\[projects?: |\[docs_grep: |\[page \d+ of \d+|\(no page \d+: the answer has|=== .* ===\s*$|"
                      r"\[run_code: \d+ ki\(\) call")
 _HEAD_NOTE = "[alias expansion: "
 
@@ -3486,6 +4064,11 @@ def _call_tool(name: str, args: dict, allowed: set[str] | None = None, caller: s
             raise ToolError(f"unknown tool: {name} (the code is not on this server)")
         raise ToolError(f"unknown tool: {name} (the '{addons.TOOLS[name]}' add-on is off: ki addon install "
                         f"{addons.TOOLS[name]})")
+    if name in TOOLS_BY_NAME:
+        import surface  # noqa: PLC0415
+        refused = surface.refusal(name, allowed)
+        if refused:       # a tool the caller's projects cannot answer (a code tool over documents only)
+            raise ToolError(refused)
     validate(name, args, require=not args.get("cursor"))  # a cursor stands for the original arguments
     led = _LEDGER.get()
     if led is not None:
@@ -3678,6 +4261,12 @@ def paginate(text: str, page: int, size: int | None = None, cursor: str | None =
     if text.startswith("[projects:"):
         first, _, rest = text.partition("\n")
         head, text = first + "\n\n", rest.lstrip("\n")
+    # docs_grep's count line stands on every page too, with the page it is on: an agent on any page knows
+    # the total and whether more follows.
+    total = ""
+    if text.startswith("[docs_grep: "):
+        total, _, text = text.partition("\n")
+        total = total[:-1] if total.endswith("]") else total
     pages, rest = [], text
     while rest:
         if len(rest) <= size:
@@ -3693,6 +4282,11 @@ def paginate(text: str, page: int, size: int | None = None, cursor: str | None =
     pages = pages or [""]
     if page > len(pages):
         return head + f"(no page {page}: the answer has {len(pages)} page(s))"
+    if total:
+        where = ("; all on this page" if len(pages) == 1 else
+                 f"; page {page} of {len(pages)}, " + ("this page is the end" if page == len(pages)
+                                                         else f"more on page {page + 1}"))
+        head += total + where + "]\n"
     if len(pages) == 1:
         return head + pages[0]
     nav = f"\n\n[page {page} of {len(pages)}"
@@ -3879,7 +4473,9 @@ def _dispatch(name: str, args: dict, allowed: set[str] | None) -> str:
     # 2026-12-17: every tool's answer is cleaned here, once (clean_answer, _inert). `search` marks the
     # forged lines of each half itself: its `=== docs ===` and second `[projects: ...]` are its own lines.
     out = clean_answer(_dispatch_tool(name, args, allowed))
-    if name not in ("search", "version"):
+    # docs_grep writes every line of a document after a `qmd://` or `  L<n>: ` of its own: no quoted line
+    # starts a line there, and its `[docs_grep: …]` count line is its own
+    if name not in ("search", "version", "docs_grep"):
         out = _inert(out)
     if name not in INDEX_TOOLS:
         return out
@@ -3917,7 +4513,9 @@ def _dispatch_tool(name: str, args: dict, allowed: set[str] | None) -> str:
     if name == "graph_affected":
         return graph_call(["graphify", "affected", args["symbol"]], args, allowed, args["symbol"])
     if name == "docs_get":
-        return docs_get(args["path"], allowed)
+        return docs_get(args["path"], allowed, args)
+    if name == "docs_grep":
+        return docs_grep(args, allowed)
     if name == "code_read":
         return code_read(args, allowed)
     if name == "file_info":

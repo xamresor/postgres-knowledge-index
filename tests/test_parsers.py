@@ -134,6 +134,130 @@ class OcrTest(unittest.TestCase):
                 pdf_ocr.extract(Path("a.png"))
 
 
+class FakePdf:
+    """pdftoppm and tesseract for a PDF of `pages` pages: pdftoppm writes the page image, tesseract
+    answers after a delay that makes later pages finish first. Counts the tesseract runs at once."""
+
+    def __init__(self, pages: int, fail_page: int | None = None):
+        import threading
+        self.pages, self.fail_page = pages, fail_page
+        self.lock = threading.Lock()
+        self.now = self.peak = 0
+        self.ocr_pages: list[int] = []
+        self.envs: list[dict | None] = []
+
+    def __call__(self, cmd, timeout, env=None):
+        import re
+        import time
+        cmd = cmd[next((i for i, a in enumerate(cmd) if a in ("pdftoppm", "tesseract")), 0):]   # past the capped launcher run_tool uses under threads
+        if cmd[0] == "pdftoppm":
+            number = int(cmd[cmd.index("-f") + 1])
+            if number > self.pages:
+                raise parsers.ToolFailed("pdftoppm failed", 99, "Wrong page range given: first page > last")
+            if number == self.fail_page:
+                raise parsers.ToolFailed("pdftoppm failed", 1, "Syntax Error: broken page")
+            Path(f"{cmd[-1]}-{number:03d}.png").write_bytes(b"png")
+            return "", ""
+        number = int(re.search(r"-(\d+)\.png$", cmd[1]).group(1))
+        with self.lock:
+            self.now += 1
+            self.peak = max(self.peak, self.now)
+            self.ocr_pages.append(number)
+            self.envs.append(env)
+        time.sleep(0.05 / number)
+        with self.lock:
+            self.now -= 1
+        return f"text of page {number}", ""
+
+
+class OcrPagesTest(unittest.TestCase):
+    """KI_OCR_JOBS: the pages of one scan are read in parallel; the text keeps the page order."""
+
+    def run_ocr(self, fake, **env):
+        with mock.patch.object(pdf_ocr, "run_tool", fake), \
+             mock.patch.object(pdf_ocr, "shutil_which", return_value="/usr/bin/pdftoppm"), \
+             mock.patch.dict("os.environ", {k: str(v) for k, v in env.items()}):
+            return pdf_ocr.extract(Path("scan.pdf"))
+
+    def test_parallel_pages_keep_their_order(self):
+        fake = FakePdf(7)
+        text = self.run_ocr(fake, KI_OCR_JOBS=4)
+        self.assertEqual([int(n) for n in __import__("re").findall(r"<!-- page (\d+) -->", text)], list(range(1, 8)))
+        self.assertIn("text of page 7", text)
+        self.assertGreater(fake.peak, 1, "pages were read one after another")
+        self.assertLessEqual(fake.peak, 4)
+        self.assertEqual(sorted(fake.ocr_pages), list(range(1, 8)))
+        # one tesseract thread each: N parallel runs with N threads each would fight for the cores
+        self.assertTrue(all(e and e.get("OMP_THREAD_LIMIT") == "1" for e in fake.envs))
+
+    def test_one_job_is_sequential(self):
+        fake = FakePdf(5)
+        text = self.run_ocr(fake, KI_OCR_JOBS=1)
+        self.assertEqual(fake.peak, 1)
+        self.assertEqual(fake.ocr_pages, [1, 2, 3, 4, 5])
+        self.assertIn("text of page 5", text)
+
+    def test_the_page_budget_still_cuts(self):
+        fake = FakePdf(10)
+        text = self.run_ocr(fake, KI_OCR_JOBS=3, KI_OCR_MAX_PAGES=4)
+        self.assertEqual(sorted(fake.ocr_pages), [1, 2, 3, 4], "no page over the budget is read")
+        self.assertIn("text of page 4", text)
+        self.assertNotIn("page 5 -->", text)
+        self.assertIn("first 4 pages (KI_OCR_MAX_PAGES)", text)
+
+    def test_a_document_that_ends_on_the_budget_says_nothing(self):
+        text = self.run_ocr(FakePdf(4), KI_OCR_JOBS=3, KI_OCR_MAX_PAGES=4)
+        self.assertNotIn("KI_OCR_MAX_PAGES", text)
+
+    def test_a_broken_page_fails_the_document(self):
+        with self.assertRaises(parsers.ToolFailed):
+            self.run_ocr(FakePdf(6, fail_page=3), KI_OCR_JOBS=3)
+
+    def test_jobs_default_and_bad_values(self):
+        with mock.patch("os.cpu_count", return_value=12), mock.patch.dict("os.environ", {"KI_OCR_JOBS": ""}):
+            self.assertEqual(pdf_ocr.ocr_jobs(), 4)
+        with mock.patch("os.cpu_count", return_value=2), mock.patch.dict("os.environ", {"KI_OCR_JOBS": ""}):
+            self.assertEqual(pdf_ocr.ocr_jobs(), 1)
+        with mock.patch("os.cpu_count", return_value=None), mock.patch.dict("os.environ", {"KI_OCR_JOBS": ""}):
+            self.assertEqual(pdf_ocr.ocr_jobs(), 1)
+        for bad in ("x", "0", "-3"):
+            with mock.patch("os.cpu_count", return_value=12), mock.patch.dict("os.environ", {"KI_OCR_JOBS": bad}):
+                self.assertEqual(pdf_ocr.ocr_jobs(), 4 if bad == "x" else 1)
+
+
+class RunToolInThreadsTest(unittest.TestCase):
+    """While other threads run (the OCR pages), run_tool sets its caps without preexec_fn: they still hold."""
+
+    def in_thread(self, fn):
+        import threading
+        out: dict = {}
+
+        def call():
+            try:
+                out["value"] = fn()
+            except BaseException as exc:  # noqa: BLE001
+                out["error"] = exc
+        workers = [threading.Thread(target=call), threading.Thread(target=lambda: __import__("time").sleep(0.3))]
+        for w in workers:
+            w.start()
+        for w in workers:
+            w.join()
+        return out
+
+    def test_output_and_memory_caps_hold(self):
+        import sys
+        out = self.in_thread(lambda: parsers.run_tool([sys.executable, "-c", "print('hi')"], timeout=30))
+        self.assertEqual(out.get("value", ("",))[0].strip(), "hi", out)
+        with mock.patch.dict("os.environ", {"KI_EXTRACT_MAX_MEM_MB": "100"}):
+            out = self.in_thread(lambda: parsers.run_tool(
+                [sys.executable, "-c", "b = bytearray(300 * 2**20)"], timeout=30))
+        self.assertIsInstance(out.get("error"), parsers.ToolFailed, out)
+        with mock.patch.dict("os.environ", {"KI_EXTRACT_MAX_OUTPUT_MB": "0.1"}):
+            out = self.in_thread(lambda: parsers.run_tool(
+                [sys.executable, "-c", "import sys; sys.stdout.write('w' * 400000)"], timeout=30))
+        self.assertIn("KI_EXTRACT_MAX_OUTPUT_MB", out.get("value", ("",))[0], out)
+
+
 class RealFileTest(unittest.TestCase):
     """End-to-end on a generated PDF, so the happy path is proven and not only mocked."""
 

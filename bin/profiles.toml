@@ -1,0 +1,49 @@
+# Profiles: named sets of tunable settings (bin/tuning.py). A project picks one in ki.projects.toml with
+# `profile = "<name>"`; its own `[project.settings]` win over the profile, and the profile wins over the
+# server setting (env variable or settings.json). Only registered project settings may appear here
+# (`ki settings show` lists them); a bad key or value stops the build with its name.
+#
+# Your own profiles go into <config>/profiles.toml in the same form. A profile there with the name of one
+# below replaces it whole.
+#
+# Rule: a value is here only with a measurement behind it, named in the comment next to it. Profiles are
+# language-neutral: the OCR language of a scan archive goes into the project's own settings (docs/tuning.md,
+# "Recipes"). Today every value below equals the built-in default: it pins the measured choice, so a
+# server-wide env variable does not move it for this kind of content. No measurement supports a value that
+# differs from the default yet.
+
+[profile.default]
+description = "Mixed content, questions about one fact: the built-in defaults."
+
+[profile.code]
+description = "Code repositories with their READMEs and specs next to the code."
+# the default, written out. A public Laravel and React project scored 0.963 with KI and no code against
+# 0.978 for the code and grep (bench/reproduce/README.md); that run had in-code docs on. Off was not measured.
+in_code_docs = "1"
+
+[profile.contracts]
+description = "Long documents of one form (contracts), questions that ask for every document with a clause."
+# measured 2026-12-22, 28 English contract questions, keywords alone: the right document in the top 5 for
+# 11 (one query) and 28 (word by word, with number terms).
+docs_lex_split = "on"
+# the default, written out: docs_grep and the hits read the extracted text of PDF and office files.
+extract = "1"
+
+[profile.legal]
+description = "Laws and court decisions: long texts with headings, questions about one exact fact."
+# measured 2026-12-22, 22 Latvian legal questions, keywords alone: the right document in the top 5 for 7
+# (one query) and 17 (word by word).
+docs_lex_split = "on"
+# measured 2026-12-22, same questions: 17 -> 19 with numbers such as `2021-43-01` kept as one term.
+docs_number_terms = "on"
+# the setting of the bench runs (23 of 23 Latvian point questions in each of 3 runs); `qmd` chunks were not
+# measured on these texts.
+chunking = "sections"
+
+[profile.scans]
+description = "Scanned PDFs. Set `ocr_langs` in the project to the language of the scans, that language first."
+# the default, written out: a scan is searched only through its extracted text.
+extract = "1"
+
+[profile.notes]
+description = "Short notes and a personal wiki: Markdown only, no code folders."

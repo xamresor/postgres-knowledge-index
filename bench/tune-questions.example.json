@@ -1,0 +1,11 @@
+{
+  "about": "Questions about this repository's own docs/ (the project KI_SELF_DOCS_NAME, default `ki`), for `ki settings measure`. `doc` is the end of the expected file's path; `text` must appear in the answer.",
+  "questions": [
+    {"id": "t1", "q": "Which environment variable sets the languages of OCR for scanned PDFs?", "doc": "configuration.md", "text": "KI_OCR_LANGS"},
+    {"id": "t2", "q": "How do I describe a connection between two services so the service map shows it?", "doc": "documentation-guide.md", "text": "contracts"},
+    {"id": "t3", "q": "What does a secret rotation of the stored vectors protect against?", "doc": "vector-key.md"},
+    {"id": "t4", "q": "How many days are tool call records kept before they are deleted?", "doc": "privacy-retention.md", "text": "retention"},
+    {"id": "t5", "q": "How does a project pick a profile of settings, and which value wins?", "doc": "tuning.md", "text": "profile"},
+    {"id": "t6", "q": "kuri iestatījumi nosaka skenēto dokumentu valodu", "doc": "configuration.md"}
+  ]
+}

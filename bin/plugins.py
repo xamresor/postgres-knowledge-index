@@ -119,7 +119,7 @@ _load_lock = threading.RLock()
 
 # The core's own paid add-ons: their code is a plugin in addons/<name>/ of the package (BSL 1.1,
 # addons/LICENSE). Their names are known to bin/addons.py like every core add-on.
-SHIPPED = ("audit", "datadict", "fast-routes", "metrics", "scip")
+SHIPPED = ("audit", "datadict", "docs-cards", "fast-routes", "metrics", "scip")
 
 
 def folder() -> str:

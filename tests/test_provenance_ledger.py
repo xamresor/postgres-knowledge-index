@@ -8,7 +8,9 @@ So each tool reports what it read into a ledger of the call, and the server writ
 * `coverage: "complete"`: every tool of the call reported; the sources are the ledger and nothing else.
 * `coverage: "partial"`: some tool did not report (the graph tools, the code half of `search`); the sources
   are the ledger plus the code sites of the text.
-* `coverage: "code-sites"`: no ledger (a later page of an answer): the code sites of the text only.
+* `coverage: "code-sites"`: no ledger at all (only a direct library call of `ki_core.provenance`): the code
+  sites of the text only.
+* `coverage: "none"`: a later page of an answer whose cursor kept no report: no sources, and a `note`.
 
 Also here: what a user without source access gets, which projects an answer names, and that a call inside
 `batch` runs as the same user.

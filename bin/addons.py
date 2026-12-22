@@ -15,6 +15,8 @@ a company's work; bin/plugins.py SHIPPED, bin/license.py):
   audit           the Audit tab of the admin pages and its sign-in / admin-action log
   scip            `ki update` adds EXTRACTED `calls`, `references` and `implements` edges from SCIP indexes
   datadict        the meaning of each table from a hand-written file per project
+  docs-cards      `docs_filter`: an index card per document (fields, a checklist, each with line and quote),
+                  filled by the owner's model at build time; keeps quotes of the documents (Postgres)
 
 Which are on: `<data>/addons.json` (written by `ki addon install|remove` and the Settings page of /admin),
 or KI_ADDONS (comma-separated, overrides the file; `KI_ADDONS=none` switches all off). An add-on that is
@@ -55,6 +57,8 @@ ADDONS = {
     "scip": "ki update adds precise calls and references edges from SCIP indexes (needs a SCIP indexer or a ready index.scip)",
     "datadict": "data dictionary: the meaning of each table (term, grain, summable columns) from "
                 "datadict/<project>.toml, in search, graph_explain and problems",
+    "docs-cards": "docs_filter: an index card per document, filled once by your model from "
+                  "cards/<project>.toml, filtered as a table (keeps quotes of the documents; Postgres)",
 }
 TOOLS = {"run_code": "code-mode", "batch": "tool-multicall", "code_grep": "code-grep"}  # tool -> the add-on that brings it
 # A switch of these takes effect after a restart of the server: the warm graph worker gets fast-routes in

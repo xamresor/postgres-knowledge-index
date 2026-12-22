@@ -365,7 +365,9 @@ class TextOff(_Db):
         out = pg_docs.get(self.db, "qmd://ki-alpha/guide/setup.md:3:2")
         self.assertIn("docs-text", out)
         self.assertIn("ki-alpha/guide/setup.md", out)
-        self.assertNotIn("Setup guide", out)
+        self.assertIn("Title: Setup guide", out)     # the title, as a search hit shows it; no text
+        self.assertNotIn("make install", out)
+        self.assertNotIn("# Setup guide", out)
 
 
 @unittest.skipUnless(READY and FTS5, "no database, psycopg or FTS5")
@@ -395,6 +397,83 @@ class Bm25(_Db):
                 self.assertEqual([r[0] for r in got], [r[0] for r in want])
                 for (_, a), (_, b) in zip(got, want):
                     self.assertAlmostEqual(a, b, places=9)
+
+    LONG_QUERIES = [
+        # 20+ words, a repeated word, a hyphenated phrase, a negation: still FTS5's answer
+        "the configuration of the indexer word0x1 word0x2 indexer of the configuration and word1x3 "
+        "word2x4 configuration the indexer of section tail",
+        "multi-agent memory is shared agents run in parallel the memory and the agents of the memory run",
+        "configuration indexer the of word -tail",
+    ]
+
+    def test_long_queries_equal_fts5(self):
+        con = self.mirror()
+        for q in self.LONG_QUERIES:
+            match = pg_lex.fts5_query(q)
+            want = con.execute("SELECT d.rowid, bm25(documents_fts, 1.5, 4.0, 1.0) FROM documents_fts d "
+                               "WHERE documents_fts MATCH ? ORDER BY 2, 1", (match,)).fetchall()
+            got = pg_docs.bm25(self.db, match)
+            with self.subTest(q=q):
+                self.assertEqual([r[0] for r in got], [r[0] for r in want])
+                for (_, a), (_, b) in zip(got, want):
+                    self.assertAlmostEqual(a, b, places=9)
+
+    def statements(self, match: str) -> list[str]:
+        seen = []
+        real = self.db.execute
+
+        def spy(sql, *a, **k):
+            seen.append(str(sql))
+            return real(sql, *a, **k)
+        with mock.patch.object(self.db, "execute", side_effect=spy):
+            pg_docs.bm25(self.db, match)
+        self.db.rollback()
+        return seen
+
+    def test_one_pass_over_the_postings_for_all_words(self):
+        # One CTE per word, joined, ran for many minutes with 20 words on 22k chunks. The single words of a
+        # query are read in one pass: the SQL does not grow with their number.
+        short = self.statements(pg_lex.fts5_query("webhook configuration indexer"))
+        long = self.statements(pg_lex.fts5_query(" ".join(f"word{i}x{i}" for i in range(24))))
+        self.assertEqual(len(short), len(long))
+        self.assertEqual(sum(s.count("doc_postings") for s in short), sum(s.count("doc_postings") for s in long))
+        self.assertLessEqual(sum(s.count("doc_postings") for s in long), 1)
+
+
+@unittest.skipUnless(READY, "no KI_DATABASE_URL or no psycopg")
+class LongQueries(_Db):
+    """A keyword query keeps at most KI_DOCS_MAX_WORDS words; a search stops at KI_DOCS_TIMEOUT."""
+
+    def test_words_over_the_cap_are_dropped_shortest_first_and_named(self):
+        with mock.patch.dict(os.environ, {"KI_DOCS_MAX_WORDS": "3"}):
+            hits = pg_docs.search(self.db, [{"type": "lex", "query": "of the permission webhook answer"}], None, 5)
+            self.assertEqual(pg_docs.last_dropped_words(), ["of", "the"])
+            self.assertEqual([h["file"] for h in hits][:1], ["ki-alpha/README.md"])
+            pg_docs.search(self.db, [{"type": "lex", "query": "permission webhook"}], None, 5)
+            self.assertEqual(pg_docs.last_dropped_words(), [])
+        match, dropped = pg_docs.cap_words(pg_lex.fts5_query("aa bbbb aa c dd -eee"), 2)
+        self.assertEqual((match, dropped), ('"aa"* AND "bbbb"* AND "aa"* NOT "eee"*', ["c", "dd"]))
+
+    def test_the_default_cap_is_generous(self):
+        self.assertGreaterEqual(pg_docs.max_words(), 24)
+        with mock.patch.dict(os.environ, {"KI_DOCS_MAX_WORDS": "junk"}):
+            self.assertGreaterEqual(pg_docs.max_words(), 24)
+
+    def test_a_slow_search_stops_at_the_timeout(self):
+        real = pg_docs.bm25
+
+        def slow(conn, match, limit=None):
+            conn.execute("SELECT pg_sleep(5)")
+            return real(conn, match, limit)
+        with mock.patch.dict(os.environ, {"KI_DOCS_TIMEOUT": "0.3"}), mock.patch.object(pg_docs, "bm25", slow):
+            import time
+            t = time.monotonic()
+            with self.assertRaises(pg_docs.TimedOut) as cm:
+                pg_docs.search(self.db, [{"type": "lex", "query": "webhook"}], None, 5)
+            self.assertLess(time.monotonic() - t, 3)
+        self.assertIn("KI_DOCS_TIMEOUT", str(cm.exception))
+        # the connection is usable again, without the short limit
+        self.assertTrue(pg_docs.search(self.db, [{"type": "lex", "query": "webhook"}], None, 5))
 
 
 @unittest.skipUnless(READY, "no KI_DATABASE_URL or no psycopg")
@@ -770,6 +849,59 @@ class KiCoreWiring(_Db):
                          "(document not found in your projects)")
         self.assertEqual(self.ki_core.docs_get("index.md", {"alpha"}), "(document not found in your projects)")
         self.assertIn("1: # Setup guide", self.ki_core.docs_get("setup.md", {"alpha"}))
+
+    def test_a_timed_out_search_tells_how_to_narrow_it(self):
+        def slow(conn, match, limit=None):
+            conn.execute("SELECT pg_sleep(5)")
+        with mock.patch.dict(os.environ, {"KI_DOCS_TIMEOUT": "0.3"}), mock.patch.object(pg_docs, "bm25", slow):
+            out = self.ki_core.search_docs({"q": "webhook retries", "mode": "lex"})
+        self.assertIn("stopped after 0.3 s", out)
+        self.assertIn("KI_DOCS_TIMEOUT", out)
+        self.assertIn("fewer", out)
+        self.assertNotIn("Traceback", out)
+        self.assertNotIn("canceling statement", out)
+
+    def test_dropped_words_are_named_in_the_answer(self):
+        # one keyword query as written (KI_DOCS_LEX_SPLIT=off): the cap of pg_docs cuts its words
+        with mock.patch.dict(os.environ, {"KI_DOCS_MAX_WORDS": "2", "KI_DOCS_LEX_SPLIT": "off"}):
+            out = self.ki_core.search_docs({"q": "of the permission webhook", "mode": "lex", "refuse": False})
+        self.assertIn("qmd://ki-alpha/README.md", out)
+        self.assertIn("KI_DOCS_MAX_WORDS", out)
+        self.assertRegex(out, r"left out[^\n]*\bof\b[^\n]*\bthe\b")
+
+    def test_a_question_searched_word_by_word_keeps_the_word_cap(self):
+        # 2026-12-22: a plain lex question is split into its words (KI_DOCS_LEX_SPLIT, the default); the
+        # cap then counts the keyword lines, the longest stay, and the answer names the ones left out
+        with mock.patch.dict(os.environ, {"KI_DOCS_MAX_WORDS": "2"}):
+            out = self.ki_core.search_docs({"q": "port permission webhook", "mode": "lex", "refuse": False})
+        self.assertIn("qmd://ki-alpha/README.md", out)
+        self.assertIn("KI_DOCS_MAX_WORDS", out)
+        self.assertRegex(out, r"left out: port\b")
+        with mock.patch.dict(os.environ, {"KI_DOCS_MAX_WORDS": "32"}):
+            out = self.ki_core.search_docs({"q": "port permission webhook", "mode": "lex", "refuse": False})
+        self.assertNotIn("KI_DOCS_MAX_WORDS", out)
+
+    def test_docs_get_reads_a_part_of_the_stored_text(self):
+        # 2026-12-22: a line range, a section, the path:line a hit writes; the add-on docs-text keeps the text
+        out = self.ki_core.docs_get("qmd://ki-alpha/guide/setup.md", None, {"line": 5, "lines": 1})
+        self.assertIn("5: ## Configuration", out)
+        self.assertNotIn("1: # Setup guide", out)
+        self.assertIn("lines 5-5 of", out)
+        out = self.ki_core.docs_get("qmd://ki-alpha/guide/setup.md:3", None, {"lines": 1})
+        self.assertIn("3: Install with", out)
+        self.assertNotIn("5: ## Configuration", out)
+        out = self.ki_core.docs_get("qmd://ki-alpha/guide/setup.md", None, {"section": "Configuration"})
+        self.assertIn("7: The configurations live", out)
+        self.assertNotIn("3: Install with", out)
+
+    def test_docs_get_gives_a_long_stored_document_as_an_outline(self):
+        with mock.patch.dict(os.environ, {"KI_DOCS_WHOLE_CHARS": "1000"}):
+            out = self.ki_core.docs_get("qmd://ki-alpha/long.md")
+            whole = self.ki_core.docs_get("qmd://ki-alpha/long.md", None, {"whole": True})
+        self.assertIn("a long document", out)
+        self.assertIn("1: # Long document", out)
+        self.assertLess(len(out), len(whole))
+        self.assertNotIn("a long document", whole)
 
     def test_grade_reads_postgres(self):
         out = self.ki_core.search_docs({"q": "terraform state backend workspaces"})

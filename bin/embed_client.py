@@ -183,17 +183,44 @@ def _unit_serves(systemctl: str, unit: str, url: str) -> bool:
     return parts.port == port
 
 
+def _unit_home(systemctl: str, unit: str) -> str:
+    """The data folder of the KI instance a unit belongs to: its KI_HOME, or else its working folder.
+    "" when it has neither."""
+    import subprocess
+    out = subprocess.run([systemctl, "--user", "show", unit, "-p", "Environment", "-p", "WorkingDirectory"],
+                         capture_output=True, text=True, timeout=10).stdout
+    m = re.search(r"(?:^|\s)KI_HOME=(\S+)", "\n".join(l[len("Environment="):] for l in out.splitlines()
+                                                     if l.startswith("Environment=")))
+    if m:
+        return m.group(1)
+    wd = next((l[len("WorkingDirectory="):] for l in out.splitlines() if l.startswith("WorkingDirectory=")), "")
+    wd = wd.lstrip("!-")                     # systemd's prefixes: ignore a missing folder, run unprivileged
+    return os.path.expanduser(wd) if wd else ""
+
+
+def _owns(systemctl: str, unit: str) -> bool:
+    """Is the unit this instance's own embedder? Its home (`_unit_home`) is this instance's data folder.
+    A second instance on the same machine (another KI_HOME) shares the unit but does not own it."""
+    import paths
+    home = _unit_home(systemctl, unit)
+    return bool(home) and os.path.realpath(home) == os.path.realpath(str(paths.data_home()))
+
+
 def release_after_build(embedded: int, log=print) -> bool:
     """Restart the local embed unit after a sync that embedded chunks, so it gives its memory back.
 
     bin/embed_server.mjs keeps the shared GPU memory (Vulkan on an integrated chip) that a large batch of
     embeddings took, about 5 GB after a full build; a restart frees it, and the next request loads the
     model again (about 1.5 s). KI_EMBED_RELEASE: `auto` (default) restarts the user unit ki-embed.service
-    only when it runs and serves KI_EMBED_URL; `off` never restarts; any other value names the unit.
-    Without systemd nothing happens. A failed restart is a log line, never a failed build. -> restarted."""
+    only when it runs, serves KI_EMBED_URL and belongs to this instance (`_owns`: its KI_HOME, or else its
+    working folder, is this instance's data folder); a unit of another instance gets a log line only
+    (2026-12-21: a bench build with its own KI_HOME restarted the embedder of the live server). `off`
+    never restarts; any other value names the unit, restarted whoever owns it. Without systemd nothing
+    happens. A failed restart is a log line, never a failed build. -> restarted."""
     import shutil
     import subprocess
-    setting = (os.environ.get("KI_EMBED_RELEASE") or "auto").strip()
+    import tuning  # setting `embed_release` (server, bin/tuning.py)
+    setting = tuning.value("embed_release").strip() or "auto"
     if embedded <= 0 or setting.lower() == "off":
         return False
     candidates = [RELEASE_DEFAULT_UNIT] if setting.lower() == "auto" else [setting]
@@ -205,6 +232,10 @@ def release_after_build(embedded: int, log=print) -> bool:
     try:
         unit = next((u for u in candidates if _unit_serves(systemctl, u, url)), "")
         if not unit:
+            return False
+        if setting.lower() == "auto" and not _owns(systemctl, unit):
+            log(f"  embeddings: {unit} keeps the memory of {embedded} chunks; not restarted, it belongs to another "
+                f"KI instance (its KI_HOME or working folder is not this one's). KI_EMBED_RELEASE={unit} restarts it")
             return False
         done = subprocess.run([systemctl, "--user", "restart", unit], capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as e:

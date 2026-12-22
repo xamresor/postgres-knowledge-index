@@ -1,0 +1,441 @@
+#!/usr/bin/env python3
+r"""docs_grep: every document whose text matches a regular expression, as a complete list.
+
+Why this module exists
+----------------------
+`search` ranks documents and gives the best page of them. A question like "find every contract with an
+escrow clause" needs the whole list, and the agent must know it is whole: on a corpus of 510 contracts an
+agent with only `search` wrote "this list is probably incomplete" and stopped (list F1 0.48 against 0.74
+for plain grep). `code_grep` is exact, but it searches code only. This module searches the text of the
+indexed documents and says how many matched, how many were searched and which ones could not be.
+
+Where the text comes from (the core keeps no document text, CONTRIBUTING.md):
+  * the stored text of the add-on `docs-text` (Postgres mode): searched in SQL with the regular expression
+    that bin/pg_code.py translates for `code_grep`;
+  * else the files on this server, as `docs_get` reads them (ki_core._doc_file): Markdown and text files
+    are searched by ripgrep (grep -E without it), as `code_grep` searches code; a PDF or office file by
+    its text layer (bin/parsers, never OCR at answer time), kept in memory per file and mtime.
+A document with neither (a scan without stored text, a file that is not on this server) is counted apart,
+so the agent knows the list has holes.
+
+The pattern is ripgrep's syntax in both backends. Diacritics: `fold_diacritics` rewrites each letter of
+the pattern into the class of its accented forms (`a` -> `[aàáâãäåāăą]`, `ā` -> the same class), so
+"Riga" finds "Rīga" and "Rīga" finds "Riga", without touching the text. A letter written as a combining
+sequence (NFD) in the text is not folded.
+"""
+from __future__ import annotations
+
+import inspect
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+import unicodedata
+from pathlib import Path
+
+
+# ============================================================================ settings (one function each)
+# Read through bin/tuning.py: the env variable works as before; the per-project ones also take the value of
+# the projects a call searches (`projects`, when they agree), from ki.projects.toml or a profile.
+def _tuning():
+    import tuning  # noqa: PLC0415
+    return tuning
+
+
+def enabled() -> bool:
+    """KI_DOCS_GREP (server): the tool docs_grep is offered (default on)."""
+    return _tuning().value("docs_grep") == "on"
+
+
+def timeout_seconds(projects=()) -> float:
+    """KI_DOCS_GREP_TIMEOUT: the time one call may take in all (seconds, default 20, 1-600). It is also the
+    statement timeout of the SQL. Documents not searched in time are counted, never dropped silently."""
+    return float(_tuning().value_for("docs_grep_timeout", projects))
+
+
+LINES_MAX = 100
+
+
+def lines_per_doc(projects=()) -> int:
+    """KI_DOCS_GREP_LINES: matching lines shown per document with `lines: true` (default 5, 1-100);
+    the argument `limit` overrides it for one call."""
+    return int(float(_tuning().value_for("docs_grep_lines", projects)))
+
+
+def fold_default(projects=()) -> bool:
+    """KI_DOCS_GREP_FOLD: diacritics are folded unless the call says `fold: false` (default on)."""
+    return _tuning().value_for("docs_grep_fold", projects) == "on"
+
+
+def cache_chars() -> int:
+    """KI_DOCS_GREP_CACHE_MB (server): text layers of PDF and office files kept in memory between calls
+    (default 64 MB of text, 0 = none). Without it every call extracts every PDF again."""
+    return int(float(_tuning().value("docs_grep_cache_mb")) * 2**20)
+
+
+LINE_CHARS = 300        # characters of one matching line shown (a window around the match)
+BATCH = 64              # files per ripgrep run: a timeout loses at most one batch
+
+
+# ============================================================================ diacritics
+def _families() -> dict[str, str]:
+    """letter -> every letter with the same base letter and case (the letter itself included)."""
+    groups: dict[str, set[str]] = {}
+    extra = {"ł": "l", "Ł": "L", "ø": "o", "Ø": "O", "đ": "d", "Đ": "D", "ħ": "h", "Ħ": "H", "ı": "i"}
+    for cp in list(range(0xC0, 0x250)) + list(range(0x1E00, 0x1F00)):
+        ch = chr(cp)
+        base = extra.get(ch)
+        if base is None:
+            parts = unicodedata.normalize("NFD", ch)
+            if len(parts) < 2 or not parts[0].isascii() or not parts[0].isalpha() \
+                    or not all(unicodedata.combining(p) for p in parts[1:]):
+                continue
+            base = parts[0]
+        groups.setdefault(base, {base}).add(ch)
+    for ch, base in extra.items():
+        groups.setdefault(base, {base}).add(ch)
+    out: dict[str, str] = {}
+    for base, members in groups.items():
+        text = base + "".join(sorted(members - {base}))
+        for m in members:
+            out[m] = text
+    return out
+
+
+FAMILY = _families()
+_QUANT = re.compile(r"\{\d*,?\d*\}")
+_GROUP_HEAD = re.compile(r"\(\?(?:P?<[A-Za-z_][A-Za-z0-9_]*>|[a-zA-Z]*(?:-[a-zA-Z]+)?[:)])")
+
+
+def _escape_end(p: str, i: int) -> int:
+    r"""The index after the escape at p[i] (`\x`, `\p{..}`, `\x{..}`, `\u{..}`, `\xNN`)."""
+    c = p[i + 1:i + 2]
+    if c in ("p", "P", "x", "u", "U") and p[i + 2:i + 3] == "{":
+        j = p.find("}", i + 3)
+        return j + 1 if j >= 0 else len(p)
+    if c in ("p", "P"):
+        return i + 3
+    if c == "x":
+        return i + 4
+    return i + 2
+
+
+def fold_diacritics(pattern: str) -> str:
+    """`pattern` with each letter that has accented forms replaced by the class of them all, inside and
+    outside [..]. Escapes, group heads, flags and quantifiers are copied as they are."""
+    out, i, n = [], 0, len(pattern)
+    while i < n:
+        c = pattern[i]
+        if c == "\\":
+            j = _escape_end(pattern, i)
+            out.append(pattern[i:j])
+            i = j
+            continue
+        if c == "(":
+            m = _GROUP_HEAD.match(pattern, i)
+            if m:
+                out.append(m.group(0))
+                i = m.end()
+                continue
+        if c == "{":
+            m = _QUANT.match(pattern, i)
+            if m:
+                out.append(m.group(0))
+                i = m.end()
+                continue
+        if c == "[":
+            j = i + 1
+            body = ["["]
+            if pattern[j:j + 1] == "^":
+                body.append("^")
+                j += 1
+            first = True
+            while j < n and (pattern[j] != "]" or first):
+                d = pattern[j]
+                if d == "\\":
+                    k = _escape_end(pattern, j)
+                    body.append(pattern[j:k])
+                    j = k
+                elif d == "[" and re.match(r"\[:\^?[a-z]+:\]", pattern[j:]):
+                    k = pattern.index(":]", j + 2) + 2
+                    body.append(pattern[j:k])
+                    j = k
+                elif pattern[j + 1:j + 2] == "-" and pattern[j + 2:j + 3] not in ("", "]", "\\", "["):
+                    lo, hi = d, pattern[j + 2]
+                    body.append(f"{lo}-{hi}")
+                    adds = sorted({x for b, fam in FAMILY.items() if len(b) == 1 and lo <= b <= hi
+                                   for x in fam if not lo <= x <= hi})
+                    body.append("".join(adds))
+                    j += 3
+                else:
+                    body.append(FAMILY.get(d, d))
+                    j += 1
+                first = False
+            if j >= n:              # an unclosed class: the regex engine says so
+                out.append(pattern[i:])
+                break
+            body.append("]")
+            out.append("".join(body))
+            i = j + 1
+            continue
+        fam = FAMILY.get(c)
+        out.append(f"[{fam}]" if fam else c)
+        i += 1
+    return "".join(out)
+
+
+# ============================================================================ ripgrep / grep over files
+class BadPattern(ValueError):
+    pass
+
+
+def _rg() -> str | None:
+    return shutil.which("rg")
+
+
+def _cmd(pattern: str, ignore_case: bool) -> list[str]:
+    rg = _rg()
+    if rg:
+        cmd = [rg, "--no-config", "--json", "--no-ignore", "--hidden", "--text", "-e", pattern]
+        if ignore_case:
+            cmd.append("-i")
+        return cmd
+    cmd = ["grep", "-EnHZa", "-e", pattern]
+    if ignore_case:
+        cmd.append("-i")
+    return cmd
+
+
+def _env() -> dict:
+    env = dict(os.environ)
+    env.setdefault("LC_ALL", "C.UTF-8")    # grep -E reads a class of letters by characters, not bytes
+    return env
+
+
+def check_pattern(pattern: str, ignore_case: bool) -> None:
+    """Raise BadPattern with the engine's message when the pattern does not compile."""
+    cmd = _cmd(pattern, ignore_case)
+    try:
+        p = subprocess.run([*cmd, "-"] if _rg() else cmd, input="", capture_output=True, text=True, timeout=10,
+                           env=_env())
+    except subprocess.TimeoutExpired:
+        raise BadPattern("the pattern took too long to compile") from None
+    if p.returncode not in (0, 1):
+        raise BadPattern(" ".join(p.stderr.split())[:300] or f"exit {p.returncode}")
+
+
+def _snippet(line: str, start: int | None) -> str:
+    line = line.rstrip("\r\n")
+    if len(line) <= LINE_CHARS:
+        return line.strip()
+    s = 0 if start is None else max(0, min(start - LINE_CHARS // 3, len(line) - LINE_CHARS))
+    cut = line[s:s + LINE_CHARS].strip()
+    return ("…" if s > 0 else "") + cut + ("…" if s + LINE_CHARS < len(line) else "")
+
+
+def _char_offset(text: str, byte_start: int) -> int:
+    return len(text.encode("utf-8")[:byte_start].decode("utf-8", "ignore"))
+
+
+def _parse_rg(out: str) -> tuple[dict[str, list], set[str]]:
+    """ripgrep --json -> (path -> [(line number, shown text)], paths finished)."""
+    found: dict[str, list] = {}
+    done: set[str] = set()
+    for raw in out.splitlines():
+        try:
+            msg = json.loads(raw)
+        except ValueError:
+            continue
+        kind, data = msg.get("type"), msg.get("data") or {}
+        path = (data.get("path") or {}).get("text")
+        if path is None:
+            continue
+        if kind == "match":
+            text = (data.get("lines") or {}).get("text") or ""
+            subs = data.get("submatches") or []
+            start = _char_offset(text, subs[0]["start"]) if subs else None
+            found.setdefault(path, []).append((int(data.get("line_number") or 0), _snippet(text, start)))
+        elif kind == "end":
+            done.add(path)
+    return found, done
+
+
+def _parse_grep(out: str) -> dict[str, list]:
+    found: dict[str, list] = {}
+    for raw in out.split("\n"):
+        if "\0" not in raw:
+            continue
+        path, _, rest = raw.partition("\0")
+        num, _, text = rest.partition(":")
+        if num.isdigit():
+            found.setdefault(path, []).append((int(num), _snippet(text, None)))
+    return found
+
+
+def _run(cmd: list[str], deadline: float, stdin: str | None = None) -> tuple[str, bool]:
+    """-> (stdout, finished in time)."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        return "", False
+    try:
+        p = subprocess.run(cmd, input=stdin, capture_output=True, text=True, errors="replace",
+                           timeout=left, env=_env(), stdin=None if stdin is not None else subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return "", False
+    return p.stdout, True
+
+
+def grep_files(files: list[str], pattern: str, ignore_case: bool, deadline: float) -> tuple[dict[str, list], set[str]]:
+    """Search files on disk -> (file -> [(line, text)], files not searched in time)."""
+    found: dict[str, list] = {}
+    late: set[str] = set()
+    cmd = _cmd(pattern, ignore_case)
+    for k in range(0, len(files), BATCH):
+        batch = files[k:k + BATCH]
+        out, ok = _run([*cmd, "--", *batch], deadline)
+        if _rg():
+            got, done = _parse_rg(out)
+            if not ok:
+                late.update(f for f in batch if f not in done)
+                got = {f: v for f, v in got.items() if f in done}
+        else:
+            got = _parse_grep(out) if ok else {}
+            if not ok:
+                late.update(batch)
+        found.update(got)
+    return found, late
+
+
+def grep_text(text: str, pattern: str, ignore_case: bool, deadline: float) -> list | None:
+    """Search one text (a PDF's text layer) -> [(line, text)], None when the time ran out."""
+    cmd = _cmd(pattern, ignore_case)
+    if _rg():
+        out, ok = _run([*cmd, "-"], deadline, text)
+        if not ok:
+            return None
+        got, _ = _parse_rg(out)
+    else:
+        out, ok = _run([*cmd, "--label=-", "-"], deadline, text)
+        if not ok:
+            return None
+        got = _parse_grep(out)
+    return next(iter(got.values()), [])
+
+
+# ============================================================================ text layers of PDF and office files
+_LAYERS: dict[str, tuple[float, str]] = {}
+_LAYERS_LOCK = threading.Lock()
+SCAN = "scan without stored text"
+NO_TOOL = "no text extractor for this format on this server"
+UNREADABLE = "the file could not be read"
+MISSING = "the file is not on this server"
+LATE = "not searched: the time budget ran out"
+
+
+def text_layer(path: str, deadline: float) -> tuple[str | None, str | None]:
+    """The text of a PDF or office file from its text layer, as `docs_get` shows it (with the provenance
+    header) -> (text, None) or (None, why not). Never OCR: a scan is reported, not read."""
+    import parsers  # noqa: PLC0415
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return None, UNREADABLE
+    with _LAYERS_LOCK:
+        hit = _LAYERS.get(path)
+    if hit and hit[0] == mtime:
+        return hit[1], None
+    mods = [m for m in parsers.runnable(path) if m.CONFIDENCE != parsers.OCR]
+    if not mods:
+        known = any(m.CONFIDENCE != parsers.OCR for m in parsers.registry().get(Path(path).suffix.lower(), []))
+        return None, NO_TOOL if known else SCAN
+    why = SCAN
+    for module in mods:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None, LATE
+        try:
+            if "timeout" in inspect.signature(module.extract).parameters:
+                body = module.extract(Path(path), timeout=left)
+            else:
+                body = module.extract(Path(path))
+        except parsers.TransientError:
+            return None, LATE if time.monotonic() >= deadline else UNREADABLE
+        except parsers.ToolFailed:
+            why = UNREADABLE
+            continue
+        except parsers.ExtractError:
+            continue
+        text = parsers.with_provenance(body, Path(path), module)
+        _remember(path, mtime, text)
+        return text, None
+    return None, why
+
+
+def _remember(path: str, mtime: float, text: str) -> None:
+    cap = cache_chars()
+    if len(text) > cap:
+        return
+    with _LAYERS_LOCK:
+        _LAYERS[path] = (mtime, text)
+        while sum(len(t) for _, t in _LAYERS.values()) > cap:
+            _LAYERS.pop(next(iter(_LAYERS)))
+
+
+# ============================================================================ stored text (add-on docs-text)
+def grep_stored(db, ids: list[int], pattern: str, ignore_case: bool, deadline: float) -> dict[int, list] | None:
+    """Search the stored text of these documents in SQL -> id -> [(line, text)]; None past the deadline.
+    The pattern is translated as for code_grep (bin/pg_code.py); BadPattern for one it cannot run."""
+    import psycopg  # noqa: PLC0415
+
+    import pg_code  # noqa: PLC0415
+    by_hand = bool(ignore_case and pg_code._BY_HAND.search(pattern))
+    try:
+        rx = pg_code.translate(pattern, fold=by_hand)
+    except pg_code.Unsupported as e:
+        raise BadPattern(str(e)) from None
+    m = re.match(r"^\(\?([a-z]+)\)", rx)
+    file_rx = f"(?n{m.group(1)}){rx[m.end():]}" if m else f"(?n){rx}"
+    ci = ignore_case and not by_hand
+    op, flags = ("~*", "i") if ci else ("~", "")
+    sql = (f"SELECT d.id, l.n, left(l.line, 20000), regexp_instr(l.line, %(rx)s, 1, 1, 0, %(flags)s) "
+           f"FROM doc_documents d JOIN doc_content c ON c.hash = d.hash CROSS JOIN LATERAL ("
+           f"  SELECT t.line, t.n FROM regexp_split_to_table(c.doc, E'\\n') WITH ORDINALITY AS t(line, n) "
+           f"  WHERE t.line {op} %(rx)s) l "
+           f"WHERE d.id = ANY(%(ids)s) AND c.doc <> '' AND c.doc {op} %(file_rx)s ORDER BY d.id, l.n")
+    left = int((deadline - time.monotonic()) * 1000)
+    if left <= 0:
+        return None
+    try:
+        with db.transaction():
+            db.execute(f"SET LOCAL statement_timeout = {left}")
+            rows = db.execute(sql, {"rx": rx, "file_rx": file_rx, "ids": ids, "flags": flags}).fetchall()
+    except psycopg.errors.QueryCanceled:
+        return None
+    except psycopg.errors.InvalidRegularExpression as e:
+        raise BadPattern(str(e).strip()[:300]) from None
+    out: dict[int, list] = {}
+    for doc_id, n, line, pos in rows:
+        out.setdefault(doc_id, []).append((int(n), _snippet(line, (pos - 1) if pos else None)))
+    return out
+
+
+# ============================================================================ the answer
+def summary(matched: int, searched: int, holes: dict[str, list], lines_mode: bool, matched_lines: int,
+            shown: int) -> str:
+    """The first line under `[projects: …]`; bin/ki_core.paginate repeats it on every page and adds the
+    page."""
+    word = "document" if matched == 1 else "documents"
+    head = f"[docs_grep: {matched} {word} match, of {searched} searched"
+    missing = sum(len(v) for v in holes.values())
+    if missing:
+        head += f"; {missing} not searchable (listed at the end), so the list may miss documents"
+    else:
+        head += "; every indexed document in scope was searched"
+    if lines_mode:
+        head += f"; {matched_lines} matching lines, up to {shown} shown per document"
+    else:
+        head += "; one line per document, by path"
+    return head + "]"

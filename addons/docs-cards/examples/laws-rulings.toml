@@ -1,0 +1,85 @@
+# Index cards for laws, regulations and court rulings (add-on docs-cards). Copy to
+# <config>/cards/<project>.toml and adapt. A contract schema fits these badly (no parties, no governing
+# law): this one asks what a reader of legal acts filters on.
+about = "Legal acts: laws, regulations, orders, and rulings of courts and other bodies."
+
+[[field]]
+name = "kind"
+type = "enum"
+ask = "What the document is."
+values = ["law", "regulation", "order", "ruling", "decision", "opinion", "other"]
+
+[[field]]
+name = "issuer"
+type = "text"
+ask = "Who adopted or issued it: the parliament, ministry, council, or the court and its chamber."
+
+[[field]]
+name = "adopted"
+type = "date"
+ask = "The date the act was adopted or the ruling was given."
+
+[[field]]
+name = "in_force"
+type = "date"
+ask = "The date the act comes into force, when the text states it."
+
+[[field]]
+name = "case_number"
+type = "text"
+ask = "The case or file number of a ruling or decision, as written."
+
+[[field]]
+name = "subject"
+type = "text"
+ask = "What the act or the case is about, in five to ten words."
+
+[[field]]
+name = "cited_acts"
+type = "list"
+ask = "Each other law or regulation the text cites or applies, by its name or number."
+
+[[field]]
+name = "outcome"
+type = "text"
+ask = "For a ruling or decision: what was decided, in a few words, e.g. appeal dismissed."
+
+[[check]]
+name = "definitions"
+ask = "A section that defines the terms the act uses."
+
+[[check]]
+name = "penalties"
+ask = "Fines, sanctions or other punishments for breaking a rule."
+
+[[check]]
+name = "deadlines"
+ask = "A time limit by which someone must act, e.g. to apply, to pay, to appeal."
+
+[[check]]
+name = "appeal"
+ask = "How and where a decision may be challenged or appealed."
+
+[[check]]
+name = "money_amounts"
+ask = "A sum of money, a fee, a rate or a threshold stated in the text."
+
+[[check]]
+name = "personal_data"
+ask = "Rules on collecting, keeping or sharing personal data."
+
+[[check]]
+name = "transitional_rules"
+ask = "Rules for the change from the old law to the new one, or dates when parts start to apply."
+
+[[check]]
+name = "exceptions"
+ask = "Cases a rule does not apply to, or exemptions from it."
+
+[[check]]
+name = "competent_body"
+ask = "The authority that applies, supervises or enforces the rules."
+
+[[check]]
+name = "amends_other_acts"
+ask = "The text changes or repeals another act."

@@ -48,6 +48,8 @@ const DESCRIPTIONS: Record<string, string> = {
   'faq.md': 'Questions about Knowledge Index: what it is, who it is for, whether agents need the code, how it compares with grep and Sourcegraph, cost, data flow, languages, install.',
   'about.md': 'Who builds and sells Knowledge Index: Romans Sereda, a backend developer in Riga, and SIA Mariman, Latvia.',
   'dpa.md': 'A draft Data Processing Agreement for Knowledge Index, and when a self-hosted install needs one.',
+  'tuning.md': 'Tune Knowledge Index search per project: settings, profiles, kinds of search and what each is good at, recipes for contracts, laws and scans, measured numbers.',
+  'provenance-contract.md': 'The ki/provenance contract of Knowledge Index: each field, when it is present, stability rules, a checklist for a gateway and the JSON Schema.',
 }
 const NOINDEX = new Set(['account.md'])
 
@@ -153,6 +155,7 @@ export default defineConfig({
         { text: 'Getting started', link: '/getting-started' },
         { text: 'Questions people ask', link: '/faq' },
         { text: 'Tools and add-ons', link: '/tools' },
+        { text: 'Provenance contract', link: '/provenance-contract' },
         { text: 'Licenses and add-ons', link: '/licenses' },
         { text: 'Data dictionary', link: '/data-dictionary' },
         { text: 'Triage: errors and tickets', link: '/triage' },
@@ -163,6 +166,7 @@ export default defineConfig({
         { text: '… if you are Codex', link: '/agent-setup#if-you-are-codex' },
         { text: '… if you are Cursor', link: '/agent-setup#if-you-are-cursor' },
         { text: 'Configuration reference', link: '/configuration' },
+        { text: 'Tuning search per project', link: '/tuning' },
       ] },
       { text: 'Shared server', items: [
         { text: 'The shared server', link: '/server' },

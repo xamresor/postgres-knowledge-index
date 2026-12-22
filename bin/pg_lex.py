@@ -348,6 +348,28 @@ def tokenize(text: str) -> list[str]:
     return out
 
 
+# ----------------------------------------------------------------------------- numbers as one term
+# A number written with dots, dashes or slashes between its digit groups: a case number `2021-43-01`, an
+# article `4.1`, a date `03.11.2022`. unicode61 splits it into words that half the documents hold
+# (`2021`, `43`, `01`); the joined term (`20214301`) names that one number. qmd's query sanitizer glues
+# such a word the same way (`4.1` -> `41`), so a plain keyword query finds the joined term as it is.
+_JOINED = re.compile(r"(?<![\w])[0-9]+(?:[-./][0-9]+)+(?![\w])")
+JOINED_MAX = 40          # longer runs (a table of numbers without spaces) are not one number
+
+
+def joined_numbers(text: str) -> list[tuple[str, int]]:
+    """[(joined digits, position of its first part in `split_words(text)`)] of every such number."""
+    out: list[tuple[str, int]] = []
+    pos, last = 0, 0
+    for m in _JOINED.finditer(text):
+        pos += len(split_words(text[last:m.start()]))
+        last = m.start()
+        term = re.sub(r"[^0-9]", "", m.group())
+        if len(term) <= JOINED_MAX:
+            out.append((term, pos))
+    return out
+
+
 # ----------------------------------------------------------------------------- qmd's query syntax
 _JS_SPACE = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a" \
             "\u2028\u2029\u202f\u205f\u3000\ufeff"

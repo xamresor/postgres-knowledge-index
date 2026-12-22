@@ -10,6 +10,8 @@
 | `graph_routes` | several ways from A to B, with the routes on the way |
 | `review_context` | a diff: what changed, what depends on it, the routes and screens it reaches, the docs to check |
 | `search` | docs and code by meaning: the best classes and functions with `file:line`, the source of the best few functions (`functions`, default 2), and the docs with the file to open and the matching lines |
+| `docs_get` | a document, or the part of it a hit points to (`path:line`, `line`/`lines`, `section`) |
+| `docs_grep` | every document whose text matches a regular expression: a complete, counted list |
 | `code_grep` | exact text with a regular expression: config keys, SQL, error messages, full lists |
 | `code_read` | lines of one code file, for when the answer needs the code itself |
 | `file_info` | everything known about one file, without its text: asked by `path` or by `route` |
@@ -25,8 +27,28 @@ A server without the checkouts keeps a copy of the code text in Postgres instead
 **How much code a user takes out** is set per user on a shared server ([server](server.md#source-code-access)):
 answers without the source, a daily quota of code lines, an alert on bulk reading.
 
-`docs_get` returns the document: the stored text with the `docs-text` add-on (Postgres mode), else the file read
-from disk at answer time, a PDF or Word file extracted. Each build also writes a map of the code, one page per
+`docs_get` reads a part: `line`/`lines`, `section`, or a hit's `path:line`. Without them, a short document
+comes whole and a long one as its headings and first lines. `whole=true` gives the old answer. The text is the
+stored text with the `docs-text` add-on (Postgres mode), else the file read from disk at answer time, a PDF or
+Word file extracted (never a scan by OCR). Each docs hit of `search` names its line and the section around it,
+to read with `docs_get`. How much one read returns is set by `docs_whole_chars`, `docs_read_lines` and
+`docs_part_chars` ([tuning](tuning.md)). One read at the hit line held the answer for 11 of 28 contract
+questions in a bench; the agent often needs a second read.
+
+`docs_grep` searches the text of every document with a regular expression (ripgrep syntax). The answer
+starts with a count line: how many documents match, how many were searched, and how many could not be
+searched (a scan without stored text, a file not on this server, the time budget). Then one line per
+document (path, matching lines, title), complete and sorted by path. With `lines: true` it shows the
+matching lines with their numbers, `limit` per document, and counts the rest. Accents are ignored by default
+('Riga' finds 'Rīga'); `fold: false` turns that off. The text is the stored text of `docs-text`, else the
+file on the server; PDF and office files are read from their text layer, never by OCR. Same access as
+`docs_get`. Use it for "find every document that mentions X"; use `search` for "what does the document say
+about X". On 510 contracts four patterns gave the same document sets as `grep -rilE`, 0.2-0.5 s a call.
+
+A documents-only server describes itself as a search over its documents and lists no graph or route tools
+(`tools_by_content`, [configuration](configuration.md)).
+
+Each build also writes a map of the code, one page per
 domain (routes and the screens that call them, classes by kind, tables, links to other domains), and indexes the
 documents inside the code folders, so a question in plain words finds the code where nobody wrote docs.
 
@@ -166,6 +188,7 @@ Off until you install them; an add-on that is off adds no tool, page or route.
 | `metrics` | `GET /metrics` for Prometheus, Grafana or PMM | — |
 | `audit` | an Audit tab: sign-ins, admin actions, every tool call with user and argument | the admin pages |
 | `scip` | precise `calls`, `references` and `implements` edges from SCIP indexes at each `ki update`, in any language | a SCIP indexer (`scip-typescript`, `scip-python`, `scip-go`, `scip-php`) or a ready `index.scip` |
+| `docs-cards` | Postgres only: `docs_filter` lists every document whose index card matches a filter. The count comes first, then each document's path and the matched values with their line and quote. Values whose quote was not found in the text are marked unverified. Called without `where`, it shows the fields and checklist items and how many documents have each. A card value is a lead: confirm it with `docs_get`. Cards help only with topics the schema names. `docs_scan` covers a topic no card field names: give `topic`, a `definition` in plain words and optional regex `hints`. It finds candidates wide (vectors for the definition and for paraphrases a model writes, `docs_grep` with the hints and the model's patterns), then a model reads the passages of each candidate and answers yes, no or unsure with a line and a quote; the quote is checked against the text. The answer gives the counts first, then every yes (marked unverified when its quote is not in the text), then every document it did not judge and why. A pass runs in the background: the call answers with the progress within `KI_SCAN_WAIT` seconds, and the same call again gives the result. `dry_run` counts candidates and estimates tokens, `continue` resumes after a limit, `cancel` stops. The verdicts are kept: the same topic again costs nothing, a changed or new document is judged at the next call, and `docs_filter` takes `{"topic": name}`. Its list is candidates to confirm with `docs_get`, not a final answer | a card schema `<config>/cards/<project>.toml` and a model (`KI_CARDS_CMD` or `KI_CARDS_URL`) |
 | `datadict` | the meaning of each table (term, grain, columns to sum) in `search`, `graph_explain` and `problems`: [data dictionary](data-dictionary.md) | a `datadict/<project>.toml` file |
 | `triage` (install with `ki addon install <package>/addons/triage`) | `triage_error`: a stack trace, error text or Sentry issue mapped to methods, routes, controllers, frontend callers, domain and owners; `triage_ticket`: a ticket's likely endpoints, controllers, tables and screens. For people and agents without the code: [triage](triage.md) | `KI_SENTRY_*` / `KI_JIRA_*` only to fetch by id |
 
@@ -352,6 +375,9 @@ put the file at `<data>/scip/<project>.<name>.scip`.
 
 ## Provenance: where an answer came from, as data
 
+The contract (fields, stability rules, a checklist for a gateway, the JSON Schema) is
+[Provenance contract](provenance-contract.md).
+
 A tool result carries `_meta["ki/provenance"]` when its answer names a project or a `path:line`. The text of
 the answer does not change. A gateway or a firewall in front of an agent can then decide by rules how far to
 trust what the agent just read, without parsing prose.
@@ -361,13 +387,15 @@ trust what the agent just read, without parsing prose.
  "isError": false,
  "_meta": {"ki/provenance": {
    "version": 1,
+   "coverage": "complete",
    "projects": [{"project": "shop-api", "channel": "git", "remote": "https://git.example.com/shop/api.git",
                  "branch": "main", "commit": "1111111111111111111111111111111111111111"}],
    "sources": [{"project": "shop-api", "path": "app/Order.php", "line": 12}]}}}
 ```
 
 - **`projects`**: each project the answer names. `channel` is `git` (a `[[project]]` with `git`) or `local`
-  (folders on the server). `remote` is the git remote without its login. `branch` is the configured branch.
+  (folders on the server). `channel` is absent when the server has no config block for the project. `remote`
+  is the git remote without its login, query string and fragment. `branch` is the configured branch.
   `commit` is the commit the last build saw; it is left out when the build did not learn it. A local project
   gets one only when its folder holds a file the repository around it tracks: an ignored folder inside a
   checkout has none.
@@ -431,7 +459,7 @@ without source access may call it. It is offered where the server holds the code
 | Value | Adds | Where |
 |---|---|---|
 | `git` | the last commit that changed the file: `commit`, `date`, `author`, `author_email`, `signature`, `signer`, `signer_fingerprint`; and `state` when the file on disk is not that commit's | `git` of each source |
-| `blame` | the commit that last changed the source's line, with the same fields as `git`; `{"committed": false}` for a line in no commit yet | `blame` of each source that has a line |
+| `blame` | the commit that last changed the source's line: `commit`, `date` (when git gives one), `author`, `author_email`, `signature`, `signer`, `signer_fingerprint`; `{"committed": false}` for a line in no commit yet. No `state` | `blame` of each source that has a line |
 | `file` | the file as the server holds it now: `size`, `modified` (UTC), `sha256` | `file` of each source |
 | `index` | the KI version that answers (`ki`) and the time of the last good build (`built`, the server's local time) | `index` of the whole answer |
 
@@ -467,8 +495,9 @@ without source access may call it. It is offered where the server holds the code
 - **Read at answer time, stored nowhere.** The names and e-mails are personal data of your developers: they
   come from your repository on your server, only when a call asks, and only for the projects the caller may see.
 - **A user without source access** (the "No source code" box, `KI_NO_SOURCE=1`) gets the commit, its date and
-  the state of its signature, the size and the time of the file, but no `author`, `author_email`, `signer` and
-  no `sha256`: a hash confirms a guess of the content of a small file. The same in `file_info`.
+  the state of its signature, the size and the time of the file, but no `author`, `author_email`, `signer`,
+  `signer_fingerprint` and no `sha256`: a hash confirms a guess of the content of a small file. `state` and `committed` stay. The same
+  in `file_info`.
 - **Hidden files stay hidden.** A file the tools never show (`.env*`, `bootstrap/cache/`, key and credential files) or the build leaves out
   gets no `git`, `blame` or `file`, also when a text names it.
 - **Limits.** At most 50 files, 30 blamed lines and 10 seconds an answer, 5 seconds a git command
