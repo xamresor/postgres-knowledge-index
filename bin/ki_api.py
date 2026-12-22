@@ -80,8 +80,11 @@ class ApiError(Exception):
         self.message = message
 
 
-def check_bind(host: str, token: str | None) -> None:
+def check_bind(host: str, token: str | None, read_token: str | None = None) -> None:
     """Refuse an unauthenticated non-loopback bind. Called before the socket is opened."""
+    if read_token and (not token or hmac.compare_digest(read_token.encode(), token.encode())):
+        raise SystemExit("KI_READ_TOKEN needs KI_API_TOKEN, and the two must differ: "
+                         "otherwise the key that should only read would do everything.")
     if host not in LOOPBACK and not token:
         raise SystemExit(
             f"refusing to bind {host} without a token: this exposes the whole index.\n"
@@ -168,7 +171,7 @@ def _json_body(raw: bytes) -> dict:
     return parsed
 
 
-def make_handler(host: str, token: str | None):
+def make_handler(host: str, token: str | None, read_token: str | None = None):
     # With a token the server is open to other machines: one address that floods it waits. Without one it
     # answers only this machine, and the person at it is not limited.
     limit = admin.call_throttle() if token else None
@@ -305,7 +308,19 @@ def make_handler(host: str, token: str | None):
             self.wfile.write(body)
             return True
 
+        def _may(self) -> bool:
+            """The full key, or the key that only reads: then ki_core refuses every tool that writes, for the
+            rest of this request."""
+            given = self.headers.get("Authorization")
+            if authorized(host, token, given):
+                return True
+            if token and read_token and authorized(host, read_token, given):
+                ki_core.READ_ONLY.set(True)
+                return True
+            return False
+
         def _handle(self, method: str) -> None:
+            ki_core.READ_ONLY.set(False)
             parsed = urllib.parse.urlparse(self.path)
             query = {k: v[0] for k, v in urllib.parse.parse_qs(parsed.query).items()}
             try:
@@ -324,7 +339,7 @@ def make_handler(host: str, token: str | None):
                     return
                 if method == "GET" and static_file(parsed.path) is not None:
                     # The graph data files are the index itself: with a token they need it like /search.
-                    if token and not authorized(host, token, self.headers.get("Authorization")):
+                    if token and not self._may():
                         raise ApiError(401, "missing or invalid token")
                     if self._static(parsed.path):
                         return
@@ -334,7 +349,7 @@ def make_handler(host: str, token: str | None):
                 if clean == "/admin" or clean.startswith("/admin/"):
                     self._admin(method, clean, query)
                     return
-                if not authorized(host, token, self.headers.get("Authorization")):
+                if not self._may():
                     raise ApiError(401, "missing or invalid token")
                 wait = limit.hit(self.client_address[0]) if limit else None
                 if wait is not None:
@@ -399,15 +414,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--token", default=os.environ.get("KI_API_TOKEN"),
                     help="bearer token; REQUIRED for any non-loopback bind (env: KI_API_TOKEN)")
     args = ap.parse_args(argv)
+    read_token = os.environ.get("KI_READ_TOKEN") or None   # a second key that only reads; no flag: `ps` shows flags
 
     pg.stop_without_driver("ki-api")   # KI_DATABASE_URL without psycopg: stop, never serve the files
-    check_bind(args.bind, args.token)
+    check_bind(args.bind, args.token, read_token)
     warm.enable()  # long-lived graphify and qmd, as in the MCP servers
     from usage import Usage
     ki_core.LOCAL_USAGE = Usage(os.path.join(ki_core.KI, "logs", "usage-local.json"))
     ki_core.warm_qmd()
     warm.start_keepalive(ki_core.KI)  # a long-lived server: keep the qmd model loaded
-    httpd = mcp_rpc.QuietServer((args.bind, args.port), make_handler(args.bind, args.token))
+    httpd = mcp_rpc.QuietServer((args.bind, args.port), make_handler(args.bind, args.token, read_token))
     auth = "token required" if args.token else "loopback only, no token"
     paths.stage_web()   # installed mode: put the shell next to the data, as `ki open` does
     print(f"ki-api {ki_core.VERSION} (contract {ki_core.API_CONTRACT}) on "

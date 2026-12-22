@@ -12,11 +12,12 @@ The single source of truth for the current version is the `VERSION` file. It is 
 > plugin/cartridge manifest version). Those numbers and this repo's version are independent and will
 > diverge — don't sync them.
 
-## [Unreleased]
-
-## [0.23.0] — 2026-12-22
+## [0.23.1] — 2026-12-22
 
 An agent run over documents costs about a third of what it did, and `.xls` files are read correctly.
+
+There is no 0.23.0: its tag was set on a commit without these changes by mistake, and no image was published
+under it.
 
 ### Added
 - **Short answers for documents** (`KI_DOCS_BRIEF`, or `detail` per call): a document is named by its file
@@ -38,6 +39,8 @@ An agent run over documents costs about a third of what it did, and `.xls` files
   still cost 2.8 to 6.9 M tokens of the small model a session, and lists the card schema does not name lost
   recall on the first set (0.61 -> 0.46). The page [Measured](docs/benchmark.md) has the tables, the prices
   and the calls by tool.
+- **`KI_READ_TOKEN`: a second key for `ki-api` that only reads.** Tools that write (`inbox_put`) are not listed for it
+  and are refused, also inside `batch` and `run_code`. For a bot or a script that asks questions.
 
 ### Changed
 - **`docs_scan` answers a topic the index cards already hold from the cards**, without a pass, also under

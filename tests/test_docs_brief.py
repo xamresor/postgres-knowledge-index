@@ -27,7 +27,7 @@ from test_docs_grep import _Base
 
 BRIEF = mock.patch.dict(os.environ, {"KI_DOCS_BRIEF": "on"})
 CHECK = mock.patch.dict(os.environ, {"KI_DOCS_CHECK": "on"})
-NO_CHECK = mock.patch.dict(os.environ, {"KI_DOCS_CHECK": "off"})      # the default is on since 0.23.0
+NO_CHECK = mock.patch.dict(os.environ, {"KI_DOCS_CHECK": "off"})      # the default is on since 0.23.1
 
 
 class ShortNames(unittest.TestCase):
@@ -381,7 +381,7 @@ class Instructions(unittest.TestCase):
 
     def test_the_standard_text_is_still_there(self):
         self.assertIn("Which tool: ", self.text(KI_DOCS_INSTRUCTIONS="standard"))
-        self.assertNotIn("Which tool: ", self.text())                  # the default is `cheap` since 0.23.0
+        self.assertNotIn("Which tool: ", self.text())                  # the default is `cheap` since 0.23.1
 
     def test_the_cheap_path_comes_first_and_the_text_is_short(self):
         text = self.text(**self.ALL)
