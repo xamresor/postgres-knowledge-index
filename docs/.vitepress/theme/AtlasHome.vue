@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { withBase } from 'vitepress'
+import { useT } from '../i18n'
 import AtlasFormats from './AtlasFormats.vue'
 import AtlasThreadsStage from './AtlasThreadsStage.vue'
+
+const { t, link } = useT()
 </script>
 
 <template>
@@ -9,22 +11,19 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
     <section class="atlas-hero" aria-labelledby="atlas-heading">
       <ClientOnly><AtlasThreadsStage /></ClientOnly>
       <header class="atlas-intro">
-        <h1 id="atlas-heading">Code search for AI agents</h1>
-        <p>
-          Across all your repos, over MCP. It sees which Vue screen calls which Laravel
-          endpoint, what breaks when a method changes, which doc explains it.
-        </p>
-        <p class="atlas-rag"><span>RAG+, GraphRAG, agentic RAG. Names come and go.</span><br>
-          <span>Knowledge Index: minimum stored, maximum understood.</span></p>
-        <ul class="atlas-pills" aria-label="Stack">
-          <li>On-prem or local</li>
+        <h1 id="atlas-heading">{{ t('Code search for AI agents') }}</h1>
+        <p>{{ t('An MCP server on your own machine. It gives an AI agent the map of all your repos: which Vue screen calls which Laravel endpoint, what breaks when a method changes, which doc explains it.') }}</p>
+        <p class="atlas-rag"><span>{{ t('RAG+, GraphRAG, agentic RAG. Names come and go.') }}</span><br>
+          <span>{{ t('Knowledge Index: minimum stored, maximum understood.') }}</span></p>
+        <ul class="atlas-pills" :aria-label="t('Stack')">
+          <li>{{ t('On your server or laptop') }}</li>
           <li>Postgres + pgvector + qmd</li>
-          <li>Scoped API keys per service</li>
+          <li>{{ t('An API key per service, with its own scope') }}</li>
         </ul>
       </header>
 
       <figure class="atlas-diagram">
-        <figcaption class="atlas-sr">MCP connects the frontend, API, and documentation.</figcaption>
+        <figcaption class="atlas-sr">{{ t('MCP connects the frontend, API, and documentation.') }}</figcaption>
         <svg class="atlas-curves" viewBox="0 0 1000 104" preserveAspectRatio="none" aria-hidden="true">
           <defs>
             <linearGradient id="atlas-g-left" x1="1" y1="0" x2="0" y2="0">
@@ -40,19 +39,19 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
         </svg>
         <div class="atlas-node atlas-hub">MCP</div>
         <ul class="atlas-leaves">
-          <li class="atlas-node atlas-frontend">Frontend</li>
+          <li class="atlas-node atlas-frontend">{{ t('Frontend') }}</li>
           <li class="atlas-node atlas-api">API</li>
-          <li class="atlas-node atlas-docs">Docs</li>
+          <li class="atlas-node atlas-docs">{{ t('Docs') }}</li>
         </ul>
       </figure>
 
       <div class="atlas-actions">
-        <a class="atlas-primary" :href="withBase('/getting-started')">Get started</a>
-        <a class="atlas-secondary" :href="withBase('/agent-setup')">Let your agent install it</a>
+        <a class="atlas-primary" :href="link('/getting-started')">{{ t('Get started') }}</a>
+        <a class="atlas-secondary" :href="link('/agent-setup')">{{ t('Let your agent install it') }}</a>
       </div>
     </section>
 
-    <section class="atlas-cards" aria-label="Features">
+    <section class="atlas-cards" :aria-label="t('Features')">
       <article class="atlas-card">
         <svg class="atlas-ico" viewBox="0 0 64 64" aria-hidden="true">
           <g fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
@@ -62,7 +61,7 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
           </g>
           <circle cx="52" cy="32" r="4" fill="var(--atlas-orange)"/>
         </svg>
-        <div><h3>Across repositories</h3><p>Any number of projects <br>in one graph.</p></div>
+        <div><h3>{{ t('Across repositories') }}</h3><p v-html="t('Any number of projects <br>in one graph.')"></p></div>
       </article>
       <article class="atlas-card">
         <svg class="atlas-ico" viewBox="0 0 64 64" aria-hidden="true">
@@ -72,7 +71,7 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
             <path d="M19 32h5M40 32h5"/>
           </g>
         </svg>
-        <div><h3>From call to controller</h3><p>From a fetch() in Vue <br>to the Laravel method.</p></div>
+        <div><h3>{{ t('From call to controller') }}</h3><p v-html="t('From a fetch() in Vue <br>to the Laravel method.')"></p></div>
       </article>
       <article class="atlas-card">
         <svg class="atlas-ico" viewBox="0 0 64 64" aria-hidden="true">
@@ -81,7 +80,7 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
             <circle cx="42" cy="44" r="9" stroke="var(--atlas-pink)"/><path d="m49 51 8 8" stroke="var(--atlas-pink)"/>
           </g>
         </svg>
-        <div><h3>Docs by meaning</h3><p>Ask in plain words, <br>get the doc page.</p></div>
+        <div><h3>{{ t('Docs by meaning') }}</h3><p v-html="t('Ask in plain words, <br>get the doc page.')"></p></div>
       </article>
       <article class="atlas-card">
         <svg class="atlas-ico" viewBox="0 0 64 64" aria-hidden="true">
@@ -89,7 +88,7 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
             <path d="M8 32h12l6-18 10 36 6-18h14"/>
           </g>
         </svg>
-        <div><h3>Review a diff</h3><p>Paste a diff, see the callers, <br>routes and docs it hits.</p></div>
+        <div><h3>{{ t('Review a diff') }}</h3><p v-html="t('Paste a diff, see the callers, <br>routes and docs it hits.')"></p></div>
       </article>
       <article class="atlas-card">
         <svg class="atlas-ico" viewBox="0 0 64 64" aria-hidden="true">
@@ -98,7 +97,7 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
             <path d="M32 20v10M20 44l8-12M44 44l-8-12"/>
           </g>
         </svg>
-        <div><h3>Ways from A to B</h3><p>How one class reaches another, <br>shortest path first.</p></div>
+        <div><h3>{{ t('Ways from A to B') }}</h3><p v-html="t('How one class reaches another, <br>shortest path first.')"></p></div>
       </article>
       <article class="atlas-card">
         <svg class="atlas-ico" viewBox="0 0 64 64" aria-hidden="true">
@@ -107,22 +106,18 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
             <path d="M16 17h.01M16 37h.01M32 44v10M20 54h24"/>
           </g>
         </svg>
-        <div><h3>A team server</h3><p>One index for the team, <br>access per project.</p></div>
+        <div><h3>{{ t('A team server') }}</h3><p v-html="t('One index for the team, <br>access per project.')"></p></div>
       </article>
     </section>
 
     <section class="atlas-why" aria-labelledby="atlas-why-h">
-      <h2 id="atlas-why-h">What is it for?</h2>
-      <p class="atlas-why-lead">
-        Better context for AI. KI is one way to give an AI agent the context of a large system: it finds the right
-        place faster and keeps its bearings across many services and projects.
-      </p>
-      <p class="atlas-why-lead atlas-why-more"><span>Built to keep any kind of project indexed.</span><br>
-        <span>Ask your agent to add the projects you want.</span></p>
+      <h2 id="atlas-why-h">{{ t('What is it for?') }}</h2>
+      <p class="atlas-why-lead">{{ t('Better context for AI. Knowledge Index (KI) gives an AI agent the context of a large system: the agent finds the right place faster and keeps its bearings across many services and projects.') }}</p>
+      <p class="atlas-why-lead atlas-why-more"><span>{{ t('Built to keep any kind of project indexed.') }}</span><br>
+        <span>{{ t('Ask your agent to add the projects you want.') }}</span></p>
       <figure class="atlas-why-chart">
         <svg viewBox="0 -50 1300 430" role="img" aria-labelledby="atlas-why-t">
-          <title id="atlas-why-t">How much of a system an AI keeps in view: a chat sees one problem; KI keeps the context
-            of a whole infrastructure. Illustrative, not measured.</title>
+          <title id="atlas-why-t">{{ t('How much of a system an AI keeps in view: a chat sees one problem; KI keeps the context of a whole infrastructure. Illustrative, not measured.') }}</title>
           <defs>
             <linearGradient id="atlas-why-g" x1="0" y1="0" x2="1" y2="0">
               <stop offset="0" stop-color="var(--atlas-violet)" /><stop offset="0.6" stop-color="var(--atlas-pink)" />
@@ -131,112 +126,87 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
           </defs>
           <!-- axes -->
           <path class="atlas-why-axis" d="M95 320 H1246 M95 320 V30" />
-          <text class="atlas-why-axislabel" x="95" y="360">One problem</text>
-          <text class="atlas-why-axislabel" x="1246" y="360" text-anchor="end">Infrastructure</text>
-          <text class="atlas-why-axislabel" x="95" y="8">Context the AI keeps</text>
+          <text class="atlas-why-axislabel" x="95" y="360">{{ t('One problem') }}</text>
+          <text class="atlas-why-axislabel" x="1246" y="360" text-anchor="end">{{ t('Infrastructure') }}</text>
+          <text class="atlas-why-axislabel" x="95" y="8">{{ t('Context the AI keeps') }}</text>
           <!-- the curve -->
           <path class="atlas-why-curve" d="M149 300 C 406 290, 569 250, 704 200 S 1029 70, 1178 52" />
           <!-- points -->
-          <g class="atlas-why-pt"><circle cx="149" cy="300" r="7" /><text x="130" y="262">Chat</text>
-            <text class="atlas-why-sub" x="130" y="280">one problem, short context</text></g>
-          <g class="atlas-why-pt"><circle cx="447" cy="272" r="7" /><text x="425" y="230" text-anchor="end">IDE agent</text>
-            <text class="atlas-why-sub" x="425" y="248" text-anchor="end">the open repository</text></g>
+          <g class="atlas-why-pt"><circle cx="149" cy="300" r="7" /><text x="130" y="262">{{ t('Chat') }}</text>
+            <text class="atlas-why-sub" x="130" y="280">{{ t('one problem, short context') }}</text></g>
+          <g class="atlas-why-pt"><circle cx="447" cy="272" r="7" /><text x="425" y="230" text-anchor="end">{{ t('IDE agent') }}</text>
+            <text class="atlas-why-sub" x="425" y="248" text-anchor="end">{{ t('the open repository') }}</text></g>
           <g class="atlas-why-pt"><circle cx="597" cy="235" r="7" /><text x="617" y="268">RAG</text>
-            <text class="atlas-why-sub" x="617" y="286">documents, found by meaning</text></g>
-          <g class="atlas-why-pt"><circle cx="758" cy="178" r="7" /><text x="737" y="138" text-anchor="end">Code search tools</text>
-            <text class="atlas-why-sub" x="737" y="156" text-anchor="end">many repositories, mostly text</text></g>
+            <text class="atlas-why-sub" x="617" y="286">{{ t('documents, found by meaning') }}</text></g>
+          <g class="atlas-why-pt"><circle cx="758" cy="178" r="7" /><text x="737" y="138" text-anchor="end">{{ t('Code search tools') }}</text>
+            <text class="atlas-why-sub" x="737" y="156" text-anchor="end">{{ t('many repositories, mostly text') }}</text></g>
           <g class="atlas-why-pt atlas-why-ki"><circle cx="1178" cy="52" r="11" />
             <text x="1205" y="-6" text-anchor="end">Knowledge Index</text>
-            <text class="atlas-why-sub" x="1205" y="14" text-anchor="end">services, APIs, docs: one picture</text></g>
+            <text class="atlas-why-sub" x="1205" y="14" text-anchor="end">{{ t('services, APIs, docs: one picture') }}</text></g>
         </svg>
       </figure>
     </section>
 
     <section class="atlas-nocode" aria-labelledby="atlas-nocode-h">
-      <h2 id="atlas-nocode-h">Can it answer without the code?</h2>
-      <p class="atlas-why-lead">
-        KI reads the code on its own server. Whoever asks needs no copy of the repositories:
-        a person, or an agent that has only a log in front of it.
-      </p>
+      <h2 id="atlas-nocode-h">{{ t('Can it answer without the code?') }}</h2>
+      <p class="atlas-why-lead">{{ t('KI reads the code on its own server. Whoever asks needs no copy of the repositories: a person, or an agent that has only a log in front of it.') }}</p>
       <div class="atlas-nocode-cols">
         <div>
-          <h3>Who debugs without the code?</h3>
-          <p>An agent looking at a production error sees the stack trace, not the repositories. KI tells it what
-            the failing method does, who calls it and which screen sent the request.</p>
+          <h3>{{ t('Who debugs without the code?') }}</h3>
+          <p>{{ t('An agent looking at a production error sees the stack trace, not the repositories. KI tells it what the failing method does, who calls it and which screen sent the request.') }}</p>
         </div>
         <div>
-          <h3>Who asks in plain words?</h3>
-          <p>Ask in plain words: where is this rule, what happens when a customer does this. They
-            need no checkout and no developer to ask.</p>
+          <h3>{{ t('Who asks in plain words?') }}</h3>
+          <p>{{ t('Someone in support or product: where is this rule, what happens when a customer does this. They need no copy of the code and no developer to ask.') }}</p>
         </div>
         <div>
-          <h3>What about agents in another repository?</h3>
-          <p>A frontend agent learns the API it calls. A service learns the contracts of its neighbours.</p>
+          <h3>{{ t('What about agents in another repository?') }}</h3>
+          <p>{{ t('A frontend agent learns the API it calls. A service learns the contracts of its neighbours.') }}</p>
         </div>
       </div>
-      <p class="atlas-nocode-fact">
-        Measured on 40 questions over six repositories of a real system: an agent with no checkout answered through
-        KI as well as an agent with the full code and grep (0.95 against 0.945) at 0.84 of the cost. Without KI it
-        answered almost nothing.
-      </p>
-      <p class="atlas-nocode-fact">
-        On 7 open-source codebases in 7 languages (PHP, Python, Go, Rust, C#, Java, C++) the agent with only KI
-        stayed within 1.5 points of the agent with the full code and scored higher on 3 of them. On ClickHouse,
-        2.9 million lines of C++, KI also helped the agent that has the code: 0.974 against 0.951, at 15% lower cost.
-      </p>
-      <p class="atlas-nocode-fact">
-        <b>You decide how much code leaves.</b> Per user: answers without the source code (about 0.81 of the answers,
-        nothing to copy), a daily quota of code lines, an alert when someone reads hundreds of files in an hour.
-        <a :href="withBase('/server#source-code-access')">How it works</a>.
-      </p>
+      <p class="atlas-nocode-fact">{{ t('Measured on 40 questions over six repositories of a real system: an agent with no copy of the code answered through KI as well as an agent with the full code and grep (score 0.95 against 0.945) at 0.84 of the cost. Without KI it answered almost nothing.') }}</p>
+      <p class="atlas-nocode-fact">{{ t('On 7 open-source codebases in 7 languages (PHP, Python, Go, Rust, C#, Java, C++) the agent with only KI stayed within 1.5 points of the agent with the full code and scored higher on 3 of them. On ClickHouse, 2.9 million lines of C++, KI also helped the agent that has the code: 0.974 against 0.951, at 15% lower cost.') }}</p>
+      <p class="atlas-nocode-fact" v-html="t(`<b>You decide how much source code a user sees.</b> Per user: answers without the source code (about 0.81 of what a user with the code gets, nothing to copy), a daily quota of code lines, an alert when someone reads hundreds of files in an hour. <a href='/server#source-code-access'>How it works</a>.`)"></p>
     </section>
 
     <AtlasFormats />
 
     <section class="atlas-stack" aria-labelledby="atlas-stack-h">
-      <h2 id="atlas-stack-h">How do I install it?</h2>
+      <h2 id="atlas-stack-h">{{ t('How do I install it?') }}</h2>
       <div class="atlas-stack-cols">
         <div>
-          <h3>Run it yourself</h3>
+          <h3>{{ t('Run it yourself') }}</h3>
           <code class="atlas-code atlas-code--long">docker compose -f compose.postgres.yml up -d</code>
-          <p>Every file and step: <a :href="withBase('/docker')">Docker guide</a>. On a cluster:
-            <a :href="withBase('/kubernetes')">Kubernetes (Helm)</a>.</p>
+          <p v-html="t(`You need Docker. Every file and step: <a href='/docker'>Docker guide</a>. On a cluster: <a href='/kubernetes'>Kubernetes (Helm)</a>.`)"></p>
         </div>
         <div>
-          <h3>Or ask your agent</h3>
+          <h3>{{ t('Or ask your agent') }}</h3>
           <div class="atlas-codes">
-            <a class="atlas-code" :href="withBase('/agent-setup')">/agent-setup</a>
+            <a class="atlas-code" :href="link('/agent-setup')">/agent-setup</a>
             <a class="atlas-code" href="/llms.txt" target="_self">llms.txt</a>
           </div>
-          <p>Point your agent at this page. It installs KI and checks the result in one task.</p>
+          <p>{{ t('Give your agent one of these two addresses. It installs KI and checks the result in one task.') }}</p>
         </div>
       </div>
     </section>
 
     <section class="atlas-nocode atlas-faq" aria-labelledby="atlas-faq-h">
-      <h2 id="atlas-faq-h">Questions people ask</h2>
+      <h2 id="atlas-faq-h">{{ t('Questions people ask') }}</h2>
       <div class="atlas-nocode-cols">
         <div>
-          <h3>What does it cost?</h3>
-          <p>Free for personal use, add-ons included. The AGPL core is free for everyone. A company pays &euro;15 per
-            seat per month, or &euro;150 per year, for the paid add-ons. <a :href="withBase('/pricing')">Pricing</a>.</p>
+          <h3>{{ t('What does it cost?') }}</h3>
+          <p v-html="t(`Free for personal use, add-ons included. The AGPL core is free for everyone. A company pays €15 per seat per month, or €150 per year, for the paid add-ons. <a href='/pricing'>Pricing</a>.`)"></p>
         </div>
         <div>
-          <h3>Does my code leave my server?</h3>
-          <p>No. KI runs on your server, with no telemetry and an offline license check.
-            <a :href="withBase('/security')">Security and data flow</a>.</p>
+          <h3>{{ t('Does my code leave my server?') }}</h3>
+          <p v-html="t(`KI sends it nowhere: it runs on your server, with no telemetry and an offline license check. What your agent sends to its own model provider is the agent's traffic. <a href='/security'>Security and data flow</a>.`)"></p>
         </div>
         <div>
-          <h3>How is it different from grep or Sourcegraph?</h3>
-          <p>It knows the structure across repositories: callers, routes, docs. For one team on one server.
-            <a :href="withBase('/design#where-this-sits-and-where-it-does-not')">Comparison</a>.</p>
+          <h3>{{ t('How is it different from grep or Sourcegraph?') }}</h3>
+          <p v-html="t(`It knows the structure across repositories: callers, routes, docs. For one team on one server. <a href='/design#where-this-sits-and-where-it-does-not'>Comparison</a>.`)"></p>
         </div>
       </div>
-      <p class="atlas-nocode-fact">
-        <a :href="withBase('/faq')">All questions</a> &middot;
-        <a :href="withBase('/benchmark')">Measured: tokens and price</a> &middot; <a :href="withBase('/about')">Who makes KI</a>
-        &middot; <a href="https://stemcell.sereda.lv/?ref=ki">Stem Cell: our AI workers for your own server</a>
-      </p>
+      <p class="atlas-nocode-fact" v-html="t(`<a href='/faq'>All questions</a> · <a href='/benchmark'>Measured: tokens and price</a> · <a href='/about'>Who makes KI</a> · <a href='https://stemcell.sereda.lv/?ref=ki'>Stem Cell: our AI workers for your own server</a>`)"></p>
     </section>
   </div>
 </template>

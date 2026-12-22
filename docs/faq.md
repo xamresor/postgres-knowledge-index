@@ -2,7 +2,7 @@
 
 ## What is Knowledge Index?
 
-A code search for AI agents. KI reads your repositories and their docs on your own server and builds one graph:
+A code search for AI agents. KI (Knowledge Index) reads your repositories and their docs on your own server and builds one graph:
 classes, methods, routes, database tables, which frontend call reaches which controller, which doc page talks about
 which code. Agents ask it over MCP; people can ask it in a browser tab.
 
