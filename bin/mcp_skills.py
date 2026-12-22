@@ -63,7 +63,9 @@ def _files(name: str) -> list[str]:
 
 
 def names() -> list[str]:
-    if not os.path.isdir(SKILLS):
+    """The skills the server offers; none with the setting `mcp_skills` off."""
+    import tuning  # noqa: PLC0415
+    if not os.path.isdir(SKILLS) or tuning.value("mcp_skills") != "on":
         return []
     return sorted(d for d in os.listdir(SKILLS)
                   if not d.startswith(".") and os.path.isfile(os.path.join(SKILLS, d, "SKILL.md")))

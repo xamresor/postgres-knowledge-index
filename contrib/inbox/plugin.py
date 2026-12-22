@@ -28,6 +28,8 @@ import unicodedata
 
 NAME = "inbox"
 DESCRIPTION = "agents put files into the index over MCP (inbox_put, inbox_list)"
+STATUS = "experimental"
+WHY = "New in 0.22.0; not measured."
 DEFAULT_MAX_MB = 500
 INSTRUCTIONS = "save a note or a document into the index -> inbox_put; "
 

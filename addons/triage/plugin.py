@@ -38,6 +38,9 @@ import triage_map
 NAME = "triage"
 BSL = True                    # paid add-on: needs a license or a personal-use declaration (bin/license.py)
 DESCRIPTION = "triage_error, triage_ticket: a stack trace or a ticket onto routes, controllers, tables, screens"
+STATUS = "experimental"
+WHY = ("200 of 200 stack traces made from indexed methods found the method; tickets are not measured with a "
+       "score, and the matching of names changed in 0.23.1.")
 INSTRUCTIONS = ("a stack trace, an error text or a Sentry issue -> triage_error; a ticket text or a Jira key "
                 "-> triage_ticket; ")
 

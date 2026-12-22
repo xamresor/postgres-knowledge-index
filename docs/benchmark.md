@@ -104,7 +104,8 @@ Mean calls in one session of the first set:
 4. **Instructions that put the cheapest tool first**, and `batch` for independent lookups.
 
 The settings are in [Tuning](tuning.md): the profile `contracts` sets the short answers and the read sizes;
-`KI_SCAN_WAIT=600` and the add-on switch `tool-multicall` were set by hand.
+`KI_SCAN_WAIT=600` and the add-on switch `tool-multicall` were set by hand. The bench ran with
+the passes on: since 0.23.2 that takes `KI_DOCS_SCAN=on`.
 
 ## What KI loses
 
@@ -113,7 +114,8 @@ The settings are in [Tuning](tuning.md): the profile `contracts` sets the short 
   set and 6.9 M in the held-out set. They are not in the price column. At one fifth of the agent model's
   input price that would be about $1.1 and $2.8 a session, which is more than the agent saved against grep.
   A verdict is kept, so a topic asked again costs nothing; the bench deleted the kept verdicts before every
-  session.
+  session. Since 0.23.2 the passes are off by default (`KI_DOCS_SCAN`), because nobody has shown that they pay
+  back; a session without them was not measured.
 - **Lists the cards do not name.** On the first set recall on these lists fell from 0.61 to 0.46 with short
   answers: the agent checked what a pass listed less often. Precision on a broad topic (limits on price) was
   0.11 to 0.15 in every KI run and 0.22 to 0.38 with the other methods.

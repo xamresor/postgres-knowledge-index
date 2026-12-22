@@ -30,7 +30,11 @@ and step 3 reads the same env variables the code read before, with the same read
   * **Never fails an answer.** A broken profile or project value is skipped (the next layer answers) and
     listed by `problems()`; the build (`bin/ki`) and `ki settings check` stop on it.
 
-Adding a setting is one `Tunable(...)` entry in REGISTRY; code reads it with `value(key, project)`.
+Adding a setting is one `Tunable(...)` entry in REGISTRY; code reads it with `value(key, project)`. A switch
+(onoff, switch, choice) also says its `status`: `stable` = released at least two minor versions ago and unchanged,
+or measured with a result this repository names, and no known open limit that changes answers; `experimental` =
+newer, measured on one corpus or in one run only, with such a limit, or never tried with a real client. `why`
+holds the fact behind it. tests/test_switches.py fails without them.
 
 CLI (`ki settings ...`):
   show [project]          every setting, its value and where the value comes from
@@ -83,6 +87,8 @@ class Tunable:
     minimum: int | None = None
     maximum: int | None = None
     backend: str = "both"         # both | postgres | qmd
+    status: str = ""              # stable | experimental: required for every onoff, switch and choice
+    why: str = ""                 # one short line: the fact behind the status, with the number where there is one
     measured: str = "not measured"  # one short line with a number and where it was measured, or "not measured"
     zero: bool = False            # int: `0` is allowed too (it switches the thing off), besides minimum and up
     below: str = "clamp"          # int, number: a server value under `minimum` -> `clamp` to it | `default`
@@ -131,13 +137,15 @@ REGISTRY: dict[str, Tunable] = {t.key: t for t in (
             "`sections` makes more, smaller pieces: more vectors to embed and store.",
             choices=("sections", "qmd"), backend="postgres",
             measured="not measured against `qmd` on the contract and Latvian sets; `sections` was the setting "
-                     "of the bench runs (29 of 29 contract point questions, 20 of 22 Latvian documents in the top 5)"),
+                     "of the bench runs (29 of 29 contract point questions, 20 of 22 Latvian documents in the top 5)",
+            status="stable", why="Default `sections` since 0.16.0. On 224 held-out questions recall@5 went from 0.79 (`qmd`) to 0.89."),
     Tunable("docs_fusion", "KI_DOCS_FUSION", "choice", "sum", "project", "at once",
             "How keyword and vector results are joined: `sum` = one keyword list for the whole question plus "
             "the vector list, equal weights; `qmd` = a keyword list per word, the first one double, a bonus "
             "for a first place.",
             "None: both run the same queries.",
-            choices=("sum", "qmd"), backend="postgres"),
+            choices=("sum", "qmd"), backend="postgres",
+            status="stable", why="In KI since before 0.16.0 and unchanged; the two ways were not measured against each other here."),
     Tunable("docs_mode", "KI_DOCS_MODE", "choice", "light", "server", "restart",
             "Docs search engine: `light` = keywords and vectors, no reranker; `full` = with an LLM reranker "
             "(qmd only); `bm25` = keywords only, no model.",
@@ -145,7 +153,8 @@ REGISTRY: dict[str, Tunable] = {t.key: t for t in (
             "CPU; `bm25` loads no model.",
             choices=("light", "full", "bm25"),
             measured="keywords alone (`mode: lex`) found the right Latvian document in the top 5 for 7 of 22 "
-                     "questions, keywords and vectors for 20 of 22"),
+                     "questions, keywords and vectors for 20 of 22",
+            status="stable", why="In KI since before 0.16.0; keywords and vectors found 20 of 22 Latvian documents, keywords alone 7."),
     Tunable("ocr_langs", "KI_OCR_LANGS", "langs", "eng", "project", "rebuild",
             "Tesseract languages for scans, in the order tried, e.g. `lav`, `lav+eng`, `eng+rus`.",
             "Tesseract tries every listed language (time per language not measured); the order matters: "
@@ -160,11 +169,20 @@ REGISTRY: dict[str, Tunable] = {t.key: t for t in (
     Tunable("extract", "KI_EXTRACT", "switch", "1", "project", "rebuild",
             "`0` skips text extraction from PDF, office files, mails and scans: only Markdown is searched.",
             "`1` runs the extraction tools at build time (OCR for scans is the slow part).",
-            choices=("0", "1")),
+            choices=("0", "1"),
+            status="stable", why="In KI since before 0.16.0; the switch has not changed. Its effect on answers is not measured."),
+    Tunable("ocr", "KI_OCR", "onoff", "on", "project", "rebuild",
+            "`off`: the build reads no scan and no picture (no OCR), and drops the text it read from them before. "
+            "Text layers of PDF files are still read.",
+            "`on` needs `tesseract`; OCR is the slow part of a build.",
+            measured="361 scanned pages: about 115 minutes, one page at a time",
+            status="stable", why="OCR is in KI since before 0.16.0; `lav` kept 99.8% of the letters with diacritics on 62 "
+                "Latvian pages. The switch is new in 0.23.2."),
     Tunable("in_code_docs", "KI_IN_CODE_DOCS", "switch", "1", "project", "rebuild",
             "`0` leaves out the documents inside the code folders (a package README, a vendor's API spec).",
             "`1` indexes more documents: more to extract and embed at build time.",
-            choices=("0", "1")),
+            choices=("0", "1"),
+            status="stable", why="Since 0.17.0, not changed since. Its effect on answers is not measured."),
     Tunable("page_chars", "KI_PAGE_CHARS", "int", "6000", "server", "restart",
             "Characters per page of a long answer; a call can still ask for 1,000-50,000 with `page_length`.",
             "Bigger pages: fewer calls, more tokens in each answer.",
@@ -189,13 +207,27 @@ REGISTRY: dict[str, Tunable] = {t.key: t for t in (
             "parts stay phrases; `-word` keeps the query as written.",
             "`on` runs one keyword query per word.",
             measured="keywords alone, the right document in the top 5: 22 Latvian legal questions 7 (off) -> 17 "
-                     "(on); 28 English contract questions 11 -> 28 (with `docs_number_terms`)"),
+                     "(on); 28 English contract questions 11 -> 28 (with `docs_number_terms`)",
+            status="stable", why="New in 0.22.0, measured on two corpora: 7 -> 17 of 22 Latvian and 11 -> 28 of 28 English questions."),
     Tunable("docs_number_terms", "KI_DOCS_NUMBER_TERMS", "onoff", "on", "project", "rebuild",
             "`on`: a number written with dots, dashes or slashes (`2021-43-01`, `4.1`) is also stored as one "
             "keyword term. The next build writes the keyword terms again; nothing is embedded again.",
             "A few more keyword terms per document.",
             backend="postgres",
-            measured="keywords alone, the right Latvian document in the top 5: 17 -> 19 of 22"),
+            measured="keywords alone, the right Latvian document in the top 5: 17 -> 19 of 22",
+            status="experimental", why="New in 0.22.0; its own effect was measured on one corpus only (17 -> 19 of 22)."),
+    Tunable("docs_refuse", "KI_DOCS_REFUSE", "onoff", "on", "server", "at once",
+            "`on`: `search` says `not found` when the best document holds too few of the question's words, and shows the "
+            "nearest hits as weak. `off`: the nearest hits as they are. A call's `refuse` overrides it.",
+            "`off`: a question the documents do not answer gets an answer that looks like one.",
+            measured="123 Markdown files, 48 questions: confident wrong answers 0.42 -> 0.23, recall@5 0.92 -> 0.87",
+            status="experimental", why="Measured on one corpus: confident wrong answers 0.42 -> 0.23, but 2 of 38 questions "
+                "with an answer were refused. The switch is new in 0.23.2, the check is older than 0.16.0."),
+    Tunable("rebuild_note", "KI_REBUILD_NOTE", "onoff", "on", "server", "at once",
+            "`on`: an answer over a project whose build settings changed since its last build starts with "
+            "`[rebuild needed: ...]`.",
+            "One line, only while a rebuild is due.",
+            status="experimental", why="The note is new in 0.22.0; not measured whether an agent acts on it."),
     Tunable("docs_extract_budget", "KI_DOCS_EXTRACT_BUDGET", "number", "15", "project", "at once",
             "Seconds one answer may spend extracting PDF and office files when the index keeps no text (no "
             "add-on `docs-text`). A scan is never OCR-ed at answer time; a file that ran out of time with at "
@@ -222,12 +254,14 @@ REGISTRY: dict[str, Tunable] = {t.key: t for t in (
     _admin("docs_hit_section", "choice", "project", "at once",
             "`on`: each docs hit of `search` names its line and the section around it, to read with `docs_get`.",
             "About 60 characters per hit.",
-            choices=("on", "off")),
+            choices=("on", "off"),
+            status="experimental", why="New in 0.22.0; its effect on an agent is not measured."),
 
     Tunable("grep", "KI_GREP", "onoff", "on", "server", "at once",
             "`on`: the tool `grep` is offered, one exact text search over code and documents; `docs_grep` is then "
             "not listed, but still answers. `off`: `docs_grep` is listed instead.",
-            "None until it is called."),
+            "None until it is called.",
+            status="experimental", why="New in 0.22.2; not measured alone."),
     Tunable("table_rows", "KI_TABLE_ROWS", "int", "5000", "server", "rebuild",
             "Rows per sheet of an Excel, CSV or TSV file that go into the text of the document. They are found by "
             "exact words and get no vectors. `0` = only the sheet names, the column names and the number of rows.",
@@ -237,24 +271,30 @@ REGISTRY: dict[str, Tunable] = {t.key: t for t in (
             "`on`: `search`, `grep`, `docs_grep`, `docs_filter` and `docs_scan` answer in a short form: a "
             "document by its file name, one line per hit or document, lines of code under the name of their file, values "
             "marked `verified at line N`. A call's `detail: true` gives the full form, `detail: false` the short one.",
-            "Titles, scores and context lines are not shown; quotes are cut to about 100 characters."),
+            "Titles, scores and context lines are not shown; quotes are cut to about 100 characters.",
+            status="experimental", why="Measured on one corpus of English contracts: agent tokens 461k -> 174k a session, and recall on "
+                "lists the card schema does not name fell from 0.61 to 0.46."),
     Tunable("docs_check", "KI_DOCS_CHECK", "onoff", "on", "server", "at once",
             "`on`: `grep` (or `docs_grep`) and `docs_filter` take `docs`, a list of document names: one call says for each "
             "listed document whether it holds the pattern (with the line), or gives its card values.",
-            "The argument's description, about 60 tokens per tool list."),
+            "The argument's description, about 60 tokens per tool list.",
+            status="experimental", why="New in 0.23.1, measured only together with short answers. On by default because it only adds an "
+                "argument."),
     Tunable("docs_instructions", "KI_DOCS_INSTRUCTIONS", "choice", "cheap", "server", "at once",
             "The instructions over documents: `standard` = which tool for which question; `cheap` = the "
             "cheapest path first (cards, then the exact list, then search; a pass only for a topic no card names; "
             "read only what is still open); a view with code too gets the same path in one sentence.",
             "None over documents only: the cheap text is the shorter one. With code too: about 15 tokens a session.",
-            choices=("standard", "cheap")),
+            choices=("standard", "cheap"),
+            status="experimental", why="`cheap` is new in 0.23.1 and was measured only together with short answers, on one corpus."),
 
     # --- docs_grep: exhaustive text search -------------------------------------------------------------------
     Tunable("docs_grep", "KI_DOCS_GREP", "onoff", "on", "server", "at once",
             "`on`: the tool `docs_grep` is offered.",
             "None until it is called; a call reads the text of every document in scope.",
             measured="4 patterns on 510 contracts: the same document sets as `grep -rilE` (17, 5, 11, 8 "
-                     "documents), 0.2-0.5 s a call"),
+                     "documents), 0.2-0.5 s a call",
+            status="experimental", why="New in 0.22.0; compared with `grep` on 4 patterns over one corpus (the same documents)."),
     Tunable("docs_grep_timeout", "KI_DOCS_GREP_TIMEOUT", "number", "20", "project", "at once",
             "Seconds one `docs_grep` call may take, also its SQL statement timeout. Documents not reached are "
             "listed as not searched, never dropped.",
@@ -271,7 +311,8 @@ REGISTRY: dict[str, Tunable] = {t.key: t for t in (
             minimum=60, maximum=2000),
     Tunable("docs_grep_fold", "KI_DOCS_GREP_FOLD", "onoff", "on", "project", "at once",
             "`on`: `docs_grep` ignores accents ('Riga' finds 'Rīga'); the call's `fold` overrides it.",
-            "None measured."),
+            "None measured.",
+            status="experimental", why="New in 0.22.0; not measured."),
     Tunable("docs_grep_cache_mb", "KI_DOCS_GREP_CACHE_MB", "number", "64", "server", "at once",
             "Megabytes of PDF and office text `docs_grep` keeps in memory between calls. `0` = none.",
             "Server memory; with `0` every call extracts every PDF again.",
@@ -328,6 +369,16 @@ REGISTRY: dict[str, Tunable] = {t.key: t for t in (
             "anywhere in the document.",
             "None measured.",
             minimum=0, backend="postgres"),
+    Tunable("docs_scan", "KI_DOCS_SCAN", "onoff", "off", "server", "at once",
+            "Add-on `docs-cards`: `on` offers the tool `docs_scan`: for a topic the cards do not name, a small model reads "
+            "every candidate document and says yes, no or unsure. `off`: the tool is not offered and no pass runs; "
+            "`docs_filter` still answers from the verdicts kept before.",
+            "Tokens of the owner's model and minutes of waiting: about 1.3 million tokens a topic on 510 contracts.",
+            backend="postgres",
+            measured="one agent session on 510 English contracts: 2.8 to 6.9 million small-model tokens and 12 to 24 "
+                     "minutes, against 5 minutes without; precision 0.11 to 0.15 on a broad topic",
+            status="experimental", why="A pass costs 2.8 to 6.9 million small-model tokens in one agent session and 12 to 24 "
+                "minutes against 5; precision was 0.11 to 0.15 on a broad topic. Nobody has shown that it pays back."),
     # docs_scan: one pass crosses the projects of its scope, so its limits are the server's
     Tunable("scan_max_candidates", "KI_SCAN_MAX_CANDIDATES", "int", "400", "server", "at once",
             "Add-on `docs-cards`, `docs_scan`: candidate documents one topic keeps (found by the most searches "
@@ -383,7 +434,9 @@ REGISTRY: dict[str, Tunable] = {t.key: t for t in (
             "One small model call for a new topic, kept with it.",
             backend="postgres",
             measured="recorded runs on 510 English contracts: 3 of 6 passes a run were for topics the cards held, about "
-                     "1.2 million tokens each; there the cards' lists had F1 0.64-0.87, the passes' 0.46-0.78"),
+                     "1.2 million tokens each; there the cards' lists had F1 0.64-0.87, the passes' 0.46-0.78",
+            status="experimental", why="New in 0.23.1. On 21 recorded topics one small model mapped 4 to a card check, all correctly, and "
+                "sent 6 that a check covers in part to a pass. Acts only when `docs_scan` is on."),
 
     # --- calls that take minutes ------------------------------------------------------------------------------
     Tunable("mcp_tasks", "KI_MCP_TASKS", "onoff", "on", "server", "at once",
@@ -391,12 +444,21 @@ REGISTRY: dict[str, Tunable] = {t.key: t for t in (
             "`docs_scan` that has to work, and asks for the result with `tasks/get`; no request stays open. Other "
             "clients see no difference.",
             "None for a client without the extension. With it, one short request every 5 seconds per running task.",
-            backend="postgres"),
+            backend="postgres",
+            status="experimental", why="New in 0.23.1, not tried with a real client. On by default because it acts only for a client that "
+                "asks for it."),
     Tunable("http_progress", "KI_HTTP_PROGRESS", "onoff", "off", "server", "at once",
             "`on`: `ki-http` answers a long call that waits more than 5 seconds as an event stream, with a progress "
             "line every 5 seconds, when the client accepts one. A proxy that closes silent requests then leaves it open.",
             "None measured, and not yet tried with a real client or proxy: off by default. A proxy in front must pass a "
-            "stream."),
+            "stream.",
+            status="experimental", why="New in 0.23.1, not tried with a real client or proxy."),
+
+    Tunable("mcp_skills", "KI_MCP_SKILLS", "onoff", "on", "server", "at once",
+            "`on`: the server offers its skills (how to use KI) over MCP, as `skills/list`, `skills/get` and resources.",
+            "None until a client reads one.",
+            status="experimental", why="Since 0.16.0 and unchanged, but no client that reads skills this way is named as "
+                "tried. The switch is new in 0.23.2."),
 
     # --- OCR and the build ------------------------------------------------------------------------------------
     Tunable("ocr_jobs", "KI_OCR_JOBS", "int", "auto", "project", "at once",
@@ -411,15 +473,69 @@ REGISTRY: dict[str, Tunable] = {t.key: t for t in (
             "A restart reloads the model (about 1.5 s) on the next embedding.",
             backend="postgres"),
 
+    Tunable("tools_off", "KI_TOOLS_OFF", "text", "", "server", "at once",
+            "Tools this server does not offer, by name, comma-separated: not listed, not named in the instructions, and a "
+            "call is refused. With `code_grep` or `docs_grep` off, `grep` leaves that half out. `version` always stays: "
+            "it is how one checks which server answers.",
+            "An agent that needs the tool has to find another way."),
+
     # --- what the server tells an agent (also on the Settings page, bin/settings.py) ------------------------
     _admin("tools_by_content", "choice", "server", "at once",
             "`on`: the instructions and the tool list follow what the caller's projects hold; a documents-only "
             "view lists no code tools. `off`: every tool and the code text.",
             "None.",
             choices=("on", "off"),
-            measured="not measured whether an agent now picks KI next to other tools; before, it made 0 KI "
-                     "search calls in 3 of 3 runs"),
+            measured="next to other search tools, one documents project: an agent called KI in 9 of 9 runs, before in "
+                     "0 of 3",
+            status="experimental", why="New in 0.22.0; tried on one documents project: with it an agent used KI in 9 of 9 runs, before in 0 "
+                "of 3."),
 )}
+
+
+@dataclass(frozen=True)
+class EnvSwitch:
+    """A behaviour that is switched by an env variable of its own, read outside this registry."""
+    env: str
+    default: str
+    what: str
+    status: str
+    why: str
+
+
+ENV_SWITCHES: tuple[EnvSwitch, ...] = (
+    EnvSwitch("KI_CONTRACT_EDGES", "1", "`0` hides other projects' ends of HTTP edges from a limited caller.",
+              "stable", "Since 0.16.0; not measured."),
+    EnvSwitch("KI_DOC_BRIDGE", "5", "Documents read to find names for a code search in Postgres mode; `0` = none.",
+              "stable", "Since 0.17.0; its own effect is not measured."),
+    EnvSwitch("KI_FEEDBACK_URL", "the author's address", "`off` hides the Feedback page of `/admin`.",
+              "stable", "Since before 0.16.0. It sends only what a person types and submits there."),
+    EnvSwitch("KI_LOCAL_PATHS", "on", "`ki-mcp` ends an answer with the folders of the code on this machine; `off` = not.",
+              "stable", "Since 0.17.0, unchanged. Added after an agent guessed a folder and failed seven reads."),
+    EnvSwitch("KI_MAP", "1", "The build writes a map of the code, one page per domain; `0` = none.",
+              "stable", "Since 0.17.0; its effect on answers is not measured."),
+    EnvSwitch("KI_READ_TOKEN", "unset", "`ki-api`: a second key that only reads; tools that write are not offered to it.",
+              "experimental", "New in 0.23.1; tried in tests only."),
+    EnvSwitch("KI_REBUILD", "on", "`off`: the Rebuild button of the admin pages starts nothing.",
+              "stable", "Since 0.19.0; nothing in an answer depends on it."),
+    EnvSwitch("KI_RECEIPT_KEY", "unset", "A key set here adds a signed receipt to every answer; unset = none.",
+              "stable", "Since 0.21.0, unchanged. It convinces the owner of the key, not a third party."),
+    EnvSwitch("KI_REFRESH_FOLDERS", "on", "`ki-refresh` also builds when a folder without git changes; `off` = not.",
+              "experimental", "New in 0.22.0; not measured."),
+    EnvSwitch("KI_REFUSE_UNKNOWN", "1", "`0`: a question word that no document holds no longer makes an answer weak by "
+              "itself (one rule of `docs_refuse`).",
+              "stable", "Since before 0.16.0, unchanged since 0.17.0; its own effect is not measured."),
+    EnvSwitch("KI_WARM", "1", "`0`: one process per graph or docs call instead of workers that stay loaded.",
+              "stable", "Since before 0.16.0; answers are the same, only slower without it."),
+)
+
+# What the server does without being asked and has no switch for, on purpose: (what, why).
+NO_SWITCH: tuple[tuple[str, str], ...] = (
+    ("access", "Access checks, the limits on reading code and the audit log guard the data: no switch, by rule."),
+    ("cleaning", "Secrets and invisible characters are removed from every answer: a protection, no switch."),
+    ("provenance", "The sources of an answer in `_meta` are a written contract that gateways and the audit rely on."),
+    ("usage log", "Counts and the log of calls are part of the trail. The alert on many files is a number: "
+                  "`code_files_alert_per_hour = off`."),
+)
 
 # The Tunable fields a profile file may hold besides setting keys.
 PROFILE_META = ("description",)
@@ -500,7 +616,8 @@ def coerce(t: Tunable, raw: str) -> str:
     if t.kind == "switch":
         return "0" if value == "0" else "1"     # before: only "0" switched it off
     if t.kind == "onoff":
-        return "off" if value.lower() in OFF_WORDS else "on"   # before: only an off word switched it off
+        word = value.lower()      # any other word: the default, so a slip never switches on what is off by default
+        return "on" if word in ON_WORDS else "off" if word in OFF_WORDS else t.default
     if t.kind == "int":
         if t.auto and value.lower() == "auto":
             return "auto"
@@ -692,6 +809,34 @@ def problems() -> list[str]:
     return errors
 
 
+def tools_off() -> frozenset:
+    """The names of the setting `tools_off`, without `version` (it always answers)."""
+    return frozenset(n.strip() for n in value("tools_off").split(",") if n.strip()) - {"version"}
+
+
+def server_problems() -> list[str]:
+    """Mistakes in a server setting. Apart from `problems`: they stop no build and no server start."""
+    names = {n.strip() for n in value("tools_off").split(",") if n.strip()}
+    if not names:
+        return []
+    try:
+        import ki_core  # noqa: PLC0415
+        import plugins  # noqa: PLC0415
+        known = set(ki_core.TOOLS_BY_NAME) | {"usage"} | plugins.tool_names()
+    except Exception as e:  # noqa: BLE001 — a check never stops what asks for it
+        return [f"KI_TOOLS_OFF (tools_off): the names were not checked: {e}"]
+    out = [f"KI_TOOLS_OFF (tools_off): no tool is named {n!r}" for n in sorted(names - known)]
+    if "version" in names:
+        out.append("KI_TOOLS_OFF (tools_off): `version` stays on: it is how one checks which server answers")
+    return out
+
+
+def warn_server(say) -> None:
+    """One warning line per mistake, at the start of a server."""
+    for line in server_problems():
+        say(f"warning: {line}")
+
+
 # ---------------------------------------------------------------------------------------------------- resolve
 def _server(t: Tunable) -> tuple[str, str]:
     if t.admin:          # bin/settings.py owns these: env, then its file or table, its reading of a bad value
@@ -863,8 +1008,10 @@ def _stale(project: str) -> list[tuple[str, str, str]]:
 
 def stale_note(collections) -> str:
     """A line for the head of a docs answer when a searched project needs a rebuild; '' otherwise.
-    `collections` empty = every project. Never raises."""
+    `collections` empty = every project. Never raises. The setting `rebuild_note` switches it off."""
     try:
+        if value("rebuild_note") != "on":
+            return ""
         projects = projects_of(collections) if collections else sorted(_blocks()[0])
         parts = []
         for p in sorted(set(projects)):
@@ -881,10 +1028,11 @@ def stale_note(collections) -> str:
 
 # ---------------------------------------------------------------------------------------------------- show, doc
 def show(project: str | None = None) -> str:
-    rows = [("setting", "value", "source", "scope", "applies", "env")]
+    rows = [("setting", "value", "source", "scope", "applies", "env", "status")]
     for key, t in REGISTRY.items():
         val, src = resolve(key, project)
-        rows.append((key, shown(t, val), src, t.scope, t.applies, t.env))
+        trial = "experimental" if t.status == "experimental" and is_on(t, val) else ""
+        rows.append((key, shown(t, val), src, t.scope, t.applies, t.env, trial))
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
     lines = ["  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip() for r in rows]
     head = f"project {project}" if project else "server (no project)"
@@ -892,6 +1040,11 @@ def show(project: str | None = None) -> str:
         _own, prof, _vals = _project_layers(project)
         head += f", profile {prof}" if prof else ", no profile"
     return head + "\n" + "\n".join(lines) + "\n"
+
+
+def is_on(t: Tunable, val: str) -> bool:
+    """Does this value switch the behaviour on? For a choice without `on`: its default is the one meant."""
+    return val == ("on" if t.kind == "onoff" or "on" in t.choices else "1" if t.kind == "switch" else t.default)
 
 
 def shown(t: Tunable, val: str) -> str:
@@ -907,14 +1060,14 @@ def _cell(text: str) -> str:
 
 def doc_table() -> str:
     """The settings table of docs/tuning.md, made from REGISTRY."""
-    lines = ["| Setting | Env variable | Default | Allowed | Scope | A change | What it changes | What it costs "
-             "| Measured |", "|---|---|---|---|---|---|---|---|---|"]
+    lines = ["| Setting | Env variable | Default | Status | Allowed | Scope | A change | What it changes | What it costs "
+             "| Measured |", "|---|---|---|---|---|---|---|---|---|---|"]
     for key, t in REGISTRY.items():
         applies = {"rebuild": "needs a rebuild", "at once": "applies at once",
                    "restart": "needs a server restart"}[t.applies]
         where = "" if t.backend == "both" else f" ({'Postgres' if t.backend == 'postgres' else 'qmd'} only)"
         default = f"`{t.default}`" if t.default else "empty"
-        lines.append(f"| `{key}` | `{t.env}` | {default} | {t.allowed()} | {t.scope} | {applies} "
+        lines.append(f"| `{key}` | `{t.env}` | {default} | {t.status or '—'} | {t.allowed()} | {t.scope} | {applies} "
                      f"| {_cell(t.what)}{where} | {_cell(t.cost)} | {_cell(t.measured)} |")
     return "\n".join(lines) + "\n"
 
@@ -930,6 +1083,22 @@ def profile_table() -> str:
     return "\n".join(lines) + "\n"
 
 
+def switches_table() -> str:
+    """The section "Switches" of docs/tuning.md: every switch and every add-on with its status and the reason."""
+    import addons  # noqa: PLC0415
+    head = ["| {} | Default | Status | Why |", "|---|---|---|---|"]
+    lines = ["### Settings", "", head[0].format("Setting"), head[1]]
+    lines += [f"| `{k}` | `{t.default}` | {t.status} | {_cell(t.why)} |" for k, t in REGISTRY.items() if t.status]
+    lines += ["", "### Switches that are an env variable only", "",
+              "| Variable | Default | What it switches | Status | Why |", "|---|---|---|---|---|"]
+    lines += [f"| `{s.env}` | {s.default if ' ' in s.default or s.default == 'unset' else f'`{s.default}`'} | {_cell(s.what)} "
+              f"| {s.status} | {_cell(s.why)} |" for s in ENV_SWITCHES]
+    lines += ["", "### Add-ons (`ki addon on` / `ki addon off`)", "", head[0].format("Add-on"), head[1]]
+    lines += [f"| `{n}` | off | {st} | {_cell(why)} |" for n, (st, why) in addons.statuses().items()]
+    lines += ["", "### Without a switch", "", *(f"- {why}" for _name, why in NO_SWITCH)]
+    return "\n".join(lines) + "\n"
+
+
 def _replace(text: str, name: str, block: str) -> str:
     pat = re.compile(rf"(<!-- {name}-table:start[^>]*-->\n)(.*?)(<!-- {name}-table:end -->)", re.S)
     if not pat.search(text):
@@ -942,6 +1111,8 @@ def write_doc(path: str) -> bool:
     with open(path, encoding="utf-8") as f:
         text = f.read()
     new = _replace(_replace(text, "settings", doc_table()), "profiles", profile_table())
+    if "<!-- switches-table:start" in new:
+        new = _replace(new, "switches", switches_table())
     if new == text:
         return False
     with open(path, "w", encoding="utf-8") as f:
@@ -953,8 +1124,7 @@ def main(argv: list[str]) -> int:
     cmd, rest = (argv[0], argv[1:]) if argv else ("show", [])
     if cmd == "show" and len(rest) <= 1:
         sys.stdout.write(show(rest[0] if rest else None))
-        bad = problems()
-        for e in bad:
+        for e in problems() + server_problems():
             print(f"warning: {e}", file=sys.stderr)
         return 0
     if cmd == "get" and 1 <= len(rest) <= 2:
@@ -964,7 +1134,7 @@ def main(argv: list[str]) -> int:
         print(shown(REGISTRY[rest[0]], value(rest[0], rest[1] if len(rest) > 1 else None)))
         return 0
     if cmd == "check" and not rest:
-        bad = problems()
+        bad = problems() + server_problems()
         for e in bad:
             print(f"error: {e}", file=sys.stderr)
         return 1 if bad else 0
@@ -986,7 +1156,7 @@ def main(argv: list[str]) -> int:
             print("updated" if write_doc(rest[1]) else "up to date", rest[1])
             return 0
         if not rest:
-            sys.stdout.write(doc_table() + "\n" + profile_table())
+            sys.stdout.write(doc_table() + "\n" + switches_table() + "\n" + profile_table())
             return 0
     if cmd == "measure":
         os.execv(sys.executable, [sys.executable, os.path.join(HERE, "tune_eval.py"), *rest])

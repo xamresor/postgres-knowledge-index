@@ -2032,7 +2032,7 @@ def _plugin_instructions() -> str:
     """The phrases the active plugins add to the instructions (bin/plugins.py INSTRUCTIONS)."""
     try:
         import plugins
-        return "".join(str(m.INSTRUCTIONS) for m in plugins.hooks("INSTRUCTIONS"))
+        return _without_off("".join(str(m.INSTRUCTIONS) for m in plugins.hooks("INSTRUCTIONS")))
     except Exception:  # noqa: BLE001 — a broken plugin never takes the core down
         return ""
 
@@ -2058,6 +2058,12 @@ def _plugin_answer(part: str, args: dict, allowed: set[str] | None, out: str) ->
     return out
 
 
+def _without_off(text: str) -> str:
+    """The phrases of an instructions text (`what -> tool (...); `) without those of the tools that are switched off."""
+    return "".join(p for p in re.split(r"(?<=; )", text)
+                   if not any(switched_off(n) for n in re.findall(r"-> (\w+)", p)))
+
+
 def _docs_grep_on() -> bool:
     import docs_grep as _dg  # noqa: PLC0415
     return _dg.enabled()
@@ -2076,29 +2082,39 @@ def instructions(projects: list[str] | None = None) -> str:
 
 def _exact_text_hint() -> str:
     """The words for exact text: `grep`, or the older pair of tools when it is off."""
+    callers = "" if switched_off("graph_affected") else " (not for callers: graph_affected)"
     if tool_on("grep"):
         what = ("an exact string, field name, config key, SQL or error text, or every file or document that mentions X"
                 if tool_on("code_grep") else "every document that mentions X, as a complete list")
-        return f"{what} -> grep (not for callers: graph_affected); "
-    return (("an exact string, field name, config key, SQL or error text -> code_grep (not for callers: "
-             "graph_affected); " if addons.on("code-grep") else "")
+        return f"{what} -> grep{callers}; "
+    return ((f"an exact string, field name, config key, SQL or error text -> code_grep{callers}; "
+             if addons.on("code-grep") else "")
             + ("every document that mentions X, as a complete list -> docs_grep; " if _docs_grep_on() else ""))
 
 
 def _code_instructions(lead: str, seen: str) -> str:
     """The text for code: `lead` says what the server holds, `seen` which projects the caller sees."""
-    return (
-        lead + seen +
-        "First look at an unknown project -> repo_map. Which tool: an endpoint and who calls it -> contracts_search (fast, the best first step); "
+    ways = [text for name, text in (("graph_routes", "graph_routes (several ways, with the routes they cross)"),
+                                    ("graph_path", "graph_path (one shortest)")) if not switched_off(name)]
+    hints = _without_off(
+        "an endpoint and who calls it -> contracts_search (fast, the best first step); "
         "one symbol and its neighbours -> graph_explain; what breaks if X changes -> graph_affected; "
         + ("several independent lookups -> batch; " if addons.on("tool-multicall") else "")
         + ("a lookup that needs the answer of another, or a filter over a long answer -> run_code "
-           "(a small program calling ki(tool, args)); " if addons.on("code-mode") else "") +
-        "how A reaches B -> graph_routes (several ways, with the routes they cross) or graph_path (one shortest); "
+           "(a small program calling ki(tool, args)); " if addons.on("code-mode") else "")
+        + (f"how A reaches B -> {' or '.join(ways)}; " if ways else "")
         + _plugin_instructions() +
         "a diff or a pull request to review -> review_context (pass the git diff); "
-        + _exact_text_hint() +
-        "a free question -> search (domain docs, code or both). "
+        + _exact_text_hint())
+    # `search` ends the list; with it off the last phrase ends it
+    if not switched_off("search"):
+        hints += "a free question -> search (domain docs, code or both). "
+    elif hints:
+        hints = hints.removesuffix("; ") + ". "
+    return (
+        lead + seen
+        + ("" if switched_off("repo_map") else "First look at an unknown project -> repo_map. ")
+        + (f"Which tool: {hints}" if hints else "") +
         "Trust tag after each edge: scip checked by a compiler index, ext from the syntax, inf matched by "
         "name and can be wrong, der derived by KI. in_domain only groups a symbol with its "
         "domain, it is not a dependency. The index is rebuilt after each deploy and can lag the "
@@ -2468,8 +2484,27 @@ def _local_code() -> bool:
     return bool(code_roots(sorted(PROJECTS)))
 
 
+def setting_off(tool: str, key: str) -> str | None:
+    """The answer to a call of `tool` while its own setting `key` (bin/tuning.py, onoff) is off, else None."""
+    if tuning.value(key) == "on":
+        return None
+    return (f"{tool}: switched off on this server. The owner switches it on with {tuning.REGISTRY[key].env}=on "
+            f"(setting `{key}`).")
+
+
+def switched_off(name: str) -> str | None:
+    """Why the owner of the server does not offer this tool (the answer to a call of it), else None: the setting
+    `tools_off`, or the setting that the tool's plugin names for it (SWITCH)."""
+    if name in tuning.tools_off():
+        return f"{name}: switched off on this server (KI_TOOLS_OFF, setting `tools_off`)."
+    key = (getattr(PLUGIN_TOOLS.get(name), "SWITCH", None) or {}).get(name)
+    return setting_off(name, key) if key in tuning.REGISTRY else None
+
+
 def tool_on(name: str) -> bool:
     import code_guard  # noqa: PLC0415
+    if switched_off(name):
+        return False
     if name in DISK_TOOLS and not code_guard.source_allowed():
         return False    # a user with no source code: the tools that print it are not offered
     if name in DISK_TOOLS:
@@ -2862,7 +2897,7 @@ def search_docs(args: dict, allowed: set[str] | None = None, paths: bool = True)
             note = f"[alias expansion: {q!r} -> {expanded!r}]\n\n"
             q = expanded
     head, out = _docs_scoped(args, q, allowed)
-    if args.get("refuse", True):
+    if args.get("refuse", tuning.value("docs_refuse") == "on"):
         # words_only: the answer comes from the vectors alone (a question in another language, or with
         # other words than its answer): a grade by shared words would turn every such answer away
         out = _judge(args, q, out, lambda extra: _docs_scoped({**args, **extra}, q, allowed)[1], allowed,
@@ -4422,6 +4457,8 @@ def _call_tool(name: str, args: dict, allowed: set[str] | None = None, caller: s
     if READ_ONLY.get() and writes(name):
         raise ToolError(f"{name}: this key only reads")
     _refresh_projects()
+    if (off := switched_off(name)):
+        raise ToolError(off)
     if name in TOOLS_BY_NAME and not tool_on(name):
         import code_guard  # noqa: PLC0415
         if name in DISK_TOOLS and not code_guard.source_allowed():

@@ -54,6 +54,7 @@ import ki_core
 import mcp_rpc
 import paths
 import pg
+import tuning
 import warm
 
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
@@ -431,6 +432,7 @@ def main(argv: list[str] | None = None) -> int:
           f"MCP: http://{args.bind}:{args.port}/mcp"
           + (f" · admin: http://{args.bind}:{args.port}/admin" if not args.token else ""),
           flush=True)
+    tuning.warn_server(lambda line: print(f"[ki-api] {line}", file=sys.stderr, flush=True))
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

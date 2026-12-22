@@ -272,6 +272,12 @@ def _how() -> str:
     return "by words" if ki_core.DOCS_MODE == "bm25" else "by meaning and by words"
 
 
+def _reads() -> bool:
+    """Does the server offer docs_get, so that a text may send the agent there? (setting `tools_off`)"""
+    import ki_core  # noqa: PLC0415
+    return ki_core.switched_off("docs_get") is None
+
+
 def search_description(original: str, projects) -> str:
     """The description of `search` for these projects: what it searches here, in its first words."""
     code, docs = split(projects)
@@ -279,7 +285,7 @@ def search_description(original: str, projects) -> str:
         return original        # a server with no projects listed: nothing to name
     if docs and not code:
         return (f"Search {documents_phrase(docs)} {_how()}: the best documents with their file and the "
-                "matching lines. Read one with docs_get.")
+                "matching lines." + (" Read one with docs_get." if _reads() else ""))
     # code is found by names and words, not by meaning: no claim about how for the code
     if docs:
         what = f"the code of project{'s' if len(code) > 1 else ''} {_names(code)} and {documents_phrase(docs)}"
@@ -300,14 +306,16 @@ def instructions(projects, code_text) -> str:
     if code:
         lead = (f"Code and documents: the code of project{'s' if len(code) > 1 else ''} {_names(code)}; "
                 f"{documents_phrase(docs)}. ")
-        read = _cheap_mixed(listed) if _cheap() else " Read a document from a search hit with docs_get."
+        read = _cheap_mixed(listed) if _cheap() else \
+            " Read a document from a search hit with docs_get." if _reads() else ""
         return code_text(lead, "") + read
     doc = documents_phrase(docs)
     if _cheap():
         return _cheap_text(doc[4:] if doc.startswith("the ") else doc, listed)
     hints = [declared(n)[1].replace("by meaning and by words", _how()) for n in ordered(listed) if declared(n)[1]]
-    return (f"Search over {doc[4:] if doc.startswith('the ') else doc}. Which tool: " + "; ".join(hints) + ". "
-            "A hit is a lead: read its lines with docs_get before you rely on them.")
+    return (f"Search over {doc[4:] if doc.startswith('the ') else doc}. "
+            + ("Which tool: " + "; ".join(hints) + ". " if hints else "")
+            + ("A hit is a lead: read its lines with docs_get before you rely on them." if _reads() else ""))
 
 
 def _cheap() -> bool:
@@ -324,9 +332,12 @@ def _cheap_mixed(listed: set[str]) -> str:
     names search and the exact search already."""
     import ki_core  # noqa: PLC0415
     first = [n for n in ordered(listed) if (getattr(ki_core.PLUGIN_TOOLS.get(n), "CHEAP", None) or {}).get(n)][:1]
-    path = first + [n for n in ("grep", "docs_grep") if n in listed][:1] + ["search"]
+    path = first + [n for n in ("grep", "docs_grep") if n in listed][:1] + [n for n in ("search",) if n in listed]
+    if not path:
+        return ""
     short = "" if ki_core.docs_brief_listed() else " (`detail: false`)"
-    return f" Documents, cheapest first: {', '.join(path)}{short}, then docs_get only at a hit's name:line."
+    return f" Documents, cheapest first: {', '.join(path)}{short}" + (
+        ", then docs_get only at a hit's name:line." if _reads() else ".")
 
 
 def _cheap_text(doc: str, listed: set[str]) -> str:
@@ -346,7 +357,8 @@ def _cheap_text(doc: str, listed: set[str]) -> str:
         if name in ("grep", "docs_grep") and tuning.value("docs_check") == "on":
             phrases.append(f"does each of these documents say X -> {name} with `docs`")
     ask = "" if ki_core.docs_brief_listed() else "Ask for the short form (`detail: false`). "
-    return (f"Search over {doc}. Cheapest path first: " + "; ".join(phrases) + f". {ask}A line quoted with its "
+    path = "Cheapest path first: " + "; ".join(phrases) + ". " if phrases else ""
+    return (f"Search over {doc}. {path}{ask}A line quoted with its "
             "number, or a value marked `verified`, was read in the document text: do not read it again.")
 
 

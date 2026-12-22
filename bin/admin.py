@@ -1225,6 +1225,9 @@ def settings_page(base: str, csrf: str, note: str = "", bad: bool = False) -> by
     for name, what in addons.known().items():
         state = name in on
         notes = []
+        level, why = addons.status(name)
+        if level == "experimental":
+            notes.append(f"experimental: {why}")
         if name in plugins.installed() and _is_access(name):
             notes.append("an access plugin: switched only on the server (ki addon on|off), then a restart")
         elif addons.needs_restart(name):

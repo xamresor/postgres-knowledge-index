@@ -60,6 +60,15 @@ ADDONS = {
     "docs-cards": "docs_filter: an index card per document, filled once by your model from "
                   "cards/<project>.toml, filtered as a table (keeps quotes of the documents; Postgres)",
 }
+# How far each core add-on is proven, and the fact behind it (the criteria are in bin/tuning.py). A plugin, also a
+# shipped one, says it in its own plugin.py (STATUS, WHY).
+CORE_STATUS = {name: (level, why) for name, level, why in (
+    ("code-mode", "stable", "Since before 0.16.0; the sandbox got a memory limit in 0.21.0. Its effect on an agent is "
+                            "not measured."),
+    ("tool-multicall", "stable", "Since before 0.16.0; its own effect is not measured."),
+    ("code-grep", "stable", "An add-on since 0.16.0; the answers are lines of the code, nothing is ranked."),
+    ("docs-text", "stable", "An add-on since 0.16.0; it changes where the text is kept. Not measured."),
+)}
 TOOLS = {"run_code": "code-mode", "batch": "tool-multicall", "code_grep": "code-grep"}  # tool -> the add-on that brings it
 # A switch of these takes effect after a restart of the server: the warm graph worker gets fast-routes in
 # its environment when it starts. Plugins are loaded once per process (ki_core, the access plugin of ki-http).
@@ -121,6 +130,18 @@ def known() -> dict[str, str]:
     for name, path in plugins.installed().items():
         out.setdefault(name, f"plugin in {path}")
     return out
+
+
+def status(name: str) -> tuple[str, str]:
+    """(`stable` | `experimental`, why) of an add-on; ("", "") for a plugin that does not say it."""
+    import plugins
+    return CORE_STATUS.get(name) or plugins.status(plugins.source_folder(name))
+
+
+def statuses() -> dict[str, tuple[str, str]]:
+    """The status of every add-on of this repository, also of those that are not installed (docs/tuning.md)."""
+    import plugins
+    return {n: status(n) for n in dict.fromkeys([*ADDONS, *plugins.in_repository()])}
 
 
 def state_file() -> str:
@@ -270,13 +291,13 @@ if __name__ == "__main__":  # bin/ki calls this: addons.py list | on <name> | of
         import plugins
         st = license.status()
         for n, what in known().items():
-            tag = ""
+            tag = "  [experimental]" if status(n)[0] == "experimental" else ""
             if plugins.is_bsl(n):
                 why = license.refusal(n, switching_on=False)
                 if why:
-                    tag = "  [needs a license]"
+                    tag += "  [needs a license]"
                 elif st["state"] == "expired" and not st["personal"]:
-                    tag = "  [license expired]"
+                    tag += "  [license expired]"
             print(f"{n:<15} {'on ' if n in names else 'off'}  {what}{tag}")
         print(license.describe(st))
     elif cmd[0] in ("on", "off") and len(cmd) == 2 and cmd[1] in CORE:

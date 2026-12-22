@@ -18,6 +18,8 @@ import subprocess
 NAME = "api-breaking"
 BSL = True                    # paid add-on: needs a license or a personal-use declaration (bin/license.py)
 DESCRIPTION = "api_breaking: what a backend diff removes that a frontend still uses"
+STATUS = "stable"
+WHY = "Since before 0.16.0; the comparison has not changed. How many breaks it finds is not measured."
 KEY_RE = re.compile(r"""^[-+]\s*['"]([A-Za-z_][\w.]*)['"]\s*(?:=>|,|\])""")
 ROUTE_RE = re.compile(r"""^[-+].*Route::(get|post|put|patch|delete|match|any)\(\s*['"]([^'"]+)['"]""", re.I)
 API_FILE_RE = re.compile(r"(Http/Resources|Http/Requests|Http/Controllers|Models|Transformers|Serializer)")

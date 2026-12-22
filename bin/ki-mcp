@@ -70,6 +70,8 @@ def main() -> None:
     plugins.STDIO_PROTOCOL = True   # stdout is the MCP channel: no plugin prints there (audit SIEM stdout sink)
     from usage import Usage  # count local calls for the admin pages (ki-api /admin)
     ki_core.LOCAL_USAGE = Usage(os.path.join(ki_core.KI, "logs", "usage-local.json"))
+    import tuning
+    tuning.warn_server(lambda line: print(f"ki: {line}", file=sys.stderr, flush=True))
     serve(sys.stdin)
 
 

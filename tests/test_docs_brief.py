@@ -369,7 +369,7 @@ class Instructions(unittest.TestCase):
         plugin = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(plugin)
         tools = ["search", "docs_get", exact, "batch"] + (["docs_filter", "docs_scan"] if cards else [])
-        with mock.patch.dict(os.environ, {"KI_TOOLS_BY_CONTENT": "", **env}), \
+        with mock.patch.dict(os.environ, {"KI_TOOLS_BY_CONTENT": "", "KI_DOCS_SCAN": "on", **env}), \
                 mock.patch.object(ki_core, "PROJECTS", {"contracts": []}), \
                 mock.patch.object(ki_core, "_project_blocks", lambda cfg=None: [{"name": "contracts", "docs": "/x"}]), \
                 mock.patch.object(ki_core, "PLUGIN_TOOLS", {"docs_filter": plugin, "docs_scan": plugin}), \

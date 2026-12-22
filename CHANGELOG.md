@@ -12,6 +12,30 @@ The single source of truth for the current version is the `VERSION` file. It is 
 > plugin/cartridge manifest version). Those numbers and this repo's version are independent and will
 > diverge — don't sync them.
 
+## [0.23.2] — 2026-12-22
+
+Every part of the server has a switch, and every switch says how far it is proven.
+
+### Added
+- **`KI_DOCS_SCAN` (default `off`): offers `docs_scan`**, the pass of a small model over every candidate
+  document. Experimental: a pass cost 2.8 to 6.9 million tokens of the small model in one agent session of the
+  bench and took the session from 5 minutes to 12-24, and nobody has shown that it pays back. `docs_filter`
+  and the index cards work without it.
+- **`KI_TOOLS_OFF`: tools the server does not offer, by name** (`KI_TOOLS_OFF=batch,problems`). Not listed, a
+  call refused, not named in the instructions. `version` always stays.
+- `KI_OCR`, `KI_DOCS_REFUSE`, `KI_REBUILD_NOTE`, `KI_MCP_SKILLS` (all default `on`): switches for behaviours
+  that had none.
+- **Every switch and add-on says `stable` or `experimental`, and why**, with the number where there is one:
+  the section "Switches" in [tuning](docs/tuning.md), `ki settings show`, `ki addon list`, the Settings page.
+  A plugin says it with `STATUS` and `WHY`. A test fails when a tool, an add-on or a behaviour has no switch
+  or no status. What guards access, rights and the audit trail has no off switch, on purpose.
+
+### Changed
+- **Upgrade note: `docs_scan` is off after the upgrade.** `KI_DOCS_SCAN=on` brings it back. Kept verdicts stay
+  in the database, and `docs_filter` answers as before. Switching it off also stops a pass that runs.
+- An on/off setting with an unknown word takes its default. Before, it meant on.
+- With `code_grep` or `docs_grep` in `KI_TOOLS_OFF`, `grep` searches only the other half.
+
 ## [0.23.1] — 2026-12-22
 
 An agent run over documents costs about a third of what it did, and `.xls` files are read correctly.

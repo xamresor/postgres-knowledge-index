@@ -13,6 +13,9 @@ NAME = "scip"
 BSL = True                    # paid add-on: needs a license or a personal-use declaration (bin/license.py)
 DESCRIPTION = ("ki update adds precise calls and references edges from SCIP indexes (needs a SCIP indexer "
                "or a ready index.scip)")
+STATUS = "stable"
+WHY = ("Since before 0.16.0. On one Laravel API 10 of 10 checked edges were real; `scip-php` still missed calls "
+       "to Eloquent model methods.")
 TOOLS: list = []
 HERE = os.path.dirname(os.path.abspath(__file__))
 

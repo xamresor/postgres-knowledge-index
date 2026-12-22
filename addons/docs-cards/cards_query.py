@@ -25,6 +25,13 @@ if HERE not in sys.path:
 import cards_build  # noqa: E402
 import cards_schema  # noqa: E402
 
+
+def _scan_on() -> bool:
+    """The setting `docs_scan`: while it is off no text here names the tool."""
+    import tuning  # noqa: PLC0415
+    return tuning.value("docs_scan") == "on"
+
+
 OPS = ("eq", "contains", "in", "gt", "gte", "lt", "lte", "exists", "missing")
 ORDER_OPS = {"gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
 MAX_CONDITIONS = 20
@@ -85,7 +92,7 @@ class _Compiler:
         if "topic" in node:
             name = str(node["topic"])
             if name not in self.topics:
-                raise FilterError(f"no topic named {name!r} in these projects (docs_scan makes one; known: "
+                raise FilterError(f"no topic named {name!r} in these projects ({'docs_scan makes one; ' if _scan_on() else ''}known: "
                                   f"{', '.join(sorted(self.topics)) or 'none'})")
             self.names.append(("topic", name))
             tver = " AND t.verified" if self.verified_only else ""
@@ -219,7 +226,8 @@ def overview(db, schemas: dict[str, cards_schema.Schema], coll_of: dict[str, str
             "LEFT JOIN doc_topic_docs t ON t.topic_id = p.id WHERE p.project = %s GROUP BY 1, 2, 3, 4 ORDER BY 1",
             (project,)).fetchall()
         if topics:
-            lines.append("Topics of docs_scan (filter: {\"topic\": name}):")
+            lines.append(("Topics of docs_scan" if _scan_on() else "Topics judged before")
+                         + " (filter: {\"topic\": name}):")
             for name, definition, item, value, cnt, ver in topics:
                 held = f"the cards hold it as `{item}{' = ' + value if value else ''}`" if item else counted(cnt, ver)
                 lines.append(f"  {name}: {definition} -- {held}")

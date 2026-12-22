@@ -67,9 +67,16 @@ def _plugins() -> list:
         return []
     out: list = []
     for name, mod in ki_core.PLUGIN_TOOLS.items():
-        if name in (getattr(mod, "TASKS", None) or ()) and mod not in out:
+        if name in (getattr(mod, "TASKS", None) or ()) and mod not in out and not ki_core.switched_off(name):
             out.append(mod)
     return out
+
+
+def _off() -> str | None:
+    """Why no tool here can be a task, when the owner switched the tools off that could; else None."""
+    said = [ki_core.switched_off(name) for name, mod in ki_core.PLUGIN_TOOLS.items()
+            if name in (getattr(mod, "TASKS", None) or ())]
+    return next(filter(None, said), None)
 
 
 def declared(params) -> bool:
@@ -123,6 +130,8 @@ def answer(msg, allowed: set[str] | None, who: str | None, handle) -> dict | Non
         return handle(msg)
     mods = _plugins()
     if not mods:
+        if method in METHODS and (off := _off()):
+            return _error(mid, -32601, f"no tasks here: {off}")
         return handle(msg)
     if method == "server/discover":
         out = handle(msg)

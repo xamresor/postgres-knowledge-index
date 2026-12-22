@@ -218,11 +218,12 @@ people who may read a repository on the host see its project in the KI ([the sha
 | `KI_OCR_LANGS` | `eng` | Tesseract languages for scans, in the order tried, e.g. `eng+lav+rus`. The order matters: put the language of the scans first; for Latvian scans `lav` alone kept the most letters with diacritics ([tuning](tuning.md)). Per project. |
 | `KI_OCR_MAX_PAGES` | `200` | OCR reads at most this many pages of a scanned PDF and says when it stopped early. Per project. |
 | `KI_OCR_JOBS` | `auto` | Pages of one scan read side by side; the text keeps the page order. `auto`: half the cores, at most 4. Memory at worst: jobs x `KI_EXTRACT_MAX_MEM_MB`. Per project. |
-| `KI_DOCS_NUMBER_TERMS` | `on` | Postgres mode: a number written with dots, dashes or slashes (`2021-43-01`, `4.1`) is also stored as one keyword term. A change is noticed by the next build, which writes the keyword terms again (nothing is embedded again). Per project. |
+| `KI_OCR` | `on` | `off`: the build reads no scan and no picture, and drops the text it read from them before. Text layers of PDF files are still read. Per project. |
+| `KI_DOCS_NUMBER_TERMS` | `on` | Experimental: Postgres mode: a number written with dots, dashes or slashes (`2021-43-01`, `4.1`) is also stored as one keyword term. A change is noticed by the next build, which writes the keyword terms again (nothing is embedded again). Per project. |
 | `KI_QMD_BACKEND` | asked once, then remembered | Embeddings: `llama` (on device), `none` (keywords only) or `other` (your own command). |
 | `KI_QMD_EMBED_CMD` | — | With `other`: the command that computes embeddings. |
 | `KI_REFRESH_WAIT_LOCK` | — | `ki-refresh` waits while your deploy holds this lock file. `ki-refresh` builds when a git HEAD, the config, `ki.hubs.txt`, the KI `VERSION` or a route table (`KI_ROUTES_DIR/*.json`, or a `routes` that names a `.json` file) changed, or when it never built; `ki-refresh --force` runs `KI_FORCE=1 ki update`. While a build runs (or the wait lock is held), `ki-refresh --force` starts nothing: it exits with code 75, writes `busy: ...` on stderr and one line in `logs/refresh.log`. A route table outside `KI_ROUTES_DIR` counts by its content hash (over 64 MB: size, inode and the mtime in nanoseconds). |
-| `KI_REFRESH_FOLDERS` | `on` | `ki-refresh` also builds when a `code` or `docs` folder that no git repository tracks changes: it compares the names, sizes and times of the files on each tick. `off`: only git HEADs and the other inputs count. Work in a git checkout counts once it is committed. |
+| `KI_REFRESH_FOLDERS` | `on` | Experimental: `ki-refresh` also builds when a `code` or `docs` folder that no git repository tracks changes: it compares the names, sizes and times of the files on each tick. `off`: only git HEADs and the other inputs count. Work in a git checkout counts once it is committed. |
 | `KI_REFRESH_ACK` | — | Set by the admin "Rebuild" button, not by you: the file into which `ki-refresh` writes its pid once it holds the build lock and starts the build. The button says "started" only after that line. |
 | — | `<data>/logs/update.lock` | Not a setting: the build lock. `ki build`, `ki update`, `ki graph`, `ki label`, `ki docs` and `ki-refresh` hold a `flock` on this file while they build, so only one build runs at a time. A second build stops at once with exit code 75 and `busy: ...` on stderr. The file stays after the build; test the lock (`flock -n <file> true` fails while a build runs), not the file. |
 | `KI_ROUTES` | — | How a Laravel app's routes are read. Unset or `static`: from its `routes/*.php` files; the build never runs the indexed app. Routes, resources, groups with prefix, middleware, name and controller, and the prefixes `RouteServiceProvider` or `bootstrap/app.php` give a file; not routes built in loops or from config. `artisan`: run `php artisan route:list --json` in the app folder, which finds those too. The app then runs as the KI's user, so use it only for code you trust; it gets an emptied environment (`PATH`, `HOME`, `LANG`, `TMPDIR`, `LOG_CHANNEL=null`: no `KI_*` variable, no database URL, no token), and when it fails the files are read. Before 0.21.0 `artisan` was the default. |
@@ -237,6 +238,7 @@ people who may read a repository on the host see its project in the KI ([the sha
 | `KI_DOCS_MODE` | `light` | Docs search: `light` (no reranker, ~650 MB RAM), `full` (LLM reranker, slow on a CPU), `bm25` (keywords, ~70 MB). |
 | `KI_CHUNKING` | `sections` | Postgres mode: how a document is cut into vectors at build time. `sections` = one chunk per section, with its heading path in front (about 300-400 tokens); `qmd` = qmd's 900-token chunks with an overlap. Cut from the files, so it works with the `docs-text` add-on off. Changing it takes a rebuild (`ki build`). |
 | `KI_DOCS_FUSION` | `sum` | Postgres mode: how keyword and vector results are joined. `sum` = one keyword list (BM25 summed over the question's words) plus the vector list, equal weights; `qmd` = qmd's way (a list per word, first one double, a bonus for a first place). |
+| `KI_DOCS_REFUSE` | `on` | Experimental: `search` says "not found" when the best document holds too few of the question's words ([tools](tools.md#when-search-finds-nothing-that-fits)). `off`: the nearest hits as they are. A call's `refuse` overrides it. |
 | `KI_DOCS_LEX_SPLIT` | `on` | A plain question in `lex` mode, and every question under `KI_DOCS_MODE=bm25`, is searched word by word and the scores are summed. `off`: one query that wants every word in the document. Quoted parts stay phrases; `-word` keeps the query as written. Both backends. Per project. |
 | `KI_DOCS_TIMEOUT` | `20` | Postgres mode: seconds one docs search may run in the database. Past it the answer says the search stopped and how to narrow it. `0` = no limit. Per project. |
 | `KI_DOCS_MAX_WORDS` | `32` | Postgres mode: the most different words one keyword query keeps; a question searched word by word keeps as many keyword lines. The shortest go first, and the answer names them. Per project. |
@@ -244,19 +246,21 @@ people who may read a repository on the host see its project in the KI ([the sha
 | `KI_DOCS_WHOLE_CHARS` | `8000` (or `settings.json`) | `docs_get` without a range gives a document of up to this many characters whole; a longer one as its headings and first lines. `0` = always whole; else at least 1,000. Per project. |
 | `KI_DOCS_READ_LINES` | `40` (or `settings.json`) | Lines `docs_get` reads from `line` when the call does not say `lines`. Per project. |
 | `KI_DOCS_PART_CHARS` | `4000` (or `settings.json`) | A section, or lines read from `line` without `lines`, stop at this many characters and say where the rest goes on. `0` = no budget; else at least 500. Per project. |
-| `KI_DOCS_HIT_SECTION` | `on` (or `settings.json`) | `on`: each docs hit of `search` names its line and the section around it (about 60 characters per hit). Per project. |
-| `KI_GREP` | `on` | The tool `grep`: one exact text search over code and documents. `off` lists `docs_grep` instead. |
-| `KI_DOCS_BRIEF` | `off` | Short answers of the document tools and of the code lines of `grep` (see [tools](tools.md)); a call's `detail` overrides it. Per project; the profile `contracts` sets it. |
-| `KI_DOCS_CHECK` | `on` | The argument `docs` of `grep`, `docs_grep` and `docs_filter`: many documents checked in one call. |
-| `KI_DOCS_INSTRUCTIONS` | `cheap` | The server's instructions put the cheapest path first on a documents server and add one sentence on a server with code and documents. `standard` = the text of 0.22. |
+| `KI_DOCS_HIT_SECTION` | `on` (or `settings.json`) | Experimental: `on`: each docs hit of `search` names its line and the section around it (about 60 characters per hit). Per project. |
+| `KI_REBUILD_NOTE` | `on` | Experimental: An answer over a project whose build settings changed since its last build starts with `[rebuild needed: ...]`. `off`: no note. |
+| `KI_GREP` | `on` | Experimental: The tool `grep`: one exact text search over code and documents. `off` lists `docs_grep` instead. |
+| `KI_TOOLS_OFF` | — | Tools this server does not offer, by name, comma-separated (`batch,problems`): not listed, not named in the instructions, and a call is refused. An unknown name is an error of `ki settings check` and a warning when a server starts. `version` cannot be switched off: it is how one checks which server answers. |
+| `KI_DOCS_BRIEF` | `off` | Experimental: Short answers of the document tools and of the code lines of `grep` (see [tools](tools.md)); a call's `detail` overrides it. Per project; the profile `contracts` sets it. |
+| `KI_DOCS_CHECK` | `on` | Experimental: The argument `docs` of `grep`, `docs_grep` and `docs_filter`: many documents checked in one call. |
+| `KI_DOCS_INSTRUCTIONS` | `cheap` | Experimental: The server's instructions put the cheapest path first on a documents server and add one sentence on a server with code and documents. `standard` = the text of 0.22. |
 | `KI_DOCS_GREP_LINE_CHARS` | `300` | Characters of one matching line that `grep` and `docs_grep` show (60-2000). Per project. |
 | `KI_TABLE_ROWS` | `5000` | Rows per sheet of an Excel, CSV or TSV file that go into the document's text: found by exact words, no vectors. `0` = only sheet names, column names and the number of rows; set it when tables hold personal data. Changing it takes effect with the next build. |
-| `KI_DOCS_GREP` | `on` | `off` stops offering the tool `docs_grep`. |
+| `KI_DOCS_GREP` | `on` | Experimental: `off` stops offering the tool `docs_grep`. |
 | `KI_DOCS_GREP_TIMEOUT` | `20` | Seconds one `docs_grep` call may take (1-600), also its SQL statement timeout. Documents not reached are listed as not searched. Per project. |
 | `KI_DOCS_GREP_LINES` | `5` | Matching lines shown per document with `lines: true` (1-100); the call's `limit` overrides it. Per project. |
-| `KI_DOCS_GREP_FOLD` | `on` | `docs_grep` ignores accents ('Riga' finds 'Rīga'); the call's `fold` overrides it. Per project. |
+| `KI_DOCS_GREP_FOLD` | `on` | Experimental: `docs_grep` ignores accents ('Riga' finds 'Rīga'); the call's `fold` overrides it. Per project. |
 | `KI_DOCS_GREP_CACHE_MB` | `64` | Megabytes of PDF and office text `docs_grep` keeps in memory between calls. `0` = none. |
-| `KI_TOOLS_BY_CONTENT` | `on` (or `settings.json`) | `on`: the instructions and the tool list follow what the caller's projects hold; a documents-only view is described as a search over its documents and lists no code tools. `off`: every tool and the code text, as before. |
+| `KI_TOOLS_BY_CONTENT` | `on` (or `settings.json`) | Experimental: `on`: the instructions and the tool list follow what the caller's projects hold; a documents-only view is described as a search over its documents and lists no code tools. `off`: every tool and the code text, as before. |
 | `KI_PAGE_CHARS` | `6000` | Characters per page of a long answer; a call can ask for 1,000-50,000 with `page_length`. |
 | `KI_CURSOR_TTL` | `600` | Seconds a long answer stays behind its cursor. |
 | `KI_CURSOR_MAX` | `500` | Answers kept behind cursors at once. |
@@ -306,6 +310,7 @@ people who may read a repository on the host see its project in the KI ([the sha
 | `KI_CARDS_ATTEMPTS` | `3` | `docs-cards` add-on: failed tries of one document (same content, same schema) before it is left alone. Per project. |
 | `KI_CARDS_TIMEOUT` | `300` | `docs-cards` add-on: seconds one model call may take. |
 | `KI_CARDS_QUOTE_WINDOW` | `3` | `docs-cards` add-on: lines around the stated line where a value's quote is looked for first. Per project. |
+| `KI_DOCS_SCAN` | `off` | Experimental: `docs-cards` add-on: `on` offers `docs_scan`, a pass of a small model over every candidate document for a topic the cards do not name. Off by default since 0.23.2: a pass costs 2.8 to 6.9 million small-model tokens in one agent session and 12 to 24 minutes against 5, and nobody has shown that it pays back. Off, `docs_filter` still answers from the verdicts kept before. The `KI_SCAN_*` settings act only when it is on. |
 | `KI_SCAN_MAX_CANDIDATES` | `400` | `docs-cards` add-on, `docs_scan`: candidate documents one topic keeps; the rest are named as not judged. |
 | `KI_SCAN_MAX_CALLS` | `400` | `docs-cards` add-on, `docs_scan`: model calls of one pass. |
 | `KI_SCAN_BUDGET` | `1500000` | `docs-cards` add-on, `docs_scan`: tokens (in and out) one pass may spend. `0` = no limit. |
@@ -314,9 +319,10 @@ people who may read a repository on the host see its project in the KI ([the sha
 | `KI_SCAN_VEC_K` | `300` | `docs-cards` add-on, `docs_scan`: nearest chunks per vector query: the width of the candidate search. `0` = no vector leg. |
 | `KI_SCAN_DOC_CHARS` | `10000` | `docs-cards` add-on, `docs_scan`: characters of passages one judging prompt holds. |
 | `KI_SCAN_WAIT` | `10` | `docs-cards` add-on, `docs_scan`: seconds a call waits for its pass before it answers with the progress, 0-1800. A limit of the client or of a proxy in front must be longer. |
-| `KI_SCAN_CARDS` | `on` | `docs-cards` add-on, `docs_scan`: answer a topic the index cards hold from the cards, after one small model call that compares the topic with the card schema. `off` = every new topic gets a pass. |
-| `KI_MCP_TASKS` | `on` | Long calls as MCP tasks, for clients that declare the tasks extension. Other clients see no difference. Postgres mode. |
-| `KI_HTTP_PROGRESS` | `off` | `ki-http`: a long call that waits more than 5 seconds is answered as an event stream with a progress line every 5 seconds, when the client accepts one. Not yet tried with a real client or proxy. |
+| `KI_SCAN_CARDS` | `on` | Experimental: `docs-cards` add-on, `docs_scan`: answer a topic the index cards hold from the cards, after one small model call that compares the topic with the card schema. `off` = every new topic gets a pass. |
+| `KI_MCP_SKILLS` | `on` | Experimental: The server offers its skills over MCP (`skills/list`, `skills/get`, resources). |
+| `KI_MCP_TASKS` | `on` | Experimental: Long calls as MCP tasks, for clients that declare the tasks extension. Other clients see no difference. Postgres mode. |
+| `KI_HTTP_PROGRESS` | `off` | Experimental: `ki-http`: a long call that waits more than 5 seconds is answered as an event stream with a progress line every 5 seconds, when the client accepts one. Not yet tried with a real client or proxy. |
 | `KI_DATADICT_DIR` | `<config>/datadict` | Folder of the data dictionary files, one `<project>.toml` each ([data dictionary](data-dictionary.md)). |
 | `KI_ADMINS` | `<data>/admins.txt` | Comma-separated user names allowed into `/admin` on the shared server, matched against the `uname`, `username`, `id` or `uid` of the permission webhook (never the display `name`). |
 | `KI_SCIP_PHP` | `scip-php` on the `PATH` | Command of the PHP SCIP indexer for the `scip` add-on. It runs in a filtered copy of the project's code under `<data>/.build-src/`, removed when it ends. |
@@ -428,4 +434,4 @@ a finite number is left out.
 |---|---|---|
 | `KI_URL` | — | The shared server's `/mcp` address for `ki-login`. |
 | `KI_API_TOKEN` | — | Token for the local HTTP API (`ki-api --token`). With a token, every request needs it, the dashboard files too, so the browser dashboard does not open: use it without a token on loopback, or through an SSH tunnel. |
-| `KI_READ_TOKEN` | — | A second token for `ki-api` that only reads: tools that write (`inbox_put`, and any plugin tool not marked `readOnlyHint`) are not listed and are refused, also inside `batch` and `run_code`. Needs `KI_API_TOKEN` and must differ from it. For a bot or a script that only asks. |
+| `KI_READ_TOKEN` | — | Experimental: A second token for `ki-api` that only reads: tools that write (`inbox_put`, and any plugin tool not marked `readOnlyHint`) are not listed and are refused, also inside `batch` and `run_code`. Needs `KI_API_TOKEN` and must differ from it. For a bot or a script that only asks. |

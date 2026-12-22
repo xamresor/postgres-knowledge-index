@@ -13,6 +13,9 @@ NAME = "datadict"
 BSL = True                    # paid add-on: needs a license or a personal-use declaration (bin/license.py)
 DESCRIPTION = ("data dictionary: the meaning of each table (term, grain, summable columns) from "
                "datadict/<project>.toml, in search, graph_explain and problems")
+STATUS = "experimental"
+WHY = ("The matching of names changed in 0.23.1 (letters of any script, accents). Its effect on answers is not "
+       "measured.")
 TOOLS: list = []
 INSTRUCTIONS = ("which table holds some data -> search (its data dictionary block names the table, grain and "
                 "the columns that may be summed); ")

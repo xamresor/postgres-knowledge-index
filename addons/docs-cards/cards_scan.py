@@ -79,6 +79,12 @@ def _int(name: str, default: int, low: int = 0, high: int | None = None) -> int:
     return min(high, v) if high is not None else v
 
 
+def enabled() -> bool:
+    """The setting `docs_scan`. Off: no pass starts, and a running one asks the model nothing more."""
+    import tuning  # noqa: PLC0415
+    return tuning.value("docs_scan") == "on"
+
+
 def max_candidates() -> int:
     """KI_SCAN_MAX_CANDIDATES: candidate documents one topic keeps (the best by how many searches found
     them, then by vector distance). Those past it are named in the answer as not judged."""
@@ -792,7 +798,9 @@ class Pass:
         queue = list(todo)
         while queue or running:
             while queue and len(running) < cfg["jobs"] and not reason:
-                if self.counts["calls"] >= cfg["max_calls"]:
+                if not enabled():
+                    reason = "docs_scan was switched off (KI_DOCS_SCAN)"
+                elif self.counts["calls"] >= cfg["max_calls"]:
                     reason = f"KI_SCAN_MAX_CALLS={cfg['max_calls']} model calls reached"
                 elif cfg["budget"] and self.counts["tokens_in"] + self.counts["tokens_out"] >= cfg["budget"]:
                     reason = f"KI_SCAN_BUDGET={cfg['budget']} tokens reached"

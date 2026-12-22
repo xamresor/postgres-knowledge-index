@@ -20,6 +20,8 @@ from collections import Counter
 NAME = "co-change"
 BSL = True                    # paid add-on: needs a license or a personal-use declaration (bin/license.py)
 DESCRIPTION = "files that change together, from git history (co_change, co_change_gaps)"
+STATUS = "stable"
+WHY = "Since before 0.16.0; the counting has not changed since 0.21.0. Its effect on answers is not measured."
 SINCE = "18.months"
 MAX_COMMITS = 4000
 MAX_FILES_PER_COMMIT = 30      # a mass rename or a formatter run says nothing about coupling

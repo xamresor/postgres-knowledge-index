@@ -85,6 +85,9 @@ for _name in [n for n in os.environ if n.startswith("KB_")]:
 
 NAME = "users"
 DESCRIPTION = "the KI's own users, rights and tokens, with the Users and My tokens pages"
+STATUS = "stable"
+WHY = ("Since before 0.16.0, single sign-on added since; unchanged since 0.21.0. It changes no answer, only who "
+       "may ask.")
 ACCESS = True   # answers the access webhooks (bin/plugins.py is_access reads this line)
 TOOLS: list = []
 TOKENS = True  # people hold tokens made here: the how-to page explains the header and "My tokens"

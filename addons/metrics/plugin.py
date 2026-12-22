@@ -11,6 +11,8 @@ import sys
 NAME = "metrics"
 BSL = True                    # paid add-on: needs a license or a personal-use declaration (bin/license.py)
 DESCRIPTION = "GET /metrics for Prometheus, Grafana or PMM"
+STATUS = "stable"
+WHY = "Since before 0.16.0, unchanged since 0.21.0. It changes no answer."
 TOOLS: list = []
 ROUTES = ["/metrics"]
 HERE = os.path.dirname(os.path.abspath(__file__))

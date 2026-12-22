@@ -78,6 +78,7 @@ import ki_core  # noqa: E402
 import mcp_rpc  # noqa: E402
 from usage import Usage  # noqa: E402,F401  (shared by every server; ki_http.Usage stays importable)
 import oauth  # noqa: E402
+import tuning  # noqa: E402
 import warm  # noqa: E402
 
 HOST = os.environ.get("KI_HTTP_HOST", "127.0.0.1")
@@ -484,6 +485,11 @@ USAGE_TOOL = {"name": "usage", "description": "How the KI is used: calls per too
               "inputSchema": {"type": "object", "properties": {}}}
 
 
+def _extra_tools() -> tuple:
+    """The tools of this server alone: `usage`, unless the setting `tools_off` names it."""
+    return () if ki_core.switched_off("usage") else (USAGE_TOOL,)
+
+
 # --------------------------------------------------------------------------- MCP
 
 _warm_lock = threading.Lock()
@@ -522,7 +528,7 @@ def handle_message(msg, ident: Identity) -> dict | None:
     # the whole message runs as this user: the tool list and every call (bin/code_guard.py)
     with code_guard.caller(ident.name, ident.source):
         return mcp_rpc.handle_message(msg, call=call, instructions=lambda: ki_core.instructions(sorted(ident.projects)),
-                                      extra_tools=(USAGE_TOOL,), extra_calls={USAGE_TOOL["name"]: usage},
+                                      extra_tools=_extra_tools(), extra_calls={t["name"]: usage for t in _extra_tools()},
                                       on_call=on_call, on_initialize=warm_docs,
                                       log=lambda m: log(f"{m} user={ident.name}"),
                                       provenance=lambda text, want, led: ki_core.provenance(text, ident.projects, want, led),
@@ -962,7 +968,7 @@ class Handler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _admin_tools() -> list[dict]:
-        return [*ki_core.tools(), USAGE_TOOL]
+        return [*ki_core.tools(), *_extra_tools()]
 
     def _admin_run_tool(self, base: str, session: dict, form: dict) -> None:
         """The Tools page: one tool call as the signed-in admin, through the same code as an MCP call
@@ -1645,6 +1651,7 @@ def main() -> int:
     srv = make_server(usage=usage, access=access or False)
     log(f"ki-http listening on {HOST}:{PORT}, permissions={PERMISSION_URL}, docs_mode={ki_core.DOCS_MODE}, "
         f"projects={','.join(ki_core.PROJECTS)}")
+    tuning.warn_server(log)
     warm_docs()
     try:
         srv.serve_forever()

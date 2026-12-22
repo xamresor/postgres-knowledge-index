@@ -245,10 +245,12 @@ def run(core, args: dict, allowed) -> str:
     names, _label, _ = core.scope_projects({**args, "project": args.get("project") or "all"}, allowed)
     has_code = bool(surface.split(names)[0])
     if where == "code" and not code_on:
-        raise core.ToolError("grep: this server shows no code text to you (no code on the server and the add-on "
+        raise core.ToolError(core.switched_off("code_grep") or
+                             "grep: this server shows no code text to you (no code on the server and the add-on "
                              "`code-grep` is off, or your access has no source code)")
     if where == "docs" and not docs_on:
-        raise core.ToolError("grep: the search over documents is off here (KI_DOCS_GREP)")
+        raise core.ToolError(core.switched_off("docs_grep") or
+                             "grep: the search over documents is off here (KI_DOCS_GREP)")
     head, parts, facts = "", [], []
     cut, raw = None, []
     scope = sorted(core.PROJECTS) if names is None else sorted(names)

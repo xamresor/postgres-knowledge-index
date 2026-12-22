@@ -65,7 +65,7 @@ class Scan(PgCase):
         self.log = os.path.join(self.tmp, "calls.log")
         env = {"KI_CARDS_DIR": self.cards, "KI_CARDS_CMD": FAKE, "FAKE_SCAN_LOG": self.log,
                "KI_ADDONS": ADDONS_ON, "KI_COLLECTION": "ki", "KI_SCAN_JOBS": "2", "KI_SCAN_VEC_K": "1",
-               "KI_SCAN_WAIT": "30", "KI_EMBED_URL": ""}
+               "KI_SCAN_WAIT": "30", "KI_EMBED_URL": "", "KI_DOCS_SCAN": "on"}
         p = mock.patch.dict(os.environ, env)
         p.start()
         self.addCleanup(p.stop)
@@ -374,6 +374,46 @@ class Scan(PgCase):
             self.scan(call=lambda pl: flt(pl, {"topic": "nothing_like_it"}))
         out = self.scan(call=lambda pl: pl.call("docs_filter", {"project": "acme"}, None, ki_core))
         self.assertIn("Topics of docs_scan", out)
+        with mock.patch.dict(os.environ, {"KI_DOCS_SCAN": "off"}):      # the filter goes on; no text names the tool
+            out = self.scan(call=lambda pl: pl.call("docs_filter", {"project": "acme"}, None, ki_core))
+            self.assertIn("Topics judged before (filter: ", out)
+            out += self.scan(call=lambda pl: flt(pl, {"topic": "most_favored_nation"}))
+            self.assertIn("alpha.md", out)
+            with self.assertRaises(ki_core.ToolError) as e:
+                self.scan(call=lambda pl: flt(pl, {"topic": "nothing_like_it"}))
+            self.assertNotIn("docs_scan", out + str(e.exception))
+
+    def test_the_setting_off_starts_nothing_and_keeps_what_was_judged(self):
+        self.assertIn("4 documents say yes", self.first())
+        kept = "SELECT count(*) FROM doc_topic_docs WHERE verdict = 'yes'"
+        before = self.db.execute(kept).fetchone()[0]
+        self.db.rollback()
+        self.calls()
+        with mock.patch.dict(os.environ, {"KI_DOCS_SCAN": "off"}):
+            for args in ({}, {"topic": "another topic", "definition": DEFINITION}, {"dry_run": True}, {"cancel": True}):
+                with self.assertRaisesRegex(ki_core.ToolError, "KI_DOCS_SCAN=on"):
+                    self.scan(**args)
+            self.assertEqual(self.calls(), [])                    # no model call, also not for the comparison
+            self.assertEqual(self.db.execute("SELECT count(*) FROM doc_scan_jobs").fetchone()[0], 1)
+            self.db.rollback()
+            pg_docs.sync_stage(self.db, self.stage, log=lambda *_: None)       # the next build keeps them too
+        self.assertEqual(self.db.execute(kept).fetchone()[0], before)
+        self.db.rollback()
+        self.assertIn("4 documents say yes", self.scan())
+        self.assertEqual(self.calls(), [])                        # on again: answered from what was kept
+
+    def test_the_setting_off_ends_a_running_pass(self):
+        with self.server(), mock.patch.dict(os.environ, {"FAKE_SCAN_SLEEP": "0.6", "KI_SCAN_JOBS": "1",
+                                                          "KI_SCAN_WAIT": "0"}):
+            self.assertIn("is running", self.first())
+            with mock.patch.dict(os.environ, {"KI_DOCS_SCAN": "off"}):
+                for t in list(cards_scan._THREADS.values()):
+                    t.join(60)
+        status, reason, counts = self.db.execute("SELECT status, stop_reason, counts FROM doc_scan_jobs").fetchone()
+        self.db.rollback()
+        self.assertEqual(status, "stopped")
+        self.assertIn("KI_DOCS_SCAN", reason)
+        self.assertLess(counts["judged"], counts["judge"])
 
     def test_switched_off_the_next_docs_sync_empties_the_topics(self):
         self.first()

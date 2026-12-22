@@ -4,7 +4,7 @@ A cheap model reads each document once and fills the fields and the checklist th
 file names (cards_schema.py), each value with its line and a verbatim quote, checked by script against
 the text (cards_build.py). The tool `docs_filter` then answers "every contract under English law with a
 source code escrow clause" as a complete list (cards_query.py). The tool `docs_scan` does the same for a
-topic no schema names: it finds candidates wide (vectors, regular expressions), has the model judge each
+topic no schema names (off by default: the setting `docs_scan`): it finds candidates wide (vectors, regular expressions), has the model judge each
 candidate document, and keeps the verdicts (cards_scan.py). Postgres only.
 
 The quotes are document text: the add-on is off by default, and `ki update` with it off empties its
@@ -19,8 +19,10 @@ import sys
 NAME = "docs-cards"
 BSL = True                    # paid add-on: needs a license or a personal-use declaration (bin/license.py)
 DESCRIPTION = ("docs_filter: documents by the fields and checklist of their index cards (a model fills one card "
-               "per document from cards/<project>.toml; Postgres); docs_scan: every document on a topic the "
-               "cards do not name, judged document by document by the model")
+               "per document from cards/<project>.toml; Postgres)")
+STATUS = "experimental"
+WHY = ("One corpus of contracts: on lists the card schema names it scored the same 0.97 as plain grep, so it "
+       "saved agent tokens and did not improve answers. It needs a model at build time.")
 INSTRUCTIONS = ("every document with some property (a party, a law, a date range, a kind of clause), as a "
                 "complete list -> docs_filter (first call without `where` shows what can be filtered); a kind of "
                 "clause the cards do not name -> docs_scan (a long pass: when it still runs, call again once); ")
@@ -34,6 +36,8 @@ CONTENT = {"docs_filter": (frozenset({"docs"}), "every document with a given fac
 CHEAP = {"docs_filter": "a fact or a kind of clause -> docs_filter first: the index cards hold it checked against the "
                         "text (without `where` it lists what they name)",
          "docs_scan": "only for a topic no card names -> docs_scan, one call a topic"}
+# the setting that offers a tool: a pass is costly, so docs_scan is off by default (bin/tuning.py)
+SWITCH = {"docs_scan": "docs_scan"}
 # tools whose call can take minutes: ki-mcp runs them beside its other calls
 LONG = ("docs_scan",)
 TASKS = ("docs_scan",)        # ... and can answer with an MCP task (bin/mcp_tasks.py): the pass outlives the call
@@ -118,6 +122,8 @@ def _mods():
 def call(name, args, allowed, core):
     if name not in ("docs_filter", "docs_scan"):
         raise ValueError(f"docs-cards has no tool {name}")
+    if name in SWITCH and (off := core.setting_off(name, SWITCH[name])):
+        raise core.ToolError(off)         # before any work: no pass, no comparison with the cards, no model
     import pg_backend
     if not pg_backend.on():
         raise core.ToolError(f"{name} works in Postgres mode only (KI_DATABASE_URL)")

@@ -12,6 +12,8 @@ import sys
 NAME = "audit"
 BSL = True                    # paid add-on: needs a license or a personal-use declaration (bin/license.py)
 DESCRIPTION = "/admin/audit: sign-ins, admin actions and every tool call with user and argument; SIEM export"
+STATUS = "stable"
+WHY = "Since before 0.16.0, the SIEM export since 0.19.0; unchanged since 0.21.0. It changes no answer."
 TOOLS: list = []
 TABS = [("Audit", "/audit", "admin", "Usage")]   # after the Usage tab
 HERE = os.path.dirname(os.path.abspath(__file__))

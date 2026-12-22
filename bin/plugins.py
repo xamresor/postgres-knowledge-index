@@ -10,6 +10,11 @@ A `plugin.py` defines:
 
   NAME = "co-change"                        # the add-on name (ki addon list/remove)
   DESCRIPTION = "…"                         # one line for `ki addon list`
+  STATUS = "experimental"                   # or "stable": how far it is proven (the criteria: bin/tuning.py), and
+  WHY = "…"                                 # the fact behind it, one line. Both plain strings: they are read from
+                                            # the source, without loading the plugin
+  SWITCH = {"tool": "setting"}              # tools that a setting of bin/tuning.py (onoff) switches: off, the tool
+                                            # is not offered and a call names the setting
   TOOLS = [{"name": …, "description": …, "inputSchema": {…}}]   # MCP tool schemas, as in ki_core
   def call(name, args, allowed, core) -> str     # answer one of its tools; `core` is ki_core
   LONG = ("tool",)                          # tools whose call can take minutes: ki-mcp answers other calls
@@ -115,6 +120,8 @@ core's, so a plugin returns plain text.
 """
 from __future__ import annotations
 
+import ast
+import glob
 import importlib.util
 import os
 import queue
@@ -235,6 +242,47 @@ def is_bsl(name: str) -> bool:
             return bool(_BSL_FLAG.search(f.read()))
     except (OSError, KeyError):
         return False
+
+
+def in_repository() -> dict[str, str]:
+    """name -> folder of every plugin that comes with KI: addons/ and contrib/, installed or not."""
+    root = os.path.dirname(shipped_root())
+    return {os.path.basename(os.path.dirname(p)): os.path.dirname(p)
+            for at in ("addons", "contrib") for p in sorted(glob.glob(os.path.join(root, at, "*", "plugin.py")))}
+
+
+def source_folder(name: str) -> str | None:
+    return installed().get(name) or in_repository().get(name)
+
+
+def status(path: str | None) -> tuple[str, str]:
+    """(STATUS, WHY) of the plugin in this folder, read from the source, not by loading it; "" where it says none."""
+    found = {}
+    try:
+        with open(os.path.join(path or "", "plugin.py"), encoding="utf-8") as f:
+            for node in ast.parse(f.read()).body:
+                if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) \
+                        and node.targets[0].id in ("STATUS", "WHY") and isinstance(node.value, ast.Constant):
+                    found[node.targets[0].id] = str(node.value.value)
+    except (OSError, SyntaxError, ValueError):
+        pass
+    return found.get("STATUS", ""), found.get("WHY", "")
+
+
+_TOOL_NAME = re.compile(r"""\{\s*["']name["']:\s*["'](\w+)["']""")
+
+
+def tool_names() -> set[str]:
+    """The tools of every add-on there is here, on or off, read from the source."""
+    import addons
+    out = set(addons.TOOLS)
+    for path in {**in_repository(), **installed()}.values():
+        try:
+            with open(os.path.join(path, "plugin.py"), encoding="utf-8") as f:
+                out |= set(_TOOL_NAME.findall(f.read()))
+        except OSError:
+            continue
+    return out
 
 
 _ACCESS_FLAG = re.compile(r"^ACCESS\s*=\s*(True|False)\s*(?:#.*)?$", re.M)

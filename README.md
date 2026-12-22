@@ -101,7 +101,7 @@ Off until you install them; an add-on that is off adds no tool, page or route.
 | `audit` | an Audit tab: sign-ins, admin actions, every tool call with user and argument (paid for company use) | the admin pages |
 | `scip` | precise edges from SCIP indexes (paid for company use) | a SCIP indexer or a ready `index.scip` |
 | `datadict` | the meaning of each table (paid for company use) | a `datadict/<project>.toml` file |
-| `docs-cards` | an index card per document, filled by your model from your schema: `docs_filter` lists every document with a given fact or clause, `docs_scan` judges every document on a topic the schema does not name (paid for company use) | Postgres, a card schema, a model |
+| `docs-cards` | Experimental: an index card per document, filled by your model from your schema: `docs_filter` lists every document with a given fact or clause. `docs_scan`, a pass over every document for other topics, is off by default (paid for company use) | Postgres, a card schema, a model |
 
 The first four are part of the AGPL core. The paid ones are free for personal use: see the License section.
 `ki addon list` shows what is on, `ki addon remove <name>` switches one off. The admin pages (`/admin`:
