@@ -202,14 +202,14 @@ Send the logs to your SIEM the way you collect any container log.
 Install [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2.x or 3.x, then:
 
 ```bash
-cosign verify ghcr.io/xamresor/postgres-knowledge-index:0.18.0 \
+cosign verify ghcr.io/xamresor/postgres-knowledge-index:0.21.0 \
   --certificate-identity-regexp '^https://github\.com/xamresor/postgres-knowledge-index/\.github/workflows/image\.yml@refs/(heads/main|tags/v[0-9.]+)$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 A good result lists the signature and says the claims were validated. For a release, pin the exact tag in the
 identity instead of the pattern, for example
-`--certificate-identity https://github.com/xamresor/postgres-knowledge-index/.github/workflows/image.yml@refs/tags/v0.18.0`.
+`--certificate-identity https://github.com/xamresor/postgres-knowledge-index/.github/workflows/image.yml@refs/tags/v0.21.0`.
 
 Run the verified image by its digest (`ghcr.io/xamresor/postgres-knowledge-index@sha256:...`), not by a tag:
 a tag can move.
@@ -217,7 +217,7 @@ a tag can move.
 The SBOM attestation, checked the same way:
 
 ```bash
-cosign verify-attestation --type spdxjson ghcr.io/xamresor/postgres-knowledge-index:0.18.0 \
+cosign verify-attestation --type spdxjson ghcr.io/xamresor/postgres-knowledge-index:0.21.0 \
   --certificate-identity-regexp '^https://github\.com/xamresor/postgres-knowledge-index/\.github/workflows/image\.yml@refs/(heads/main|tags/v[0-9.]+)$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   | jq -r '.payload' | base64 -d | jq '.predicate.packages | length'
@@ -226,8 +226,8 @@ cosign verify-attestation --type spdxjson ghcr.io/xamresor/postgres-knowledge-in
 The BuildKit SBOM and provenance:
 
 ```bash
-docker buildx imagetools inspect ghcr.io/xamresor/postgres-knowledge-index:0.18.0 --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/xamresor/postgres-knowledge-index:0.18.0 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/xamresor/postgres-knowledge-index:0.21.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/xamresor/postgres-knowledge-index:0.21.0 --format '{{ json .Provenance }}'
 ```
 
 Images built before signing was added to CI (0.18.0 and older) are not signed. The first signed image is the

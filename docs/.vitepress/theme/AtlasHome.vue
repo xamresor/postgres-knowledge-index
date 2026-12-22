@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { withBase } from 'vitepress'
+import AtlasFormats from './AtlasFormats.vue'
 import AtlasThreadsStage from './AtlasThreadsStage.vue'
 </script>
 
@@ -189,6 +190,8 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
         <a :href="withBase('/server#source-code-access')">How it works</a>.
       </p>
     </section>
+
+    <AtlasFormats />
 
     <section class="atlas-stack" aria-labelledby="atlas-stack-h">
       <h2 id="atlas-stack-h">How do I install it?</h2>
