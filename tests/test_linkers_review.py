@@ -14,7 +14,7 @@ import sys
 import tempfile
 import unittest
 
-from _kitest import BIN, load_script
+from _kitest import BIN, load_script, node, run, save_graph, write
 
 lh = load_script("link_http.py")
 enrich = load_script("enrich.py")
@@ -25,33 +25,9 @@ import graph as graph_io  # noqa: E402  (bin/ is on sys.path after _kitest)
 from lang import js_ts, markdown  # noqa: E402
 
 
-def write(path: str, text: str) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(text)
-
-
-def run(script: str, *args: str) -> str:
-    p = subprocess.run([sys.executable, os.path.join(BIN, script), *args],
-                       capture_output=True, text=True)
-    assert p.returncode == 0, p.stderr
-    return p.stdout
-
-
-def save_graph(path: str, nodes: list[dict], links: list[dict] | None = None) -> None:
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump({"directed": False, "multigraph": False, "graph": {},
-                   "nodes": nodes, "links": links or []}, fh)
-
-
 def load_links(path: str, relation: str) -> list[dict]:
     with open(path, encoding="utf-8") as fh:
         return [e for e in json.load(fh)["links"] if e.get("relation") == relation]
-
-
-def node(nid: str, label: str, repo: str, sf: str, line: int = 1, **kw) -> dict:
-    return {"id": nid, "label": label, "repo": repo, "source_file": sf,
-            "source_location": f"L{line}", **kw}
 
 
 API_NODES = [

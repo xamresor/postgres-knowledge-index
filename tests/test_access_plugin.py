@@ -2,7 +2,6 @@
 needs no separate webhook service. Covers the slot in the core (bin/plugins.py, bin/ki-http)."""
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import tempfile

@@ -145,7 +145,7 @@ class IndexParity(_Indexes):
         import access
         for is_open in (True, False):   # the setting `contracts` (all / own) is held fixed here
             with mock.patch.object(ki_core, "PROJECTS", projects), mock.patch.object(ki_core, "HOME_PROJECTS", []), \
-                    mock.patch.object(access, "contracts_open", lambda: is_open):
+                    mock.patch.object(access, "contracts_open", lambda is_open=is_open: is_open):
                 self._tools_same()
 
     def _tools_same(self):
@@ -190,6 +190,7 @@ class Publish(_Indexes):
         return ([n["id"] for n in view["nodes"]], pg_index.load("contracts"), pg_index.routes(self.db, "api"))
 
     def test_a_failed_publish_keeps_everything(self):
+        import pg
         import pg_publish
         routes = os.path.join(self.out, "routes.api.json")
         with open(routes, "w") as f:
@@ -205,7 +206,7 @@ class Publish(_Indexes):
         self.assertEqual(self.state(), before)
         # a graph that fails inside the transaction (one id twice): the indexes stay too
         self.write({k: [] for k in ROWS})
-        with self.assertRaises(Exception):
+        with self.assertRaises(pg.psycopg.errors.UniqueViolation):
             pg_publish.publish(self.db, graph=self.graph(["c", "c"]), out=self.out, routes={})
         self.db.rollback()
         self.assertEqual(self.state(), before)

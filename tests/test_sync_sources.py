@@ -21,18 +21,12 @@ import unittest
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from _kitest import BIN
+from _kitest import BIN, write
 
 import sync_sources
 
 HAS_GRAPHIFY = shutil.which("graphify") is not None
 TOKEN = "tok-Zq9-SECRET-4711"
-
-
-def write(path: str, text: str) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
 
 
 class FakeHost:

@@ -9,7 +9,14 @@ warned about in a log. A future "just let me demo it quickly" change would have 
 """
 from __future__ import annotations
 
+import contextlib
+import http.client
+import json
+import os
+import socket
+import threading
 import unittest
+from http.server import ThreadingHTTPServer
 from unittest import mock
 
 from _kitest import BIN  # noqa: F401  (puts bin/ on sys.path)
@@ -56,6 +63,7 @@ class StaticFileTest(unittest.TestCase):
     """The dashboard is served so its search can share an origin with /search — but only the dashboard."""
 
     def test_the_shell_is_served(self):
+        ki_api.paths.stage_web()                  # what `ki open` does: the shell goes next to the data
         self.assertEqual(ki_api.static_file("/web/app.js").name, "app.js")
 
     def test_paths_cannot_walk_out_of_their_root(self):
@@ -153,8 +161,112 @@ class BodyParsingTest(unittest.TestCase):
             ki_api._json_body(b"[1,2]")
 
 
-if __name__ == "__main__":
-    unittest.main()
+class CrossSitePosts(unittest.TestCase):
+    """A page of another site may send a POST to 127.0.0.1 from the browser of this machine. Without a token the
+    tool ran; the page cannot read the answer, but a tool that writes has written."""
+    INIT = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+
+    def setUp(self):
+        self.call = mock.patch.object(ki_core, "call_tool", return_value="OUT").start()
+        self.addCleanup(mock.patch.stopall)
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), ki_api.make_handler("127.0.0.1", None))
+        mock.patch.object(srv.RequestHandlerClass, "log_message", lambda *a: None).start()
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.port = srv.server_address[1]
+
+    def post(self, path: str, body: dict, **headers) -> int:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(conn.close)
+        conn.request("POST", path, json.dumps(body), {k.replace("_", "-"): v for k, v in headers.items()})
+        return conn.getresponse().status
+
+    BODIES = {"/call": {"name": "search", "arguments": {"q": "x"}}, "/search": {"q": "x"},
+              "/graph/explain": {"symbol": "x"}, "/mcp": INIT}
+
+    def test_another_site_is_refused_on_every_route(self):
+        for path, body in self.BODIES.items():
+            for origin in ("https://evil.example", "http://127.0.0.1.evil.example", "null", "http://[", ""):
+                for kind in ("text/plain", "application/json"):
+                    with self.subTest(path=path, origin=origin, kind=kind):
+                        self.assertEqual(self.post(path, body, Origin=origin, Content_Type=kind), 403)
+        for path in ("/admin/rebuild", "/nope"):
+            self.assertEqual(self.post(path, {}, Origin="https://evil.example"), 403)
+        self.call.assert_not_called()
+
+    def test_a_page_of_this_machine_sends_json(self):
+        for path, body in self.BODIES.items():
+            for origin in (f"http://127.0.0.1:{self.port}", "http://localhost:3000", "http://[::1]:8899"):
+                with self.subTest(path=path, origin=origin):
+                    self.assertEqual(self.post(path, body, Origin=origin, Content_Type="application/json"), 200)
+                    self.assertEqual(self.post(path, body, Origin=origin,
+                                               Content_Type="application/json; charset=utf-8"), 200)
+                    self.assertEqual(self.post(path, body, Origin=origin, Content_Type="text/plain"), 415)
+
+    def test_a_body_is_never_the_next_request(self):
+        hidden = b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n"
+        bad = b"POST /mcp HTTP/1.1\r\n%s\r\nContent-Length: %d"
+        for head, status, why in (
+                (b"GET /healthz HTTP/1.1\r\nConnection: keep-alive\r\nContent-Length: %d" % len(hidden), b"200", b"ok"),
+                (b"POST /mcp HTTP/1.1\r\nTransfer-Encoding: chunked", b"400", b"not with Transfer-Encoding"),
+                (bad % (b"no colon here", len(hidden)), b"400", b"malformed header"),
+                (bad % (b"Transfer-Encoding : chunked", len(hidden)), b"400", b"malformed header"),
+                (bad % (b"X: a\r\r", len(hidden)), b"400", b"malformed header")):
+            with self.subTest(head), socket.create_connection(("127.0.0.1", self.port), 10) as s:
+                s.sendall(head + b"\r\nHost: localhost\r\n\r\n" + hidden)
+                out = b""
+                with contextlib.suppress(ConnectionResetError):
+                    while chunk := s.recv(65536):       # until the server closes
+                        out += chunk
+                self.assertEqual(out.count(b"HTTP/1."), 1, out)
+                self.assertEqual(out.split()[1], status)
+                self.assertIn(why, out)
+
+    def test_a_client_without_an_origin_works_as_before(self):
+        for path, body in self.BODIES.items():       # `curl -d` says application/x-www-form-urlencoded
+            for headers in ({}, {"Content_Type": "application/x-www-form-urlencoded"}):
+                with self.subTest(path=path, headers=headers):
+                    self.assertEqual(self.post(path, body, **headers), 200)
+
+
+class OwnPageOnAPublicName(unittest.TestCase):
+    """Behind a proxy the server's own page has the public name as its Origin, and the request names the same
+    host. That is the same site, not another one: its POSTs go on to the token check."""
+
+    def test_the_same_host_is_the_same_site(self):
+        ok = ki_api.origin_allowed
+        self.assertTrue(ok("https://ki.example.org", "ki.example.org"))
+        self.assertTrue(ok("https://ki.example.org:8443", "ki.example.org:8443"))
+        self.assertTrue(ok("https://KI.example.org", "ki.example.org"))
+        self.assertTrue(ok(None, "ki.example.org"))
+        self.assertTrue(ok("http://localhost:3000", "127.0.0.1:8899"))
+
+    def test_another_host_is_another_site(self):
+        ok = ki_api.origin_allowed
+        for origin in ("https://evil.example", "https://ki.example.org.evil.example", "null", "http://[", ""):
+            with self.subTest(origin=origin):
+                self.assertFalse(ok(origin, "ki.example.org"))
+        self.assertFalse(ok("https://evil.example", None))
+        self.assertFalse(ok("https://evil.example", ""))
+
+
+class CallLimit(unittest.TestCase):
+    def test_mcp_and_the_tool_routes_share_the_limit_of_a_caller(self):
+        with mock.patch.dict(os.environ, {"KI_CALL_LIMIT": "2"}):
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), ki_api.make_handler("127.0.0.1", "secret"))
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        got = []
+        for path in ("/mcp", "/mcp/", "/mcp"):
+            c = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=20)
+            self.addCleanup(c.close)
+            c.request("POST", path, json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}),
+                      {"Authorization": "Bearer secret", "Content-Type": "application/json"})
+            r = c.getresponse()
+            got.append((r.status, r.getheader("Retry-After") is not None))
+        self.assertEqual(got, [(200, False), (200, False), (429, True)])
 
 
 class LocalMcpAndAdmin(unittest.TestCase):
@@ -191,3 +303,7 @@ class LocalMcpAndAdmin(unittest.TestCase):
 
     def test_admin_form_token_is_per_process_and_long(self):
         self.assertGreaterEqual(len(ki_api.CSRF), 24)
+
+
+if __name__ == "__main__":
+    unittest.main()

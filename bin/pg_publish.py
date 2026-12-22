@@ -11,7 +11,8 @@ reader sees the previous build or the new one, and a failed publish (a broken fi
 connection) leaves the previous build in place.
 
 A publish whose input signature (`--sig`, bin/ki's post-manifest) equals the last published one is
-skipped, so a build that found nothing changed costs one query.
+skipped, so a build that found nothing changed costs one query. The switch of the add-on code-grep is an
+input too: it decides whether the code text is in the database.
 
 CLI: pg_publish.py [--graph G] [--out DIR] [--routes P=FILE ...] [--repos P=DIR ...] [--sources FILE] [--sig S]
 """
@@ -44,7 +45,9 @@ def publish(db, graph: str | None = None, out: str | None = None, routes: dict[s
     import pg_graph
     import pg_index
     done: dict = {}
+    keep_code = addons.on("code-grep")
     if sig is not None:
+        sig = f"{sig} code-grep={'on' if keep_code else 'off'}"
         row = db.execute("SELECT value FROM meta WHERE key = 'publish_sig'").fetchone()
         db.rollback()
         if row and row[0] == sig:
@@ -68,7 +71,7 @@ def publish(db, graph: str | None = None, out: str | None = None, routes: dict[s
         if tables is not None:
             pg_index.publish_routes(db, tables)
             done["routes"] = sorted(tables)
-        if addons.on("code-grep"):
+        if keep_code:
             if repos is not None:
                 done["code"] = pg_code.publish(db, repos)
         else:   # add-on off: the server keeps no copy of the code text

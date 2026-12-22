@@ -34,7 +34,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "bin"))
 
 import docs_grade  # noqa: E402
 import ki_core  # noqa: E402
-import pg_docs  # noqa: E402
 import query_build  # noqa: E402
 import warm  # noqa: E402
 

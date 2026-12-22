@@ -29,7 +29,7 @@ CLI:
   pg_state.py log <builds|steps|refresh> <line> [--unless-last]   one line of build history
   pg_state.py heads get | heads set (stdin)        the inputs of the last build (bin/ki-refresh)
 Exit codes: 0 done, 1 nothing there (heads get), 2 a bad argument, 3 the database is not available,
-4 the import ran before (see --again).
+4 the import ran before (see --again). A state file that cannot be read is 2: nothing is imported.
 """
 from __future__ import annotations
 import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
@@ -51,7 +51,6 @@ except ImportError:  # the file backend runs without it
     psycopg = None
 
 RETRY = 5.0          # seconds between two connect attempts while the database is down
-CONNECT_TIMEOUT = 5  # seconds a connect may take (libpq PGCONNECT_TIMEOUT, unless set already)
 POOL_IDLE = 8        # idle connections kept for the next request; more are closed
 HISTORY_KEEP = 60    # points of the index history, as logs/index-history.json
 LOG_KINDS = {"builds": "builds.log", "steps": "build-steps.log", "refresh": "refresh.log"}
@@ -67,13 +66,17 @@ class Unavailable(OSError):
     """The database cannot be reached or refused a statement. Never holds the connection string."""
 
 
+class Unreadable(ValueError):
+    """A state file of the data folder is there and cannot be read: the import stops."""
+
+
 class AlreadyImported(Exception):
     """The import of a data folder finished before (table `state_import`, migration 033)."""
 
 
 def enabled() -> bool:
     """True when the server state lives in Postgres: KI_DATABASE_URL is set."""
-    return bool(os.environ.get("KI_DATABASE_URL", "").strip())
+    return pg.configured()
 
 
 _local = threading.local()        # held: {(url, schema): (connection, depth)} of this thread's open sessions
@@ -108,7 +111,6 @@ def _short(e: BaseException) -> str:
 def _connect(key: tuple[str, str]):
     if time.monotonic() < _down["until"]:
         raise Unavailable(f"the database is not available: {_down['why']}")
-    os.environ.setdefault("PGCONNECT_TIMEOUT", str(CONNECT_TIMEOUT))
     try:
         db = pg.connect(key[0], key[1])
         db.autocommit = True
@@ -121,7 +123,8 @@ def _connect(key: tuple[str, str]):
 
 
 def _usable(db) -> bool:
-    return not db.closed and not db.broken and db.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+    """An idle connection that the server still holds open (pg.quiet)."""
+    return pg.quiet(db) and db.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
 
 
 def conn():
@@ -408,11 +411,16 @@ def import_files(data: str, config: str, out=sys.stdout, again: bool = False) ->
             done[f"logs/{name}"] = ", ".join(added)
 
         def read_json(path):
+            """The file, or None when there is none. One that cannot be read ends the import: skipped, its
+            users or tokens would be lost without a word, with the import marked as done."""
             try:
                 with open(path, encoding="utf-8") as f:
                     return json.load(f)
-            except (OSError, ValueError):
+            except FileNotFoundError:
                 return None
+            except (OSError, ValueError) as e:
+                raise Unreadable(f"{path} cannot be read ({_short(e)}); nothing was imported. Repair the file or "
+                                 "move it away, then run the import again") from None
 
         s = read_json(os.path.join(config, "settings.json"))
         if isinstance(s, dict):

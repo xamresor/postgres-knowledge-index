@@ -274,6 +274,42 @@ class ContractsByMeaning(unittest.TestCase):
         self.assertIn("inspection-certificates", out)
 
 
+class DocBridge(unittest.TestCase):
+    """KI_DOC_BRIDGE: how many documents a code search reads for names; 0 = no document is searched at all."""
+
+    def texts(self, bridge: int) -> tuple[list[str], list[dict]]:
+        from unittest import mock
+        import ki_core
+        asked = []
+
+        def search_docs(args, allowed, paths=True):
+            asked.append(args)
+            return "".join(f"qmd://ki-shop/{i}.md:1 #abc\n" for i in range(args["limit"]))
+        with mock.patch.object(ki_core, "DOC_BRIDGE", bridge), mock.patch.object(ki_core, "search_docs", search_docs), \
+                mock.patch.object(ki_core, "_doc_file", lambda coll, rel: f"/docs/{rel}"), \
+                mock.patch.object(ki_core, "_read_doc_state", lambda path, **_k: (f"text of {path}", None)):
+            return ki_core._doc_texts("refund", None), asked
+
+    def test_that_many_documents_are_read(self):
+        texts, asked = self.texts(2)
+        self.assertEqual(texts, ["text of /docs/0.md", "text of /docs/1.md"])
+        self.assertEqual([a["limit"] for a in asked], [2])
+
+    def test_zero_searches_no_document(self):
+        self.assertEqual(self.texts(0), ([], []))
+
+    def test_the_variable_sets_it(self):
+        import subprocess
+        import sys
+        for value, want in (("0", "0"), ("7", "7"), (None, "5")):
+            env = {k: v for k, v in os.environ.items() if k != "KI_DOC_BRIDGE"}
+            if value is not None:
+                env["KI_DOC_BRIDGE"] = value
+            out = subprocess.run([sys.executable, "-c", "import ki_core; print(ki_core.DOC_BRIDGE)"],
+                                 env={**env, "PYTHONPATH": BIN}, capture_output=True, text=True, timeout=60)
+            self.assertEqual(out.stdout.strip(), want, out.stderr)
+
+
 class BothHalves(unittest.TestCase):
     """search (both): when no document answers, the code half comes first."""
     def run_both(self, docs_answer):

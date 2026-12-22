@@ -466,7 +466,9 @@ def _explain_line(ex) -> str:
         vals = ex.get(key) or []
         return ", ".join(f"{_num(v):.4f}" for v in vals) if isinstance(vals, list) and vals else "none"
     rrf = ex.get("rrf") if isinstance(ex.get("rrf"), dict) else {}
-    return (f"Explain: fts=[{scores('ftsScores')}] vec=[{scores('vectorScores')}] "
+    # the keyword scores count the documents of the whole index: ki_core takes them out for a limited caller
+    fts = f"fts=[{scores('ftsScores')}] " if "ftsScores" in ex else ""
+    return (f"Explain: {fts}vec=[{scores('vectorScores')}] "
             f"rrf rank={rrf.get('rank', '?')} total={_num(rrf.get('totalScore')):.4f} "
             f"rerank={_num(ex.get('rerankScore')):.4f} blended={_num(ex.get('blendedScore')):.4f}")
 

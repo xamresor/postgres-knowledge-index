@@ -701,6 +701,7 @@ def _extensions(tree, name: str) -> set[str]:
 def find_indexes(name: str, root: str, repos_dir) -> list[tuple[str, str]]:
     """The index files of a project and where each came from: `cached` (the code did not change since
     the last run), `indexed` (a fresh run) or `ready` (a store file, or `index.scip` in the root).
+    The index an earlier run wrote is not `ready` when the run for the changed code fails.
     `repos_dir`: sources.json or a stage folder (bin/project_files.py), or a Tree."""
     import lang  # noqa: PLC0415
     import project_files  # noqa: PLC0415
@@ -742,6 +743,8 @@ def find_indexes(name: str, root: str, repos_dir) -> list[tuple[str, str]]:
         found.append((store, "indexed"))
     base = os.path.join(tree.data_dir, "scip")
     for path in [os.path.join(base, f"{name}.scip")] + sorted(glob.glob(os.path.join(glob.escape(base), f"{glob.escape(name)}.*.scip"))):
+        if path in keys and store_is_derived(path):
+            continue        # its indexer ran just now and failed: this is the index of an older state of the code
         if os.path.isfile(path) and all(path != p for p, _ in found):
             found.append((path, "ready"))
     if not found and root and os.path.isfile(os.path.join(root, "index.scip")):

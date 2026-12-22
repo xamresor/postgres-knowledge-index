@@ -25,6 +25,7 @@ import re
 
 MAX_TEXT = 1_000_000      # a pasted trace larger than this is cut
 MAX_FRAMES = 400
+MAX_LINE = 2000           # a line longer than this is cut: the patterns below backtrack, a match holds the GIL
 
 # Paths of libraries, not of the indexed code.
 LIB_PATH = re.compile(r"(^|/)(vendor|node_modules|site-packages|dist-packages|\.cargo/registry|go/pkg/mod|"
@@ -124,6 +125,15 @@ def _rust_func(func: str) -> tuple[str | None, str | None, str | None]:
     return "::".join(parts[:-1]) or None, cls, parts[-1]
 
 
+_INNER_SPACES = re.compile(r"(?<=\S)\s{2,}")
+
+
+def _lines(text: str) -> list[str]:
+    """The lines as the patterns get them: at most MAX_LINE characters, and a run of white space inside a line is
+    one space. Several patterns can split such a run in many ways: 2,000 spaces alone took seconds."""
+    return [_INNER_SPACES.sub(" ", line[:MAX_LINE]) for line in text.splitlines()]
+
+
 def parse(text: str) -> tuple[list[dict], str]:
     """Pasted error text -> (frames innermost first, the error line: type and message)."""
     text = str(text or "")[:MAX_TEXT]
@@ -141,7 +151,8 @@ def parse(text: str) -> tuple[list[dict], str]:
     pending: tuple[str, str] | None = None   # Go / Rust: the function line before its location line
     panic: dict | None = None      # Rust: where `panicked at` points, a frame unless the backtrace has it
     want_msg = False               # Rust 1.73+: the panic message is on the line after `panicked at`
-    for raw in text.splitlines():
+    lines = _lines(text)
+    for raw in lines:
         line = raw.rstrip()
         if not line.strip():
             continue
@@ -267,7 +278,7 @@ def parse(text: str) -> tuple[list[dict], str]:
         del frames[:-MAX_FRAMES]
         frames.reverse()
         # Python prints the error after the frames: the last line that looks like one
-        for raw in reversed(text.splitlines()):
+        for raw in reversed(lines):
             if raw.strip() and not raw.startswith(" ") and _ERROR_LINE.match(raw):
                 error = raw.strip()
                 break

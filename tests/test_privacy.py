@@ -217,6 +217,38 @@ class EraseAndExport(Base):
         self.assertEqual(len(privacy.export("bob")["tool_calls"]), 1)
         self.assertEqual(len(privacy.export("bob")["oauth_tokens"]), 1)
 
+    def test_admin_actions_that_name_the_account(self):
+        import privacy
+        u = self.usage()
+        now = time.time()
+        for i, (user, action, detail) in enumerate((
+                ("boss", "user save", "Bob.Smith"), ("?", "password set", "bob.smith"), ("boss", "user add", "bob.smithers"),
+                ("boss", "setting", "bob.smith"), ("bob.smith", "sign-in", ""))):
+            u.db.execute("INSERT INTO events (ts, user, action, detail) VALUES (?,?,?,?)", (now + i, user, action, detail))
+        data = privacy.export("bob.smith")
+        self.assertEqual([(e["action"], e["account"]) for e in data["admin_actions_on_account"]],
+                         [("user save", "Bob.Smith"), ("password set", "bob.smith")])
+        self.assertNotIn("boss", json.dumps(data))             # who did it is about the admin
+        n = privacy.erase("bob.smith")
+        self.assertEqual((n["audit_events"], n["names_in_admin_actions"]), (1, 2))
+        self.assertEqual(u.db.execute("SELECT user, action, detail FROM events ORDER BY ts").fetchall(),
+                         [("boss", "user save", "[erased]"), ("?", "password set", "[erased]"),
+                          ("boss", "user add", "bob.smithers"), ("boss", "setting", "bob.smith")])
+        self.assertEqual(privacy.export("bob.smith")["admin_actions_on_account"], [])
+
+    def test_every_action_that_names_an_account_is_known(self):
+        """The actions of the users plugin as its code writes them: a new one must join NAMED_ACTIONS."""
+        import re
+
+        import privacy
+        with open(os.path.join(BIN, "..", "contrib", "users", "plugin.py"), encoding="utf-8") as f:
+            text = f.read()
+        fixed = set(re.findall(r'audit(?:"\])?\("([^"]+)", name', text))
+        page = text[text.index("The Users tab."):text.index('req["audit"](f"user {action}"')]
+        words = set(re.findall(r'action == "(\w+)"', page)) | {
+            w for group in re.findall(r"action in \(([^)]*)\)", page) for w in re.findall(r'"(\w+)"', group)}
+        self.assertEqual(fixed | {f"user {w}" for w in words - {"hostsync"}}, set(privacy.NAMED_ACTIONS))
+
     def test_erase_needs_a_name(self):
         import privacy
         with self.assertRaises(ValueError):

@@ -47,10 +47,6 @@ DAY = 86400
 ALERT_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) user (\S+) ")
 
 
-def _pg() -> bool:
-    return bool(os.environ.get("KI_DATABASE_URL", "").strip())
-
-
 def _setting(key: str, default: int) -> int:
     try:
         import settings
@@ -161,7 +157,7 @@ def _rewrite_alerts(keep, errors: list | None = None) -> int:
         if errors is None:
             raise
         errors.append(f"cannot rewrite {path}: {type(e).__name__}: {e}"[:500])
-    if _pg():
+    if ki_env.pg_configured():
         gone = [0]
 
         def change(lines: list) -> list:
@@ -260,6 +256,22 @@ def _same(a: str, b: str) -> bool:
     return str(a or "").lower() == str(b or "").lower()
 
 
+# The admin actions of the users plugin whose `detail` is the name of an account (contrib/users/plugin.py). The event
+# belongs to the admin who did it, so an erase takes the name out and keeps the event. The name is cut to 80 there.
+NAMED_ACTIONS = ("password set", "password mail", "user add", "user reset", "user key", "user revoke", "user remove",
+                 "user save")
+ERASED = "[erased]"
+
+
+def _named(mark: str) -> str:
+    """The SQL condition of an event that names an account; its parameters are _named_args. `mark`: ? or %s."""
+    return f"action IN ({', '.join([mark] * len(NAMED_ACTIONS))}) AND lower(detail) = lower({mark})"
+
+
+def _named_args(user: str) -> tuple:
+    return (*NAMED_ACTIONS, user.strip()[:80])
+
+
 def _when(ts) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(ts)))
 
@@ -317,9 +329,10 @@ def export(user: str) -> dict:
     """Everything this server stores about one person, as JSON-ready data. Secrets (token hashes, sealed
     tokens, password hashes) are left out: they are no information about the person."""
     out: dict = {"user": user, "generated": _when(time.time()), "retention_days": retention_days(),
-                 "retention_args_days": args_days(), "tool_calls": [], "audit_events": [], "code_alerts": [],
+                 "retention_args_days": args_days(), "tool_calls": [], "audit_events": [],
+                 "admin_actions_on_account": [], "code_alerts": [],
                  "usage_totals_before_sqlite": [], "oauth_sign_ins": [], "oauth_tokens": [], "account": None}
-    if _pg():
+    if ki_env.pg_configured():
         import pg_state
         with pg_state.session() as db:
             for store, ts, tool, project, ok, seconds, arg in db.execute(
@@ -331,6 +344,11 @@ def export(user: str) -> dict:
                     'SELECT store, ts, action, detail FROM usage_events WHERE lower("user") = lower(%s) ORDER BY ts',
                     (user,)):
                 out["audit_events"].append({"store": store, "time": _when(ts), "action": action, "detail": detail})
+            for store, ts, action, detail in db.execute(
+                    f"SELECT store, ts, action, detail FROM usage_events WHERE {_named('%s')} ORDER BY ts",
+                    _named_args(user)):
+                out["admin_actions_on_account"].append({"store": store, "time": _when(ts), "action": action,
+                                                        "account": detail})
             for store, snap in db.execute("SELECT store, snapshot FROM usage_legacy"):
                 hit = {k: v for k, v in ((snap or {}).get("users") or {}).items() if _same(k, user)}
                 if hit:
@@ -387,6 +405,10 @@ def _export_store(path: str, user: str, out: dict) -> None:
             for ts, action, detail in db.execute(
                     "SELECT ts, action, detail FROM events WHERE user = ? COLLATE NOCASE ORDER BY ts", (user,)):
                 out["audit_events"].append({"store": store, "time": _when(ts), "action": action, "detail": detail})
+            for ts, action, detail in db.execute(
+                    f"SELECT ts, action, detail FROM events WHERE {_named('?')} ORDER BY ts", _named_args(user)):
+                out["admin_actions_on_account"].append({"store": store, "time": _when(ts), "action": action,
+                                                        "account": detail})
         if "legacy" in tables:
             for (raw,) in db.execute("SELECT snapshot FROM legacy"):
                 snap = json.loads(raw)
@@ -406,7 +428,7 @@ def _all_alerts() -> list[str]:
         pass
     except (OSError, ValueError) as e:
         raise ExportError(f"cannot read {alerts_file()}: {type(e).__name__}: {e}") from None
-    if _pg():
+    if ki_env.pg_configured():
         try:
             import pg_state
             stored = json.loads(pg_state.kv_get("code_alerts") or "[]")
@@ -452,10 +474,10 @@ def erase(user: str, account: bool = False) -> dict:
     still runs, and the counts say only what was deleted."""
     if not str(user or "").strip():
         raise ValueError("a user name is needed")
-    n = {"tool_calls": 0, "audit_events": 0, "code_alerts": 0, "usage_totals_before_sqlite": 0,
-         "oauth_sign_ins": 0, "oauth_tokens": 0, "imported_usage_files": 0, "account": 0}
+    n = {"tool_calls": 0, "audit_events": 0, "names_in_admin_actions": 0, "code_alerts": 0,
+         "usage_totals_before_sqlite": 0, "oauth_sign_ins": 0, "oauth_tokens": 0, "imported_usage_files": 0, "account": 0}
     errors: list[str] = []
-    if _pg():
+    if ki_env.pg_configured():
         try:
             _erase_pg(user, n)
         except Exception as e:  # noqa: BLE001 — one transaction: nothing of it was deleted; named, exit 1
@@ -482,12 +504,14 @@ def erase(user: str, account: bool = False) -> dict:
 def _erase_pg(user: str, n: dict) -> None:
     """Postgres: one transaction over every table; the counts go into `n` only after the commit."""
     import pg_state
-    got = {"tool_calls": 0, "audit_events": 0, "usage_totals_before_sqlite": 0, "oauth_tokens": 0,
-           "oauth_sign_ins": 0}
+    got = {"tool_calls": 0, "audit_events": 0, "names_in_admin_actions": 0, "usage_totals_before_sqlite": 0,
+           "oauth_tokens": 0, "oauth_sign_ins": 0}
     with pg_state.session() as db, db.transaction():
         got["tool_calls"] = db.execute('DELETE FROM usage_calls WHERE lower("user") = lower(%s)', (user,)).rowcount
         got["audit_events"] = db.execute('DELETE FROM usage_events WHERE lower("user") = lower(%s)',
                                          (user,)).rowcount
+        got["names_in_admin_actions"] = db.execute(
+            f"UPDATE usage_events SET detail = %s WHERE {_named('%s')}", (ERASED, *_named_args(user))).rowcount
         # FOR UPDATE: the retention of a server (bin/pg_usage.py) changes these rows too; it waits now
         for store, snap in db.execute("SELECT store, snapshot FROM usage_legacy FOR UPDATE").fetchall():
             users = (snap or {}).get("users") or {}
@@ -525,7 +549,7 @@ def _erase_store(path: str, user: str) -> dict:
     """One SQLite usage store, in one write transaction: the retention of a server (usage.Usage._prune) waits,
     and cannot write back a snapshot it read before this change. -> the counts. A database error rolls the
     store back and raises; a table an old store does not have is nothing to delete."""
-    got = {"tool_calls": 0, "audit_events": 0, "usage_totals_before_sqlite": 0}
+    got = {"tool_calls": 0, "audit_events": 0, "names_in_admin_actions": 0, "usage_totals_before_sqlite": 0}
     with contextlib.closing(sqlite3.connect(path, timeout=10, isolation_level=None)) as db:
         db.execute("PRAGMA busy_timeout=10000")
         db.execute("BEGIN IMMEDIATE")
@@ -535,6 +559,8 @@ def _erase_store(path: str, user: str) -> dict:
             if "events" in tables:
                 got["audit_events"] = db.execute("DELETE FROM events WHERE user = ? COLLATE NOCASE",
                                                  (user,)).rowcount
+                got["names_in_admin_actions"] = db.execute(
+                    f"UPDATE events SET detail = ? WHERE {_named('?')}", (ERASED, *_named_args(user))).rowcount
             if "legacy" in tables:
                 for rowid, raw in db.execute("SELECT rowid, snapshot FROM legacy").fetchall():
                     snap = json.loads(raw)
@@ -659,7 +685,7 @@ def main(argv: list[str]) -> int:
         print(summary())
     elif a.cmd == "prune":
         import usage
-        if _pg():   # every store of the database (a store is the name of its old file)
+        if ki_env.pg_configured():   # every store of the database (a store is the name of its old file)
             import pg_state
             with pg_state.session() as db:
                 names = [r[0] for r in db.execute("SELECT store FROM usage_calls UNION SELECT store FROM "
@@ -680,7 +706,7 @@ def main(argv: list[str]) -> int:
             return 1
         print(json.dumps(data, indent=2, ensure_ascii=False))
     else:
-        pid = None if _pg() else running_server()
+        pid = None if ki_env.pg_configured() else running_server()
         if pid is not None and not a.force:
             sys.stderr.write(f"error: ki-http runs on this data folder (pid {pid}). It keeps the OAuth tokens in "
                              "memory: the person could go on signing in, and its next save would write the tokens "

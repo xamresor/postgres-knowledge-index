@@ -13,7 +13,6 @@ import json
 import os
 import resource
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -21,7 +20,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from _kitest import BIN
+from _kitest import BIN, write
 
 import access
 import admin
@@ -34,12 +33,6 @@ import settings
 from parsers import office, pdf_ocr
 
 CAP = 512 * 2**20   # the address space of a repro subprocess
-
-
-def write(path: str, text: str) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(text)
 
 
 def capped() -> None:   # runs in a repro subprocess before it starts
@@ -321,9 +314,9 @@ class LostTransaction(unittest.TestCase):
         client = srv.register({"redirect_uris": ["http://127.0.0.1:5000/cb"]})
         txn = srv.start({"client_id": client["client_id"], "redirect_uri": "http://127.0.0.1:5000/cb",
                          "response_type": "code", "code_challenge": "x", "code_challenge_method": "S256"})
-        srv._finish(txn, "first-token")
+        srv._finish(txn, "first-token", "ann")
         with self.assertRaises(oauth.OAuthError):
-            srv._finish(txn, "second-token")
+            srv._finish(txn, "second-token", "ann")
         self.assertEqual(dropped, ["second-token"])
 
 

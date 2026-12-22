@@ -72,7 +72,7 @@ class DocsGetParts(unittest.TestCase):
         for p in (mock.patch.object(ki_core.pg_docs, "enabled", return_value=True),
                   mock.patch.object(ki_core.pg_docs, "conn"),
                   mock.patch.object(ki_core.pg_docs, "get",
-                                    side_effect=lambda db, spec, cwd=None: stored.format(name=spec.rsplit("/", 1)[-1])),
+                                    side_effect=lambda db, spec, cwd=None, may_read=None: stored.format(name=spec.rsplit("/", 1)[-1])),
                   mock.patch.object(ki_core, "_doc_file", side_effect=lambda coll, rel: files.get(rel))):
             p.start()
             self.addCleanup(p.stop)

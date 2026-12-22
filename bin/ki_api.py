@@ -36,6 +36,8 @@ machine. A knowledge index bound to the world without a token would be exactly t
 prevent — so binding off loopback without a token is refused at startup, not warned about in a log.
 For the same reason a tokenless server answers only requests addressed to a loopback name (the `Host`
 header): otherwise a website could point its own domain at 127.0.0.1 (DNS rebinding) and read it.
+And every POST with an `Origin` (a browser sends one, curl and MCP clients do not) must come from a page of a
+loopback name and, on the JSON routes, say `Content-Type: application/json`.
 """
 from __future__ import annotations
 import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
@@ -75,8 +77,9 @@ DATA_FILES = ("ki-manifest.js", "ki-status.js")
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, headers: dict | None = None):
         super().__init__(message)
+        self.headers = headers
         self.status = status
         self.message = message
 
@@ -172,240 +175,267 @@ def _json_body(raw: bytes) -> dict:
     return parsed
 
 
-def make_handler(host: str, token: str | None, read_token: str | None = None):
-    # With a token the server is open to other machines: one address that floods it waits. Without one it
-    # answers only this machine, and the person at it is not limited.
-    limit = admin.call_throttle() if token else None
+def origin_allowed(origin: str | None, host_header: str | None = None) -> bool:
+    """A browser names the page that sends a POST in `Origin`; every other client leaves it out. A page of another
+    site could otherwise call the tools of a local server that needs no token. A page of this machine may, and so
+    may the server's own page: its Origin names the host the request is addressed to (a public name behind a
+    proxy). Without a token host_allowed has already refused every Host that is not loopback."""
+    if origin is None:
+        return True
+    try:
+        name = (urllib.parse.urlsplit(origin).hostname or "").lower()
+        host = (urllib.parse.urlsplit("//" + (host_header or "")).hostname or "").lower()
+    except ValueError:
+        return False
+    return bool(name) and (name in LOOPBACK or name == host)
 
-    class Handler(BaseHTTPRequestHandler):
-        call_limit = limit
 
-        server_version = f"ki-api/{ki_core.VERSION}"
-        timeout = 60   # a silent connection closes: it does not hold a thread for ever
+# What a route asks of a request before it is answered (Handler._guard); each one includes the ones before it.
+OPEN, KEY, LIMITED = 0, 1, 2     # nothing more / the token / the token and the limit of calls per address
 
-        def _reply(self, status: int, payload: dict) -> None:
-            data = json.dumps(payload).encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
 
-        def _static(self, path: str) -> bool:
-            """Serve a dashboard file if `path` names one. Without a token loopback is the trust
-            boundary; with a token every file needs it, as the graph data is the index itself."""
-            target = static_file(path)
-            if target is None:
-                return False
-            data = target.read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", STATIC_TYPES[target.suffix] + "; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+class Handler(BaseHTTPRequestHandler):
+    """One request of the local API. `make_handler` sets the four attributes below on a subclass."""
+    host = "127.0.0.1"
+    token: str | None = None
+    read_token: str | None = None
+    call_limit = None
+
+    server_version = f"ki-api/{ki_core.VERSION}"
+    timeout = 60   # a silent connection closes: it does not hold a thread for ever
+
+    # --- answers ------------------------------------------------------------------------------------
+    def _send(self, status: int, body: bytes = b"", headers: dict | None = None) -> None:
+        self.send_response(status)
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _reply(self, status: int, payload, headers: dict | None = None) -> None:
+        self._send(status, json.dumps(payload).encode(),
+                   {"Content-Type": "application/json; charset=utf-8", **(headers or {})})
+
+    def _page(self, status: int, body: bytes) -> None:
+        self._send(status, body, {
+            "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
+                                       "form-action 'self'; frame-ancestors 'none'"})
+
+    # --- checks and the body ------------------------------------------------------------------------
+    def _guard(self, need: int) -> None:
+        """May this request go on? Raises ApiError when not. `need`: OPEN, KEY or LIMITED."""
+        if mcp_rpc.headers_malformed(self.headers):      # Host, Origin or a length may be among the lines not read
+            raise ApiError(400, mcp_rpc.MALFORMED)
+        if self.headers.get("Transfer-Encoding") is not None:   # _read_body would take the body for an empty one
+            raise ApiError(400, "send the body with a Content-Length, not with Transfer-Encoding")
+        if not host_allowed(self.token, self.headers.get("Host")):
+            raise ApiError(403, "not addressed to a loopback name; pass --token to serve others")
+        if self.command == "POST" and not origin_allowed(self.headers.get("Origin"), self.headers.get("Host")):
+            raise ApiError(403, "cross-site request: a page of another site may not call this server")
+        if need >= KEY and not self._may():
+            raise ApiError(401, "missing or invalid token")
+        wait = self.call_limit.hit(self.client_address[0]) if need >= LIMITED and self.call_limit else None
+        if wait is not None:
+            self.close_connection = True
+            raise ApiError(429, f"too many requests: try again in {wait} s", {"Retry-After": str(wait)})
+
+    def _may(self) -> bool:
+        """The full key, or the key that only reads: then ki_core refuses every tool that writes, for the
+        rest of this request."""
+        given = self.headers.get("Authorization")
+        if authorized(self.host, self.token, given):
             return True
-
-        def _page(self, status: int, body: bytes) -> None:
-            self.send_response(status)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
-                                                        "form-action 'self'; frame-ancestors 'none'")
-            self.end_headers()
-            self.wfile.write(body)
-
-        def _admin(self, method: str, path: str, query: dict | None = None) -> None:
-            """Local admin pages (part of the core): only without a token on loopback (the dashboard's own
-            trust)."""
-            if token or host not in LOOPBACK:
-                raise ApiError(404, f"no route for {method} {path}")
-            base = ""
-            if method == "POST":
-                origin = self.headers.get("Origin")
-                if origin and urllib.parse.urlsplit(origin).hostname not in LOOPBACK:
-                    raise ApiError(403, "cross-site form")
-                try:
-                    length = int(self.headers.get("Content-Length") or 0)
-                except ValueError:
-                    length = -1
-                if length < 0 or length > MAX_BODY:
-                    self.close_connection = True
-                    raise ApiError(413, f"body too large: {MAX_BODY} bytes at most")
-                form = {k: v[0] for k, v in urllib.parse.parse_qs(
-                    self.rfile.read(length).decode("utf-8", "replace") if length else "").items()}
-                if form.get("csrf") != CSRF:
-                    raise ApiError(403, "form expired: reload the page")
-                if path == "/admin/rebuild":
-                    if ki_core.LOCAL_USAGE is not None:
-                        ki_core.LOCAL_USAGE.event("local", "rebuild")
-                    self._page(200, admin.status_page(base, CSRF, admin.status(None), {"name": "local"},
-                                                      admin.rebuild()))
-                    return
-                if path in ("/admin/settings/addon", "/admin/settings/set"):
-                    status, note, done = admin.change_setting(form)
-                    if done:
-                        action = "setting" if path.endswith("/set") else \
-                            f"add-on {'on' if form.get('on') == '1' else 'off'}"
-                        sys.stderr.write(f"ki-api: admin: {action} {done} by local\n")
-                        if ki_core.LOCAL_USAGE is not None:
-                            ki_core.LOCAL_USAGE.event("local", action, done)
-                    self._page(status, admin.settings_page(base, CSRF, note, bad=status != 200))
-                    return
-                if path == "/admin/tools/run":       # one call as the local caller: every project
-                    status, ran, note = admin.run_tool(form, ki_core.tools(), mcp)
-                    if status == 200 and ki_core.LOCAL_USAGE is not None:
-                        ki_core.LOCAL_USAGE.event("local", "run tool", ran["tool"])
-                    self._page(status, admin.tools_page(base, CSRF, ki_core.tools(), ran, note))
-                    return
-                self.send_response(302)
-                self.send_header("Location", "/admin")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            if path == "/admin":
-                self._page(200, admin.status_page(base, CSRF, admin.status(None), {"name": "local"}))
-            elif path == "/admin/index":
-                self._page(200, admin.index_page(base, CSRF, ki_core.LOCAL_USAGE))
-            elif path == "/admin/usage":
-                self._page(200, admin.usage_page(base, CSRF, ki_core.LOCAL_USAGE, query))
-            elif path == "/admin/clients":
-                self._page(200, admin.clients_page(base, CSRF, {}, "Local mode: no browser sign-in."))
-            elif path == "/admin/settings":
-                self._page(200, admin.settings_page(base, CSRF))
-            elif path == "/admin/tools":
-                self._page(200, admin.tools_page(base, CSRF, ki_core.tools()))
-            elif (tab := next((t for t in admin.plugin_tabs() if path == f"/admin{t[1]}"
-                               or path.startswith(f"/admin{t[1]}/")), None)) is not None:
-                # a page of a plugin (bin/plugins.py; the paid add-on audit): read-only here, GET only
-                req = {"method": "GET", "path": path[len("/admin"):], "form": {}, "base": base, "csrf": CSRF,
-                       "user": "local", "admin": True, "now": time.time(), "query": query or {},
-                       "usage": ki_core.LOCAL_USAGE, "forget": lambda: None, "drop_sessions": lambda name: None,
-                       "audit": lambda action, detail="": None}
-                status, title, body = tab[4].page(req, ki_core)
-                self._page(int(status), admin.page(title, body, base, tab[0], CSRF))
-            else:
-                raise ApiError(404, f"no route for {method} {path}")
-
-        def _plugin_http(self, method: str, path: str) -> bool:
-            """A path that an active plugin answers (bin/plugins.py ROUTES). -> True when it answered."""
-            import plugins
-            mod = plugins.http_route(path)
-            if mod is None:
-                return False
-            req = {"method": method, "path": path, "ip": self.client_address[0], "headers": self.headers,
-                   "usage": ki_core.LOCAL_USAGE, "oauth": None}
-            out = mod.http(req, ki_core)
-            if out is None:
-                return False
-            status, headers, body = out
-            if isinstance(body, dict):
-                raise ApiError(int(status), str(body.get("error", "error")))
-            self.send_response(int(status))
-            for k, v in (headers or {}).items():
-                self.send_header(k, v)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+        if self.token and self.read_token and authorized(self.host, self.read_token, given):
+            ki_core.READ_ONLY.set(True)
             return True
+        return False
 
-        def _may(self) -> bool:
-            """The full key, or the key that only reads: then ki_core refuses every tool that writes, for the
-            rest of this request."""
-            given = self.headers.get("Authorization")
-            if authorized(host, token, given):
-                return True
-            if token and read_token and authorized(host, read_token, given):
-                ki_core.READ_ONLY.set(True)
-                return True
+    def _read_body(self) -> bytes:
+        """The request body, at most MAX_BODY bytes."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0 or length > MAX_BODY:
+            self.close_connection = True      # the unread body must not be read as a next request
+            raise ApiError(413, f"body too large: {MAX_BODY} bytes at most")
+        return self.rfile.read(length) if length else b""
+
+    def _read_json(self) -> bytes:
+        """The body of a JSON route. A request of a browser (it has an Origin) must say application/json: a form
+        or a plain-text POST needs no permission of this server. curl and scripts may leave the type out."""
+        if self.command == "POST" and self.headers.get("Origin") is not None \
+                and self.headers.get_content_type() != "application/json":
+            raise ApiError(415, "send the body as Content-Type: application/json")
+        return self._read_body()
+
+    # --- routes: each answers and gives True, or gives False: not mine, the next route is asked --------
+    def _probe(self, path: str, query: dict) -> bool:
+        """The probe of a load balancer or of Kubernetes: no token, no tool. /health keeps its token."""
+        self._reply(200, {"ok": True})
+        return True
+
+    def _home(self, path: str, query: dict) -> bool:
+        """A redirect, not the page itself: the shell's relative paths assume /web/."""
+        self._send(302, headers={"Location": "/web/index.html"})
+        return True
+
+    def _static(self, path: str, query: dict) -> bool:
+        """A dashboard file. Without a token loopback is the trust boundary; with a token every file needs it, as
+        the graph data is the index itself."""
+        target = static_file(path)
+        if target is None:
             return False
+        self._send(200, target.read_bytes(), {"Content-Type": STATIC_TYPES[target.suffix] + "; charset=utf-8"})
+        return True
 
-        def _handle(self, method: str) -> None:
-            ki_core.READ_ONLY.set(False)
-            parsed = urllib.parse.urlparse(self.path)
-            query = {k: v[0] for k, v in urllib.parse.parse_qs(parsed.query).items()}
-            try:
-                if not host_allowed(token, self.headers.get("Host")):
-                    raise ApiError(403, "not addressed to a loopback name; pass --token to serve others")
-                if method == "GET" and parsed.path == "/healthz":
-                    # The probe of a load balancer or of Kubernetes: no token, no tool. /health keeps its token.
-                    self._reply(200, {"ok": True})
-                    return
-                if method == "GET" and parsed.path in ("", "/"):
-                    # a redirect, not the page itself: the shell's relative paths assume /web/
-                    self.send_response(302)
-                    self.send_header("Location", "/web/index.html")
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return
-                if method == "GET" and static_file(parsed.path) is not None:
-                    # The graph data files are the index itself: with a token they need it like /search.
-                    if token and not self._may():
-                        raise ApiError(401, "missing or invalid token")
-                    if self._static(parsed.path):
+    def _plugin(self, path: str, query: dict) -> bool:
+        """A path that an active plugin answers (bin/plugins.py ROUTES; the paid add-on metrics)."""
+        import plugins
+        mod = plugins.http_route(path)
+        if mod is None:
+            return False
+        req = {"method": self.command, "path": path, "ip": self.client_address[0], "headers": self.headers,
+               "usage": ki_core.LOCAL_USAGE, "oauth": None}
+        out = mod.http(req, ki_core)
+        if out is None:
+            return False
+        status, headers, body = out
+        if isinstance(body, dict):
+            raise ApiError(int(status), str(body.get("error", "error")))
+        self._send(int(status), body, headers)
+        return True
+
+    def _admin(self, path: str, query: dict) -> bool:
+        """Local admin pages (part of the core): only without a token on loopback (the dashboard's own trust)."""
+        if self.token or self.host not in LOOPBACK:
+            raise ApiError(404, f"no route for {self.command} {path}")
+        if self.command == "POST":
+            self._admin_form(path)
+        else:
+            self._admin_page(path, query)
+        return True
+
+    def _mcp(self, path: str, query: dict) -> bool:
+        try:
+            msg = json.loads(self._read_json() or b"null")
+        except ValueError:
+            raise ApiError(400, "parse error") from None
+        status, answer = mcp_rpc.handle_payload(msg, mcp)
+        if answer is None:
+            self._send(status)
+        else:
+            self._reply(status, answer)
+        return True
+
+    def _api(self, path: str, query: dict) -> bool:
+        self._reply(200, dispatch(self.command, path, query, _json_body(self._read_json())))
+        return True
+
+    # --- the admin pages ----------------------------------------------------------------------------
+    def _admin_form(self, path: str) -> None:
+        form = {k: v[0] for k, v in urllib.parse.parse_qs(self._read_body().decode("utf-8", "replace")).items()}
+        if form.get("csrf") != CSRF:
+            raise ApiError(403, "form expired: reload the page")
+        if path == "/admin/rebuild":
+            _event("rebuild")
+            self._page(200, admin.status_page("", CSRF, admin.status(None), {"name": "local"}, admin.rebuild()))
+        elif path in ("/admin/settings/addon", "/admin/settings/set"):
+            status, note, done = admin.change_setting(form)
+            if done:
+                action = "setting" if path.endswith("/set") else f"add-on {'on' if form.get('on') == '1' else 'off'}"
+                sys.stderr.write(f"ki-api: admin: {action} {done} by local\n")
+                _event(action, done)
+            self._page(status, admin.settings_page("", CSRF, note, bad=status != 200))
+        elif path == "/admin/tools/run":       # one call as the local caller: every project
+            status, ran, note = admin.run_tool(form, ki_core.tools(), mcp)
+            if status == 200:
+                _event("run tool", ran["tool"])
+            self._page(status, admin.tools_page("", CSRF, ki_core.tools(), ran, note))
+        else:
+            self._send(302, headers={"Location": "/admin"})
+
+    def _admin_page(self, path: str, query: dict) -> None:
+        make = ADMIN_PAGES.get(path)
+        if make is not None:
+            self._page(200, make(query))
+            return
+        tab = next((t for t in admin.plugin_tabs() if path == f"/admin{t[1]}" or path.startswith(f"/admin{t[1]}/")), None)
+        if tab is None:
+            raise ApiError(404, f"no route for GET {path}")
+        # a page of a plugin (bin/plugins.py; the paid add-on audit): read-only here, GET only
+        req = {"method": "GET", "path": path[len("/admin"):], "form": {}, "base": "", "csrf": CSRF,
+               "user": "local", "admin": True, "now": time.time(), "query": query,
+               "usage": ki_core.LOCAL_USAGE, "forget": lambda: None, "drop_sessions": lambda name: None,
+               "audit": lambda action, detail="": None}
+        status, title, body = tab[4].page(req, ki_core)
+        self._page(int(status), admin.page(title, body, "", tab[0], CSRF))
+
+    # --- one request --------------------------------------------------------------------------------
+    def _handle(self) -> None:
+        ki_core.READ_ONLY.set(False)
+        url = urllib.parse.urlparse(self.path)
+        query = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+        clean = url.path.rstrip("/") or "/"
+        try:
+            self._guard(OPEN)
+            for method, matches, need, answer in ROUTE_TABLE:
+                if method in (None, self.command) and matches(url.path):
+                    self._guard(need)
+                    if answer(self, clean, query):
                         return
-                clean = parsed.path.rstrip("/") or "/"
-                if self._plugin_http(method, clean):   # a route of a plugin (the paid add-on metrics)
-                    return
-                if clean == "/admin" or clean.startswith("/admin/"):
-                    self._admin(method, clean, query)
-                    return
-                if not self._may():
-                    raise ApiError(401, "missing or invalid token")
-                wait = limit.hit(self.client_address[0]) if limit else None
-                if wait is not None:
-                    self.close_connection = True
-                    self.send_response(429)
-                    body = json.dumps({"error": f"too many requests: try again in {wait} s"}).encode()
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Retry-After", str(wait))
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-                    return
-                # 2026-12-17: a body limit, as ki-http has. Before, a request could send any amount and the
-                # server read all of it into memory.
-                try:
-                    length = int(self.headers.get("Content-Length") or 0)
-                except ValueError:
-                    length = -1
-                if length < 0 or length > MAX_BODY:
-                    self.close_connection = True      # the unread body must not be read as a next request
-                    raise ApiError(413, f"body too large: {MAX_BODY} bytes at most")
-                raw = self.rfile.read(length) if length else b""
-                if method == "POST" and clean == "/mcp":
-                    try:
-                        msg = json.loads(raw or b"null")
-                    except ValueError:
-                        raise ApiError(400, "parse error") from None
-                    status, answer = mcp_rpc.handle_payload(msg, mcp)
-                    if answer is None:
-                        self.send_response(status)
-                        self.send_header("Content-Length", "0")
-                        self.end_headers()
-                        return
-                    self._reply(status, answer)
-                    return
-                body = _json_body(raw)
-                self._reply(200, dispatch(method, clean, query, body))
-            except ki_core.ToolError as e:
-                self._reply(400, {"error": str(e)})
-            except ApiError as e:
-                self._reply(e.status, {"error": e.message})
-            except Exception as e:  # noqa: BLE001
-                self._reply(500, {"error": f"{type(e).__name__}: {e}"})
+        except ki_core.ToolError as e:
+            self._reply(400, {"error": str(e)})
+        except ApiError as e:
+            self._reply(e.status, {"error": e.message}, e.headers)
+        except Exception as e:  # noqa: BLE001
+            self._reply(500, {"error": f"{type(e).__name__}: {e}"})
 
-        def do_GET(self) -> None:  # noqa: N802
-            self._handle("GET")
+    def do_GET(self) -> None:  # noqa: N802
+        self._handle()
 
-        def do_POST(self) -> None:  # noqa: N802
-            self._handle("POST")
+    def do_POST(self) -> None:  # noqa: N802
+        self._handle()
 
-        def log_message(self, fmt: str, *args) -> None:
-            # One line per request on stderr; quiet enough for a foreground `make serve`.
-            print(f"[ki-api] {self.address_string()} {fmt % args}", flush=True)
+    def log_message(self, fmt: str, *args) -> None:
+        # One line per request on stderr; quiet enough for a foreground `make serve`.
+        print(f"[ki-api] {self.address_string()} {fmt % args}", flush=True)
 
-    return Handler
+
+def _event(action: str, detail: str = "") -> None:
+    if ki_core.LOCAL_USAGE is not None:
+        ki_core.LOCAL_USAGE.event("local", action, detail)
+
+
+ADMIN_PAGES = {
+    "/admin": lambda query: admin.status_page("", CSRF, admin.status(None), {"name": "local"}),
+    "/admin/index": lambda query: admin.index_page("", CSRF, ki_core.LOCAL_USAGE),
+    "/admin/usage": lambda query: admin.usage_page("", CSRF, ki_core.LOCAL_USAGE, query),
+    "/admin/clients": lambda query: admin.clients_page("", CSRF, {}, "Local mode: no browser sign-in."),
+    "/admin/settings": lambda query: admin.settings_page("", CSRF),
+    "/admin/tools": lambda query: admin.tools_page("", CSRF, ki_core.tools()),
+}
+
+# (method or None for any, does the path of the request match, what _guard asks, the answer), asked in this order.
+# The last one takes every path that is left: `dispatch` knows the tools' routes and says 404 to the rest.
+ROUTE_TABLE = (
+    ("GET", lambda path: path == "/healthz", OPEN, Handler._probe),
+    ("GET", lambda path: path in ("", "/"), OPEN, Handler._home),
+    ("GET", lambda path: static_file(path) is not None, KEY, Handler._static),
+    (None, lambda path: True, OPEN, Handler._plugin),
+    (None, lambda path: (path.rstrip("/") + "/").startswith("/admin/"), OPEN, Handler._admin),
+    ("POST", lambda path: path.rstrip("/") == "/mcp", LIMITED, Handler._mcp),
+    (None, lambda path: True, LIMITED, Handler._api),
+)
+
+
+def make_handler(host: str, token: str | None, read_token: str | None = None) -> type[Handler]:
+    """The handler of one server. With a token the server is open to other machines: one address that floods it
+    waits. Without one it answers only this machine, and the person at it is not limited."""
+    return type("Handler", (Handler,), {"host": host, "token": token, "read_token": read_token,
+                                        "call_limit": admin.call_throttle() if token else None})
 
 
 def main(argv: list[str] | None = None) -> int:

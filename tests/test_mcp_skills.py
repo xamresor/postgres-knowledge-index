@@ -10,6 +10,7 @@ import importlib.machinery
 import importlib.util
 import os
 import unittest
+from unittest import mock
 
 from _kitest import BIN
 
@@ -42,7 +43,9 @@ class SkillsOverMcp(unittest.TestCase):
         return [("http", rpc_http(method, params)), ("stdio", rpc_stdio(method, params))]
 
     def test_initialize_declares_resources_and_the_extension(self):
-        ki_mcp.ki_core.warm_qmd = lambda: None   # no embedding model in a unit test
+        warm = mock.patch.object(ki_mcp.ki_core, "warm_qmd", lambda: None)   # no embedding model in a unit test
+        warm.start()
+        self.addCleanup(warm.stop)
         for name, ans in self.both("initialize", {"protocolVersion": "2025-06-18"}):
             caps = ans["result"]["capabilities"]
             self.assertIn("tools", caps, name)

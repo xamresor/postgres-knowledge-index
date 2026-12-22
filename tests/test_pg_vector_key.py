@@ -1,19 +1,20 @@
 """KI_VECTOR_KEY: the secret rotation of the doc-search vectors (bin/vector_key.py, bin/pg_docs.py).
 
-Needs the Postgres of .env.pg (skipped without). Fake embeddings, a small corpus, one schema per case.
+Needs the Postgres of .env.pg (skipped without). Fake embeddings, a small corpus, one schema per case. The
+matrix itself is tests/test_vector_key.py; the ones here come from the cache (`cache_rotation`).
 """
 from __future__ import annotations
 
 import hashlib
 import math
-import random
 import os
+import random
 import shutil
 import tempfile
 import unittest
 from unittest import mock
 
-from _kitest import BIN  # noqa: F401  (puts bin/ on sys.path)
+from _kitest import cache_rotation
 
 import vector_key
 from test_pg_docs import FTS5, QUESTIONS, FakeEmbedder, write_corpus
@@ -26,7 +27,6 @@ except ImportError:
     READY = False
 
 KEY_A, KEY_B = "test-key-alpha", "test-key-beta"
-DIMS = vector_key.DIMS
 
 
 class Embedder(FakeEmbedder):
@@ -41,60 +41,6 @@ class Embedder(FakeEmbedder):
         return [x / n for x in v]
 
 
-class Matrix(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.home = tempfile.mkdtemp()
-        cls.env = mock.patch.dict(os.environ, {"KI_HOME": cls.home})
-        cls.env.start()
-        vector_key._CACHE.clear()
-        cls.q = vector_key.matrix(KEY_A)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.env.stop()
-        vector_key._CACHE.clear()
-        shutil.rmtree(cls.home, ignore_errors=True)
-
-    def test_orthogonal(self):
-        q = self.q
-        self.assertEqual((len(q), len(q[0])), (DIMS, DIMS))
-        for i in range(0, DIMS, 53):                  # Q Q^T = I on a sample of row pairs
-            for j in range(0, DIMS, 59):
-                d = sum(a * b for a, b in zip(q[i], q[j]))
-                self.assertAlmostEqual(d, 1.0 if i == j else 0.0, delta=1e-9)
-
-    def test_deterministic_and_keyed(self):
-        small = vector_key.build_matrix(KEY_A, 12)
-        self.assertEqual(small, vector_key.build_matrix(KEY_A, 12))
-        self.assertNotEqual(small, vector_key.build_matrix(KEY_B, 12))
-
-    def test_rotation_keeps_lengths_and_angles(self):
-        a, b = Embedder().vector("webhook retries"), Embedder().vector("private items after login")
-        ra, rb = vector_key.rotate(a, KEY_A), vector_key.rotate(b, KEY_A)
-        dot = lambda x, y: sum(p * r for p, r in zip(x, y))
-        self.assertAlmostEqual(dot(ra, ra), 1.0, places=9)
-        self.assertAlmostEqual(dot(ra, rb), dot(a, b), places=9)
-        self.assertNotEqual(ra, a)
-
-    def test_cache_file_is_private(self):
-        path = vector_key._cache_path(vector_key.fingerprint(KEY_A))
-        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
-        vector_key._CACHE.clear()
-        self.assertEqual(vector_key.matrix(KEY_A), self.q)      # read back from the file
-
-    def test_no_key_is_a_no_op(self):
-        with mock.patch.dict(os.environ):
-            os.environ.pop("KI_VECTOR_KEY", None)
-            v = [0.5] * DIMS
-            self.assertIs(vector_key.rotate(v), v)
-            self.assertEqual(vector_key.fingerprint(), "")
-
-    def test_fingerprint(self):
-        self.assertEqual(len(vector_key.fingerprint(KEY_A)), 16)
-        self.assertNotEqual(vector_key.fingerprint(KEY_A), vector_key.fingerprint(KEY_B))
-
-
 @unittest.skipUnless(READY and FTS5, "no database")
 class Search(unittest.TestCase):
     @classmethod
@@ -104,6 +50,8 @@ class Search(unittest.TestCase):
         cls.env.start()
         os.environ.pop("KI_VECTOR_KEY", None)
         vector_key._CACHE.clear()
+        for key in (KEY_A, KEY_B):
+            cache_rotation(key)
         cls.tmp = tempfile.mkdtemp()
         roots = write_corpus(os.path.join(cls.tmp, "docs"))
         cls.stage = os.path.join(cls.tmp, "stage")

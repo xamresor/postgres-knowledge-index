@@ -18,13 +18,16 @@ Where the text comes from (the core keeps no document text, CONTRIBUTING.md):
 A document with neither (a scan without stored text, a file that is not on this server) is counted apart,
 so the agent knows the list has holes.
 
-The pattern is ripgrep's syntax in both backends. Diacritics: `fold_diacritics` rewrites each letter of
-the pattern into the class of its accented forms (`a` -> `[aàáâãäåāăą]`, `ā` -> the same class), so
-"Riga" finds "Rīga" and "Rīga" finds "Riga", without touching the text. A letter written as a combining
-sequence (NFD) in the text is not folded.
+The pattern is ripgrep's syntax in both backends; without ripgrep it is rewritten for `grep -E` (`ere`), and
+what cannot be rewritten is refused with a message, never searched as something else.
+
+Diacritics: `fold_diacritics` rewrites each letter of the pattern into the class of its accented forms
+(`a` -> `[aàáâãäåāăą]`, `ā` -> the same class), so "Riga" finds "Rīga" and "Rīga" finds "Riga", without
+touching the text. A letter written as a combining sequence (NFD) in the text is not folded.
 """
 from __future__ import annotations
 
+import base64
 import inspect
 import json
 import os
@@ -210,13 +213,121 @@ def _cmd(pattern: str, ignore_case: bool) -> list[str]:
         if ignore_case:
             cmd.append("-i")
         return cmd
-    cmd = ["grep", "-EnHZa", "-e", pattern]
+    rx, ignore_case = ere(pattern, ignore_case)
+    cmd = ["grep", "-EnHZa", "-e", rx]
     if ignore_case:
         cmd.append("-i")
     return cmd
 
 
-def _env() -> dict:
+# What bin/pg_code.py leaves in a translated pattern -> `grep -E`: outside and inside [..].
+_ERE = {"d": "[[:digit:]]", "D": "[^[:digit:]]", "w": r"\w", "W": r"\W", "s": r"\s", "S": r"\S",
+        "y": r"\b", "Y": r"\B", "m": r"\<", "M": r"\>", "A": "^", "Z": "$"}
+_ERE_CLASS = {"d": "[:digit:]", "w": "[:alnum:]_", "s": "[:space:]"}
+_CONTROL = {"t": "\t", "r": "\r", "f": "\f", "v": "\v", "a": "\a"}
+_RANGE_MAX = 2000       # characters of one range that is written out
+_ERE_QUANT = re.compile(r"(?:[*+?]|\{\d+(?:,\d*)?\}|\{,\d+\})")
+
+
+def ere(pattern: str, ignore_case: bool) -> tuple[str, bool]:
+    """ripgrep's syntax for `grep -E` -> (pattern, ignore case). `grep -E` reads `\\d` as the letter d, `(?:` and
+    `+?` as something else again, and says nothing. bin/pg_code.py reads the pattern and refuses what has no
+    counterpart, as for the stored text; this rewrites its result. BadPattern for the rest."""
+    import pg_code  # noqa: PLC0415
+    by_hand = bool(ignore_case and pg_code._BY_HAND.search(pattern))
+    try:
+        p = pg_code.translate(pattern, fold=by_hand)
+    except pg_code.Unsupported as e:
+        raise BadPattern(str(e)) from None
+    ignore_case = ignore_case and not by_hand
+    if m := re.match(r"\(\?([a-z]+)\)", p):
+        if "x" in m.group(1):
+            raise BadPattern("the flag (?x) needs ripgrep on this server")
+        ignore_case, p = True, p[m.end():]
+    out, i = [], 0
+    while i < len(p):
+        c = p[i]
+        if c == "\\":
+            char, i = _ere_char(p, i)
+            out.append(_ERE[p[i - 1]] if char is None else _ere_literal(char))
+        elif c == "[":
+            text, i = _ere_class(p, i)
+            out.append(text)
+        elif p.startswith("(?:", i):
+            out.append("(")
+            i += 3
+        elif m := _ERE_QUANT.match(p, i):
+            out.append(m.group(0))
+            i = m.end() + (p[m.end():m.end() + 1] == "?")      # a lazy quantifier matches the same lines
+        elif c == "{":
+            raise BadPattern("a { that is not a repetition is written \\{")
+        else:
+            out.append(c)
+            i += 1
+    rx = "".join(out)
+    if len(rx.encode()) > 100_000:       # one argument of a program holds 128 KB
+        raise BadPattern("too many ranges of letters: this pattern needs ripgrep on this server")
+    return rx, ignore_case
+
+
+def _ere_char(p: str, i: int) -> tuple[str | None, int]:
+    """The escape at p[i] -> (the character it means, None for a class or a border; the next index)."""
+    c = p[i + 1]
+    if c in "uU":
+        end = i + (6 if c == "u" else 10)
+        code = int(p[i + 2:end], 16)
+        if code in (0, 10) or 0xD800 <= code < 0xE000:
+            raise BadPattern(f"the code point {code:x} cannot be searched")
+        return chr(code), end
+    return _CONTROL.get(c) or (None if c.isalnum() else c), i + 2
+
+
+def _ere_literal(c: str) -> str:
+    return "\\" + c if c in r".[{()*+?^$|" + "\\" else c
+
+
+def _ere_class(p: str, i: int) -> tuple[str, int]:
+    """The class at p[i]. In `grep -E` a backslash inside [..] is a plain character, so `]`, `[`, `^` and `-`
+    are written where they mean themselves: `]` first, `-` last, `^` not first."""
+    i += 1
+    negate = p[i] == "^"
+    i += negate
+    body, plain, first = [], set(), True
+    while first or p[i] != "]":
+        first = False
+        if m := re.match(r"\[:\^?[a-z]+:\]", p[i:]):
+            if "^" in m.group(0):
+                raise BadPattern(f"{m.group(0)} inside [..] is not supported")
+            body.append(m.group(0))
+            i += m.end()
+            continue
+        char, i = _ere_char(p, i) if p[i] == "\\" else (p[i], i + 1)
+        if char is None:
+            body.append(_ERE_CLASS[p[i - 1]])
+        elif p[i] == "-" and p[i + 1] != "]":
+            last, i = _ere_char(p, i + 1) if p[i + 1] == "\\" else (p[i + 1], i + 2)
+            if last is None or {char, last} & set("[]-"):
+                raise BadPattern("this range inside [..] is not supported: write its characters one by one")
+            if last.isascii():
+                body.append(f"{char}-{last}")
+                continue
+            # grep orders other letters by the locale: such a range is an error or matches nothing
+            letters = {chr(k) for k in range(ord(char), ord(last) + 1)}
+            if not 0 < len(letters) <= _RANGE_MAX:
+                raise BadPattern(f"the range {char}-{last} needs ripgrep on this server")
+            plain |= letters & set("[]^-")
+            body.append("".join(sorted(letters - set("[]^-"))))
+        elif char in "[]^-":
+            plain.add(char)
+        else:
+            body.append(char)
+    text = "".join(["]" if "]" in plain else "", *body, *(c for c in "[^-" if c in plain)])
+    if text.startswith("^") and not negate:
+        text = "-^" if "-" in plain else None
+    return (f"[{'^' if negate else ''}{text}]" if text else r"\^"), i + 1
+
+
+def grep_env() -> dict:
     env = dict(os.environ)
     env.setdefault("LC_ALL", "C.UTF-8")    # grep -E reads a class of letters by characters, not bytes
     return env
@@ -227,7 +338,7 @@ def check_pattern(pattern: str, ignore_case: bool) -> None:
     cmd = _cmd(pattern, ignore_case)
     try:
         p = subprocess.run([*cmd, "-"] if _rg() else cmd, input="", capture_output=True, text=True, timeout=10,
-                           env=_env())
+                           env=grep_env())
     except subprocess.TimeoutExpired:
         raise BadPattern("the pattern took too long to compile") from None
     if p.returncode not in (0, 1):
@@ -254,8 +365,11 @@ def _is_header(n: int, line: str) -> bool:
     return n <= _HEADER_LINES and bool(_HEADER.match(line))
 
 
-def _char_offset(text: str, byte_start: int) -> int:
-    return len(text.encode("utf-8")[:byte_start].decode("utf-8", "ignore"))
+def _line_bytes(lines: dict) -> bytes:
+    """The matching line of a ripgrep --json message: `text`, or base64 in `bytes` when it is not UTF-8."""
+    if "bytes" in lines:
+        return base64.b64decode(lines["bytes"])
+    return (lines.get("text") or "").encode("utf-8")
 
 
 def _parse_rg(out: str, chars: int = LINE_CHARS) -> tuple[dict[str, list], set[str]]:
@@ -272,9 +386,10 @@ def _parse_rg(out: str, chars: int = LINE_CHARS) -> tuple[dict[str, list], set[s
         if path is None:
             continue
         if kind == "match":
-            text = (data.get("lines") or {}).get("text") or ""
+            line = _line_bytes(data.get("lines") or {})
+            text = line.decode("utf-8", "replace")
             subs = data.get("submatches") or []
-            start = _char_offset(text, subs[0]["start"]) if subs else None
+            start = len(line[:subs[0]["start"]].decode("utf-8", "replace")) if subs else None
             n = int(data.get("line_number") or 0)
             if not _is_header(n, text):
                 found.setdefault(path, []).append((n, _snippet(text, start, chars)))
@@ -312,7 +427,7 @@ def _run(cmd: list[str], deadline: float, stdin: str | None = None) -> tuple[str
         return "", False
     try:
         p = subprocess.run(cmd, input=stdin, capture_output=True, text=True, errors="replace",
-                           timeout=left, env=_env(), stdin=None if stdin is not None else subprocess.DEVNULL)
+                           timeout=left, env=grep_env(), stdin=None if stdin is not None else subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return "", False
     return p.stdout, True

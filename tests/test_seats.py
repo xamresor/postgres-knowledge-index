@@ -188,7 +188,8 @@ class Layout(unittest.TestCase):
             self.assertNotIn("rustworkx", f.read())
         with open(os.path.join(BIN, "admin.py")) as f:
             self.assertNotIn("def audit_page", f.read())
-        for f_ in ("ki-http", "ki_api.py", "ki_core.py", "usage.py", "pg_usage.py", "warm.py", "ki"):
+        for f_ in ("ki-http", "ki_api.py", "ki_core.py", *sorted(f for f in os.listdir(BIN) if f.startswith("core_")), "usage.py",
+                   "pg_usage.py", "warm.py", "ki"):
             with open(os.path.join(BIN, f_)) as f:
                 src = f.read()
             for word in ('on("audit")', 'on("metrics")', 'on("datadict")', 'on("scip")', 'on("fast-routes")',

@@ -58,6 +58,7 @@ TOOLS = [
                     "Combine conditions with all / any / not. A card value is a lead: confirm it in the "
                     "document (docs_get) before you state it. The answer says how many documents have no "
                     "card yet; find those with search.",
+     "annotations": {"readOnlyHint": True},
      "inputSchema": {"type": "object", "properties": {
          "where": _FILTER,
          "show": {"type": "array", "items": {"type": "string"},

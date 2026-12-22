@@ -35,6 +35,7 @@ import sys
 import threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import code_guard  # noqa: E402
 import graph  # noqa: E402
 import paths  # noqa: E402
 
@@ -594,6 +595,15 @@ def _hide_ends(r: dict, visible: set[str]) -> dict:
     return {**r, "where": pat.sub(HIDDEN, where), "message": pat.sub(HIDDEN, message)}
 
 
+def _no_server_path(r: dict) -> dict:
+    """A row that names a folder by its path on the server, with `project:folder/path` in its place: a user of
+    the shared server does not learn the layout of its disk (as ki_core._doc_shown)."""
+    if r.get("kind") != "no-contracts-dir":
+        return r
+    root = os.path.dirname(str(r["where"]).rstrip("/"))
+    return {**r, "where": f"{r['project']}:{os.path.basename(root)}/{CONTRACT_DOCS_DIR}/"}
+
+
 def problems(project: str, allowed: set[str] | None, path: str | None = None,
              extra: list[dict] | None = None, visible: set[str] | None = None) -> str:
     """`extra`: rows an add-on finds at call time (the data dictionary), merged with the built index.
@@ -623,6 +633,8 @@ def problems(project: str, allowed: set[str] | None, path: str | None = None,
     for r in rows:
         k = f"{r['project']}/{r['kind']}"
         counts[k] = counts.get(k, 0) + 1
+    if code_guard.POLICY.get() is not None:
+        rows = [_no_server_path(r) for r in rows]
     head = "Problems: " + ", ".join(f"{k} {n}" for k, n in sorted(counts.items()))
     body = "\n".join(f"[{r['project']}] {r['kind']} {r['where']}\n    {r['message']}" for r in rows)
     return (head + "\n\n" + body)[:MAX_OUT]

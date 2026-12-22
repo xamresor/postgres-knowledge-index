@@ -21,6 +21,8 @@ import unittest
 
 from _kitest import BIN, HERE
 
+ROOT = os.path.dirname(HERE)
+
 PROBE = textwrap.dedent('''
     import json, os, subprocess, sys, types, unittest
     sys.path.insert(0, {here!r})
@@ -115,6 +117,48 @@ class Guard(unittest.TestCase):
         self.assertEqual(missing, [])
 
 
+class DataHome(unittest.TestCase):
+    """A checkout is its own data home unless KI_HOME says otherwise (bin/paths.py): without a home of their
+    own, tests wrote into the logs/ of the checkout, where a server may keep its own records."""
+
+    PROBE = f"import sys; sys.path.insert(0, {HERE!r}); import _kitest, paths; print(paths.data_home())"
+
+    def home(self, **env) -> str:
+        clean = {k: v for k, v in os.environ.items() if k not in ("KI_HOME", "KB_HOME", "KI_TEST_GUARD")}
+        p = subprocess.run([sys.executable, "-c", self.PROBE], env={**clean, **env}, capture_output=True,
+                           text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout.strip()
+
+    def test_a_test_process_gets_a_temporary_home_and_removes_it(self):
+        home = self.home()
+        self.assertNotEqual(os.path.realpath(home), os.path.realpath(ROOT))
+        self.assertTrue(os.path.basename(home).startswith("ki-test-home-"), home)
+        self.assertFalse(os.path.exists(home))
+
+    def test_the_home_of_the_shell_is_not_used(self):
+        self.assertNotEqual(self.home(KI_HOME="/srv/a-live-server"), "/srv/a-live-server")
+
+    def test_a_child_of_a_test_keeps_the_home_the_test_gave_it(self):
+        self.assertEqual(self.home(KI_HOME="/srv/given", KI_TEST_GUARD="1"), "/srv/given")
+
+    def test_the_audit_tests_write_nothing_into_the_checkout(self):
+        def logs() -> dict[str, tuple]:
+            found = {}
+            for d, _dirs, files in os.walk(os.path.join(ROOT, "logs")):
+                for name in files:
+                    st = os.stat(os.path.join(d, name))
+                    found[os.path.join(d, name)] = (st.st_mtime_ns, st.st_size)
+            return found
+        env = {k: v for k, v in os.environ.items() if k not in ("KI_HOME", "KB_HOME", "KI_TEST_GUARD")}
+        before = logs()
+        p = subprocess.run([sys.executable, "-m", "unittest", "test_admin.Admin.test_audit_records_sign_ins_and_actions",
+                            "test_admin.Admin.test_audit_off_records_nothing_and_has_no_page"],
+                           cwd=HERE, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stderr[-2000:])
+        self.assertEqual(logs(), before)
+
+
 class FreshCheckout(unittest.TestCase):
     """CI runs the suite in a fresh checkout: no built KI and no reference files in tests/real. With
     --fresh-checkout the tests that need them may run in no mode; every other skip still fails the run."""
@@ -135,6 +179,23 @@ class FreshCheckout(unittest.TestCase):
         self.assertEqual(len(self.run_all.fatal_never([("t", "no catdoc found")], fresh=True)), 1)
         with open(os.path.join(HERE, "..", ".github", "workflows", "tests.yml"), encoding="utf-8") as f:
             self.assertRegex(f.read(), r"apt-get install .*\bcatdoc\b")
+
+
+class DeadSchemas(unittest.TestCase):
+    """run_all.py drops the schemas of test processes that have ended, and nothing else.
+    (tests/test_pg_dead_schemas.py does it in the database.)"""
+
+    def test_only_a_test_schema_with_the_pid_of_an_ended_process(self):
+        sys.path.insert(0, HERE)
+        import run_all
+        ended = subprocess.Popen([sys.executable, "-c", ""])
+        ended.wait()                    # reaped: no process has this pid
+        dead, live = ended.pid, os.getpid()
+        self.assertEqual(run_all.dead_schemas([
+            f"ki_test_{dead}", f"ki_test_vk_plain_{dead}",                             # these two
+            f"ki_test_{live}", f"ki_test_vk_plain_{live}", "ki_test_1", "ki_test_probe", "ki_test_",
+            "ki", "kb", "public", f"ki_{dead}", f"ki_bench_{dead}", f"my_ki_test_{dead}", f"ki_test_a_{dead}_old",
+        ]), [f"ki_test_{dead}", f"ki_test_vk_plain_{dead}"])
 
 
 class SecondZone(unittest.TestCase):

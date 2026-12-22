@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from _kitest import BIN  # noqa: F401
+from _kitest import BIN, write  # noqa: F401
 
 import ki_core
 import project_map as pm
@@ -44,7 +44,7 @@ def graph():
 
 class Pages(unittest.TestCase):
     def setUp(self):
-        self.pages = dict(pm.pages(graph())["api"])
+        self.pages = dict(pm.pages(graph(), contracts=True)["api"])
         self.page = self.pages["inspection.md"]
 
     def test_page_per_domain_with_enough_symbols(self):
@@ -66,6 +66,34 @@ class Pages(unittest.TestCase):
         self.assertIn("certificate", words)
         self.assertIn("## Calls into other domains\n- Vehicle: Vehicle.find()", self.page)
 
+    def test_a_frontend_of_another_project_is_named_only_with_open_contracts(self):
+        page = dict(pm.pages(graph())["api"])["inspection.md"]
+        self.assertIn("inspection-certificates -> ObjectInspectionCertificateController@store\n", page)
+        self.assertNotIn("admin", page)
+
+    def test_a_shared_domain_gives_each_project_a_page_of_its_own(self):
+        g = graph()
+        for i in range(6):
+            g["nodes"][f"w{i}"] = n(f"w{i}", f"certificateForm{i}()", "function", f"src/form{i}.ts", 1, "web")
+            g["dom"][f"w{i}"] = "d1"
+        g["nodes"]["t2"] = n("t2", "ledger", "db_table", project="db")
+        g["nodes"]["d3"] = n("d3", "ApiVault", "domain", project="domain")
+        g["dom"]["t2"] = "d3"             # the domain of the table comes from a class of `api`
+        g["links"] += [("w0", "c1", "http_request"), ("w1", "s1", "calls"), ("w2", "t2", "sql")]
+        for contracts in (False, True):
+            with self.subTest(contracts=contracts):
+                by_project = {p: dict(ps) for p, ps in pm.pages(g, contracts).items()}
+                web, api = by_project["web"]["inspection.md"], by_project["api"]["inspection.md"]
+                self.assertIn("certificateForm0()", web)
+                self.assertNotIn("certificateForm1", api)
+                for inside in ("InspectionCertificateService", "InspectionCertificateStoreRequest", "app/M", "ApiVault",
+                               "inspection_certificates"):
+                    self.assertNotIn(inside, web)
+                self.assertEqual("- project api, over HTTP: ObjectInspectionCertificateController\n" in web, contracts)
+                self.assertEqual("- project web, over HTTP: certificateForm0()\n" in api, contracts)
+                if not contracts:
+                    self.assertNotIn("Controller", web)
+
     def test_names_with_other_letters(self):
         g = graph()
         g["nodes"]["d1"]["label"] = "Cenrādis un ēka"
@@ -82,6 +110,15 @@ class Pages(unittest.TestCase):
             self.assertEqual(report, ["[api] map: 1 domain pages"])
             self.assertTrue(os.path.isfile(os.path.join(out, "api", "inspection.md")))
             self.assertTrue(os.path.isfile(os.path.join(stage, "api", "ki-map", "inspection.md")))
+
+    def test_write_takes_the_old_pages_of_every_project_away(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out, stage = os.path.join(tmp, "map"), os.path.join(tmp, "stage")
+            for old in ("api/ki-map/gone.md", "web/ki-map/inspection.md", "web/README.md"):
+                write(os.path.join(stage, old), "# Old\n")
+            pm.write(out, pm.pages(graph()), stage)
+            left = {os.path.relpath(os.path.join(d, f), stage) for d, _, fs in os.walk(stage) for f in fs}
+            self.assertEqual(left, {"api/ki-map/inspection.md", "web/README.md"})
 
 
 class DocFiles(unittest.TestCase):

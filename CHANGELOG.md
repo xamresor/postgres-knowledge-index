@@ -14,8 +14,88 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+## [0.23.3] — 2026-12-23
+
+**After updating, run `ki update` (or `ki docs`) once.** The code map pages already in the index were built
+from the whole graph; they stay searchable, with names of other projects, until the documents are built again.
+Restart the bundled embedding server too: its fix is in the server itself.
+
+### Security
+
+- A caller limited to some projects saw, in `search` over code on Postgres, the neighbours and the source of
+  functions of projects outside its view. Code search now takes the caller's view; a hidden project shows only
+  as the far end of an HTTP contract, and only under `contracts: all`.
+- The code map showed symbols, routes and tables of other projects in the page of one project. It now has one
+  page per domain and project, with that project's members only.
+- `api_breaking` printed source lines without the source guard. It now obeys source access and the daily line
+  quota; `limit` is at most 50 lines per finding and 500 per answer.
+- A community with members outside the caller's view shows as `community <id>`, not under a name that can hold
+  a hidden project's folder.
+- `explain: true` gives a limited caller no raw keyword scores: they moved with documents it cannot see.
+- `docs_scan` makes its search wordings per project, so titles of one project no longer reach callers of
+  another. A failed embedding no longer shows the internal address.
+- A cursor ends when source access is taken away.
+- Code search and `problems` show users of a shared server `project:folder/path`, not paths of the server.
+- The refusal of `inbox_put` no longer names its project to a limited caller.
+- `ki-api` checks `Origin` on every POST, not only under `/admin`: a page of another site can no longer post to
+  a server on the same machine. The server's own page on its public name is allowed.
+- A long line in a pasted stack trace froze the server for half a minute (`triage_error`, `triage_ticket`).
+  Lines are cut to 2,000 characters and runs of spaces are collapsed before matching.
+- `ki-http` closes the connection after a body it did not read, for every method, and answers 400 to
+  `Transfer-Encoding`, to two different `Content-Length` values and to a malformed header line. Before, the
+  body of a GET could be read as the next request behind a proxy that reuses connections. `ki-api` refuses the
+  same requests.
+- A new password step ends the pending second-factor challenge; name and token always belong to one person.
+- Limits per address count an IPv6 /64 as one client and `::ffff:a.b.c.d` as its IPv4 address; a port in
+  `X-Forwarded-For` no longer makes each connection a new client.
+- The admin cookie is `Secure` when `KI_PUBLIC_URL` is https.
+- `/tokenize` of a remote embedding endpoint gets the API key, as the other calls do.
+
+### Fixed
+
+- KI did not start on Python 3.11 with the add-on `docs-cards` (a syntax error in `cards_query.py`). CI now
+  runs the suite on 3.11 and 3.13.
+- Switching an add-on on or off reaches its tools without a restart, both ways. One broken plugin tool no
+  longer hides the tools of other plugins; a tool with the name of another tool is reported once.
+- A dead embedding server cost every search the full timeout. A question now waits `KI_EMBED_QUERY_TIMEOUT`
+  (10 s) and, after a failure, searches answer from keywords for 30 s without asking again. A server that is
+  only busy with a build does not trip this; a server that answers `/models` but never embeds does, after three
+  timeouts in a row. Builds send smaller requests to a slow server.
+- A client that left while its request waited blocked the bundled embedding server until a restart.
+- The time budget of `search` started before the embedding, and the project filter ran after the best N were
+  chosen, so a small project could get an empty answer. The filter is now inside the keyword and the vector
+  ranking. With an HNSW index, vector search uses pgvector's iterative scan (see `docs/postgres.md`).
+- `docs_scan`: one pass per topic and project runs at a time (parallel passes lost verdicts that were paid
+  for); a narrower pass no longer overwrites verdicts outside its scope; `path=<document name>` searches that
+  document; a background pass embeds with the long timeout; a call during the start of a pass no longer
+  crashes, and a pass that cannot start is marked failed.
+- A running MCP task can be read and cancelled after its add-on is switched off.
+- Switching `code-grep` on or off takes effect at the next `ki graph`, also when no input changed.
+- On a server without ripgrep, `docs_grep` understands `\d`, `\p{L}`, `(?:..)`, `(?i)` and more; a pattern it
+  cannot run is an error, no longer an empty answer. With ripgrep it shows a matching line that is not UTF-8.
+  `code_grep` without ripgrep reads patterns the same way and searches files that are not UTF-8.
+- `docs_get #id` checks the caller's access before it reads.
+- `ki remove` also removes the `[project.*]` tables of the project and leaves the file alone when the result
+  would not parse.
+- An `addons.json` that cannot be read is never overwritten, and no longer switches the access plugin off: the
+  last list read stays, and with an access plugin installed and no list read `ki-http` does not start.
+- A failed SCIP run no longer uses the index of older code.
+- `ki privacy` export and erase cover the admin actions that name the account; what they still miss is listed
+  in `docs/privacy-retention.md`.
+- Wrong types at `/token` give 400; a users file that cannot be looked up is an outage, not "no users"; a
+  second password step during the code step no longer causes a server error.
+- A call to an add-on without a license names the license, not the switch.
+- Database pools drop dead connections and connect with a 5 s limit; the project list refreshes under a lock;
+  the co-change git calls have timeouts.
+
 ### Changed
 
+- `co_change`, `co_change_gaps`, `api_breaking`, `triage_error`, `triage_ticket` and `docs_filter` are marked
+  read-only, so the read-only key may call them.
+- New setting `KI_EMBED_QUERY_TIMEOUT` (see `docs/tuning.md`).
+- `docs/server.md` and the home page say what a user without source access still sees (one code line under a
+  `search` match), and that hidden documents can move the order of a limited caller's own results.
+- CI has a lint job (ruff: unused and undefined names, syntax, mutable defaults).
 - The page [Measured](docs/benchmark.md) has two more rows: KI 0.23.2 with no model anywhere and KI 0.23.2
   with index cards and the passes off. Without the passes a session takes 5 to 6 minutes, as with plain grep,
   and the lists are not worse.

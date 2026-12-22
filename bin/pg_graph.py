@@ -24,8 +24,6 @@ from psycopg.types.json import Jsonb
 import graph as graph_io
 import pg
 
-PSEUDO = ("domain", "db")
-
 
 def current(db) -> int | None:
     """The published build, or None before the first load."""
@@ -87,14 +85,13 @@ def view(db, allowed: set[str] | None = None, keep_contracts: bool = True, route
             f"JOIN nodes n ON n.build_id = %s AND n.id = v.id WHERE true {no_anchor} ORDER BY n.seq",
             (build, sorted(allowed), keep_contracts, build)).fetchall()
         kinds = {r[0]: r[1] for r in rows}
-        hidden = [r[0] for r in db.execute(
-            "SELECT DISTINCT project FROM nodes WHERE build_id = %s AND project <> '' "
-            "AND project <> ALL (%s) AND project <> ALL (%s)", (build, sorted(allowed), list(PSEUDO)))]
+        # a community with a member outside the view: its name is made from the paths of hidden files too
+        mixed = {r[0] for r in db.execute(
+            "SELECT DISTINCT attrs->'community' FROM nodes WHERE build_id = %s AND id NOT IN "
+            "(SELECT id FROM view_nodes(%s, %s, %s))", (build, build, sorted(allowed), keep_contracts))}
         nodes = []
-        for nid, kind, n in rows:
-            # a community named after a hidden project would tell its layout
-            cname = str(n.get("community_name", ""))
-            if kind == "real" and any(cname.startswith(f"{h} · ") for h in hidden):
+        for _, _, n in rows:
+            if n.get("community_name") and n.get("community") in mixed:
                 n = {**n, "community_name": f"community {n.get('community')}"}
             nodes.append(n)
     keep = {n["id"] for n in nodes}
@@ -124,7 +121,6 @@ def neighbors(db, node_id: str, allowed: set[str] | None = None, keep_contracts:
     if build is None:
         return ""
     if allowed is None:
-        scope, params = "", ()
         visible = db.execute("SELECT 1 FROM nodes WHERE build_id = %s AND id = %s", (build, node_id)).fetchone()
     else:
         params = (build, sorted(allowed), keep_contracts)

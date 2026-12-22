@@ -68,7 +68,7 @@ def calls(store, limit: int = 200, user: str = "", tool: str = "", errors: bool 
             params.append(val)
     if errors:
         where.append("NOT ok" if pg else "ok = 0")
-    sql = (f'SELECT ts, "user", tool, project, ok, seconds, arg FROM usage_calls' if pg
+    sql = ('SELECT ts, "user", tool, project, ok, seconds, arg FROM usage_calls' if pg
            else "SELECT ts, user, tool, project, ok, seconds, arg FROM calls")
     if where:
         sql += " WHERE " + " AND ".join(where)

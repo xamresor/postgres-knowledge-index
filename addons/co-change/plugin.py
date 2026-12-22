@@ -26,6 +26,7 @@ SINCE = "18.months"
 MAX_COMMITS = 4000
 MAX_FILES_PER_COMMIT = 30      # a mass rename or a formatter run says nothing about coupling
 MIN_TOGETHER = 3
+GIT_TIMEOUT = {"rev-parse": 30, "log": 300}   # seconds; a git that hangs (a dead mount) must not hold the build
 MIN_RATIO = 0.4                # together / changes of the rarer file
 # build output, lock files and caches change with everything and mean nothing
 NOISE = re.compile(r"(\.tsbuildinfo|\.lock|lock\.json|lock\.yaml|\.map|\.min\.js|/dist/|/build/|/\.next/|"
@@ -39,6 +40,7 @@ TOOLS = [
      "description": "Files that usually change in the same commit as this one, from git history: the "
                     "coupling the code graph cannot see (a migration with its model, resource and Vue "
                     "form). Give a file path or a part of it.",
+     "annotations": {"readOnlyHint": True},
      "inputSchema": {"type": "object", "properties": {
          "file": {"type": "string", "description": "a file path or its end, e.g. 'Models/Order.php'"},
          "project": {"type": "string", "description": "the project of the file, when the path is ambiguous"},
@@ -47,6 +49,7 @@ TOOLS = [
     {"name": "co_change_gaps",
      "description": "For a diff: the files that usually change together with the changed ones but are "
                     "missing from it. A reminder of what a pull request may have forgotten.",
+     "annotations": {"readOnlyHint": True},
      "inputSchema": {"type": "object", "properties": {
          "diff": {"type": "string", "description": "unified diff text (git diff base...head)"},
          "files": {"type": "array", "items": {"type": "string"}, "description": "instead of a diff: paths"}}}},
@@ -83,22 +86,32 @@ def _code_dirs(core) -> dict[str, list[str]]:
     return out
 
 
+def _git(core, folder: str, command: str, *args: str) -> str | None:
+    """The output of one git command in an indexed folder, or None when it failed or took too long."""
+    # 2026-12-17: core.GIT_SAFE, as every git command in an indexed folder (bin/ki_core.py)
+    try:
+        p = subprocess.run(["git", *getattr(core, "GIT_SAFE", ()), "-C", folder, command, *args], capture_output=True,
+                           text=True, errors="replace", timeout=GIT_TIMEOUT[command])
+    except subprocess.TimeoutExpired:
+        print(f"  co-change: git {command} in {folder} took over {GIT_TIMEOUT[command]} s: left out")
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
 def build(core) -> None:
     dirs = _code_dirs(core)
     roots: dict[str, list[tuple[str, str]]] = {}       # git root -> [(project, code dir)]
     for project, ds in dirs.items():
         for d in ds:
-            # 2026-12-17: core.GIT_SAFE, as every git command in an indexed folder (bin/ki_core.py)
-            p = subprocess.run(["git", *getattr(core, "GIT_SAFE", ()), "-C", d, "rev-parse", "--show-toplevel"],
-                               capture_output=True, text=True)
-            if p.returncode == 0:
-                roots.setdefault(p.stdout.strip(), []).append((project, d))
+            top = _git(core, d, "rev-parse", "--show-toplevel")
+            if top is not None:
+                roots.setdefault(top.strip(), []).append((project, d))
     changes: Counter = Counter()
     together: Counter = Counter()
     for root, owners in roots.items():
-        log = subprocess.run(["git", *getattr(core, "GIT_SAFE", ()), "-C", root, "log", "--no-merges", f"--since={SINCE}", f"-n{MAX_COMMITS}",
-                              "--name-only", "--pretty=format:@@"], capture_output=True, text=True, errors="replace").stdout
-        for commit in log.split("@@"):
+        log = _git(core, root, "log", "--no-merges", f"--since={SINCE}", f"-n{MAX_COMMITS}", "--name-only",
+                   "--pretty=format:@@")
+        for commit in (log or "").split("@@"):
             files = set()
             for rel in filter(None, (x.strip() for x in commit.splitlines())):
                 if NOISE.search("/" + rel):

@@ -28,6 +28,7 @@ import re
 import unicodedata
 from collections import defaultdict
 
+import code_guard
 import docs_grep
 import query_build
 
@@ -323,21 +324,33 @@ def body(path: str | None, line: int | None, max_lines: int = BODY_LINES) -> tup
     return text[line - 1:min(end + 1, line - 1 + max_lines)], last
 
 
+PSEUDO_PROJECTS = frozenset({"domain", "db"})   # rows that belong to no project: domain anchors, db tables
+
+
 def _where(roots: dict, r: dict) -> str:
-    path = _abs(roots, r) or f"{r['project']}:{r['src']}"
+    """The place of a symbol: the path on disk for a reader on this machine (a local server), `project:folder/path`
+    for a user of the shared server (as ki_core._doc_shown)."""
+    path = f"{r['project']}:{r['src']}"
+    if code_guard.POLICY.get() is None:
+        path = _abs(roots, r) or path
     return f"{path}:{r['line']}" if r["line"] else path
 
 
-def _neighbours(db, build, ids: list[str], by_id: dict) -> dict[str, list[tuple[str, str, dict]]]:
+def _neighbours(db, build, ids: list[str], by_id: dict, contracts: dict | None = None,
+                ) -> dict[str, list[tuple[str, str, dict]]]:
+    """What the best matches are connected to. `by_id`: the symbols the caller may see. `contracts`: symbols
+    of other projects, shown only as the far end of an http_request edge (the endpoint, never its inside)."""
     out: dict[str, list[tuple[str, str, dict]]] = defaultdict(list)
     if not ids:
         return out
+    contracts = contracts or {}
     for src, dst, rel in db.execute(
             "SELECT source, target, relation FROM edges WHERE build_id = %s AND relation = ANY (%s) "
             "AND (source = ANY (%s) OR target = ANY (%s)) ORDER BY seq", (build, list(NEIGHBOUR_RELS), ids, ids)):
         for me, other, arrow in ((src, dst, "->"), (dst, src, "<-")):
-            if me in ids and other in by_id and len(out[me]) < NEIGHBOURS and other != me:
-                out[me].append((arrow, rel, by_id[other]))
+            row = by_id.get(other) or (contracts.get(other) if rel == "http_request" else None)
+            if me in ids and row is not None and len(out[me]) < NEIGHBOURS and other != me:
+                out[me].append((arrow, rel, row))
     return out
 
 
@@ -360,13 +373,12 @@ def _rerank(db, build, scored):
     return pool + scored[POOL:]
 
 
-def _functions(db, build, idx, ranked, hits, want: int) -> list[dict]:
+def _functions(db, build, by_id: dict, ranked, hits, want: int) -> list[dict]:
     """The functions most worth reading for the question: a function whose own name matches, and the
     methods of the best matching classes (a controller's `store` for "how is X uploaded"). Trivial ones
     (constructor, rules, middleware...) are left out; at most one per class unless its name matches."""
     score = {r["id"]: s for s, r in ranked[:POOL * 3]}
     classes = [(s, r) for s, r in hits if r["type"] not in FUNCTION_TYPES | {"file", "template", "db_table"}][:5]
-    by_id = {r["id"]: r for r in idx["rows"]}
     cand: dict[str, float] = {}
     owner: dict[str, str] = {}
     if classes:
@@ -420,19 +432,23 @@ def _owners(db, build, ids: list[str], by_id: dict) -> dict[str, str]:
 
 def search(db, build, idx, q: str, projects: set[str] | None, roots: dict, top: int = TOP,
            docs: list[str] | None = None, functions: int = FUNCTIONS, budget: int | None = None,
-           seen=None) -> str | None:
+           seen=None, visible: set[str] | None = None, contract_edges: bool = True) -> str | None:
     """The answer text, or None when no symbol matches a question word (the caller says so).
     `docs`: the text of the best docs for the question, in rank order (see doc_seeds). `functions`: how
     many of the best matching functions are shown with their source. `budget`: answer size in characters;
     the connections go first, then the function bodies are cut. `seen(row)` is called once for each symbol
     the answer prints (a match, a function shown with its source, a connection): the caller's list of what
-    the answer was read from."""
+    the answer was read from. `visible`: the projects the caller may read, None = all. `projects` only says
+    where the matches are looked for; a connection or a function shown with its source may come from any
+    visible project, and from no other. `contract_edges`: with a limited caller, show the endpoint of another
+    project that a match calls over HTTP (its name and place, as the graph tools do under `contracts: all`)."""
     seeds = doc_seeds(idx, docs, projects) if docs else None
     ranked = _rerank(db, build, rank(idx, q, projects, seeds))
     hits = _pick(ranked, top)
     if not hits:
         return None
-    by_id = {r["id"]: r for r in idx["rows"]}
+    by_id = {r["id"]: r for r in idx["rows"] if visible is None or r["project"] in visible | PSEUDO_PROJECTS}
+    far = {r["id"]: r for r in idx["rows"] if r["id"] not in by_id} if visible is not None and contract_edges else {}
     head = [f"Best matches for: {' '.join(query_words(q))}"]
     for s, r in hits:
         code = _code_line(_abs(roots, r), r["line"])
@@ -440,7 +456,7 @@ def search(db, build, idx, q: str, projects: set[str] | None, roots: dict, top: 
     funcs, func_rows, conn_rows = [], [], []
     want = max(0, min(int(functions), FUNCTIONS_MAX))
     if want:
-        cands = _functions(db, build, idx, ranked, hits, want * 2)
+        cands = _functions(db, build, by_id, ranked, hits, want * 2)
         owner = _owners(db, build, [r["id"] for r in cands], by_id)
         for r in cands:
             got = body(_abs(roots, r), r["line"])
@@ -454,7 +470,7 @@ def search(db, build, idx, q: str, projects: set[str] | None, roots: dict, top: 
             funcs.append([f"\n{name}  {_where(roots, r)}-{last}", "```", *code,
                           *([f"... ({more} more lines)"] if more > 0 else []), "```"])
             func_rows.append(r)
-    near = _neighbours(db, build, [r["id"] for _, r in hits[:EXPAND]], by_id)
+    near = _neighbours(db, build, [r["id"] for _, r in hits[:EXPAND]], by_id, far)
     conn = []
     for _, r in hits[:EXPAND]:
         if near.get(r["id"]):

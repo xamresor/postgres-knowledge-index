@@ -193,7 +193,7 @@ class GeneratedDoc(unittest.TestCase):
             got = re.search(rf"<!-- {name}-table:start[^>]*-->\n(.*?)<!-- {name}-table:end -->", text, re.S)
             self.assertIsNotNone(got, f"the {name} markers are missing in docs/tuning.md")
             self.assertEqual(got.group(1), block,
-                             f"docs/tuning.md is out of date: run `ki settings doc --write docs/tuning.md`")
+                             "docs/tuning.md is out of date: run `ki settings doc --write docs/tuning.md`")
 
     def test_every_setting_has_its_row(self):
         table = tuning.doc_table()

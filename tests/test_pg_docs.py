@@ -462,9 +462,9 @@ class LongQueries(_Db):
     def test_a_slow_search_stops_at_the_timeout(self):
         real = pg_docs.bm25
 
-        def slow(conn, match, limit=None):
+        def slow(conn, *args):
             conn.execute("SELECT pg_sleep(5)")
-            return real(conn, match, limit)
+            return real(conn, *args)
         with mock.patch.dict(os.environ, {"KI_DOCS_TIMEOUT": "0.3"}), mock.patch.object(pg_docs, "bm25", slow):
             import time
             t = time.monotonic()
@@ -851,7 +851,7 @@ class KiCoreWiring(_Db):
         self.assertIn("1: # Setup guide", self.ki_core.docs_get("setup.md", {"alpha"}))
 
     def test_a_timed_out_search_tells_how_to_narrow_it(self):
-        def slow(conn, match, limit=None):
+        def slow(conn, *args):
             conn.execute("SELECT pg_sleep(5)")
         with mock.patch.dict(os.environ, {"KI_DOCS_TIMEOUT": "0.3"}), mock.patch.object(pg_docs, "bm25", slow):
             out = self.ki_core.search_docs({"q": "webhook retries", "mode": "lex"})

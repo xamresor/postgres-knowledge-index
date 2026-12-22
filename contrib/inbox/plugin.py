@@ -57,12 +57,13 @@ def _project() -> str:
 
 
 def _folder(allowed, core) -> str:
-    """The inbox folder, for a caller who may see its project. The same answer when the project is not there
-    and when the caller may not see it."""
+    """The inbox folder, for a caller who may see its project. A caller limited to some projects gets the same
+    answer when the project is not there and when he may not see it, without its name."""
     name = _project()
     docs = next((b.get("docs") for b in core._project_blocks() if b.get("name") == name), None)
     if not docs or not os.path.isabs(str(docs)) or (allowed is not None and name not in allowed):
-        raise core.ToolError(f"no inbox for you here: the server needs a project '{name}' with an absolute `docs` "
+        named = "of the inbox" if allowed is not None else f"'{name}'"
+        raise core.ToolError(f"no inbox for you here: the server needs a project {named} with an absolute `docs` "
                              "folder in ki.projects.toml, and you need access to it")
     return str(docs)
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -234,6 +235,24 @@ SENTRY_EVENT = {"title": "RuntimeException: stock is negative", "platform": "php
          "context_line": "        $this->orders->run($order);"},
         {"filename": "app/Services/OrderService.php", "lineno": 12, "function": "run", "in_app": True,
          "context_line": "        throw new RuntimeException('stock is negative');"}]}}]}}]}
+
+
+class LongLines(unittest.TestCase):
+    """A pattern holds the GIL while it matches: one long line in a pasted trace must not stop the server."""
+    REAL = '  File "/srv/app/views.py", line 42, in create'
+
+    def test_a_long_line_ends_in_time_and_the_frames_around_it_stay(self):
+        for name, line in (("dotted", "a." * 40000 + "!"), ("spaces", "1: " + " " * 3000 + "!"),
+                           ("spaces after at", "at " + " " * 30000 + "!"),
+                           # shorter than MAX_LINE, so the cut does not help: 5 s for each line
+                           ("lines of spaces", "\n".join(["1: " + " " * 1900 + "!"] * 10))):
+            with self.subTest(name):
+                # in a process of its own: a match cannot be interrupted, a process can
+                code = ("import sys, json; sys.path.insert(0, sys.argv[1]); import triage_frames as t; "
+                        "print(json.dumps([f['line'] for f in t.parse(sys.stdin.read())[0]]))")
+                out = subprocess.run([sys.executable, "-c", code, os.path.dirname(triage_frames.__file__)], input=f"{self.REAL}\n{line}\n{self.REAL}",
+                                     capture_output=True, text=True, timeout=10, check=True).stdout
+                self.assertEqual(json.loads(out), [42, 42])
 
 
 class _Core:

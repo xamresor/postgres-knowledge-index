@@ -7,6 +7,8 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -70,6 +72,47 @@ class SyncedProjectsKnown(unittest.TestCase):
             json.dump({"version": 1, "sources": {}, "projects": []}, f)
         os.utime(path, ns=(1, 1))
         self.assertEqual(sorted(ki_core.load_projects(self.cfg)), ["shop-web"])
+
+    def test_a_reader_never_meets_an_empty_list_and_one_thread_reads_the_files(self):
+        """The list was cleared, then filled: a call at that moment heard "unknown project"."""
+        seen: list[set] = []
+
+        class Watched(dict):
+            """Notes what a reader would find after each change."""
+            def clear(self):
+                super().clear()
+                seen.append(set(self))
+
+            def update(self, *a, **kw):
+                super().update(*a, **kw)
+                seen.append(set(self))
+
+            def pop(self, *a):
+                out = super().pop(*a)
+                seen.append(set(self))
+                return out
+
+        loaded, reads = Watched(ki_core.load_projects(self.cfg), gone=[]), []
+        load = ki_core.load_projects
+
+        def slow_load():
+            reads.append(1)
+            time.sleep(0.1)
+            return load(self.cfg)
+        with mock.patch.object(ki_core, "PROJECTS", loaded), mock.patch.object(ki_core, "_LOADED", loaded), \
+                mock.patch.object(ki_core, "DOC_PROJECTS", set()), mock.patch.object(ki_core, "_LOADED_STAMP", None), \
+                mock.patch.object(ki_core, "load_projects", slow_load), \
+                mock.patch.object(ki_core.paths, "config_file", lambda name: self.cfg):
+            threads = [threading.Thread(target=ki_core._refresh_projects) for _ in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(10)
+        self.assertEqual(sorted(loaded), ["shop-api", "shop-web"])
+        self.assertTrue(seen)
+        for names in seen:
+            self.assertLessEqual({"shop-api", "shop-web"}, names)
+        self.assertEqual(len(reads), 1)
 
     def test_a_running_server_takes_a_new_sync(self):
         """The names the server checks the `project` argument against follow the files, without a restart."""

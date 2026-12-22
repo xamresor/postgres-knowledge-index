@@ -50,7 +50,7 @@ other 4xx refusal is 403, an unreachable webhook, a 5xx answer or a body of anot
 | `KI_LOGIN_TIMEOUT` | `30` | the timeout of the login webhook (sign-in pages, `ki-login`) |
 | `KI_HTTP_IDLE_TIMEOUT` | `60` | a connection that sends nothing for this long closes |
 | `KI_CALL_LIMIT` | `600` | requests one caller may make in a minute at `/mcp` and the tool routes: a signed-in user of `ki-http` by name, the token API (`ki-api --token`) by client address. Over it: 429 with `Retry-After`. No cap over all callers; each replica counts its own. `0` = no limit; the local servers without a token are not limited |
-| `KI_LOGIN_LIMIT` / `KI_LOGIN_LIMIT_ALL` / `KI_LOGIN_WINDOW` | `20` / `2000` / `300` | password attempts per client address in the window (seconds) at `/admin/login`, `/authorize` and `/local/login`; then `429`. While all addresses together pass `KI_LOGIN_LIMIT_ALL`, each address gets 5 attempts: a flood slows down, a person at a fresh address still signs in. A request of this machine counts under its address; only ki-http's own calls of its webhooks (in-process, or a secret header of the process) do not. `0` = no limit |
+| `KI_LOGIN_LIMIT` / `KI_LOGIN_LIMIT_ALL` / `KI_LOGIN_WINDOW` | `20` / `2000` / `300` | password attempts per client address in the window (seconds) at `/admin/login`, `/authorize` and `/local/login`; then `429`. While all addresses together pass `KI_LOGIN_LIMIT_ALL`, each address gets 5 attempts: a flood slows down, a person at a fresh address still signs in. A request of this machine counts under its address; only ki-http's own calls of its webhooks (in-process, or a secret header of the process) do not. In every limit per address, all addresses of one IPv6 `/64` count as one, and `::ffff:192.0.2.1` counts as `192.0.2.1`. `0` = no limit |
 | `KI_CONTRACT_EDGES` | `1` | `0` hides other repos' endpoints of `http_request` edges |
 | `KI_CONTRACTS` | `own` | who sees the contracts: `all` or `own`; set, it locks the value of the Settings page ([below](#who-sees-the-contracts)) |
 | `KI_USAGE_FILE` | `<data>/logs/usage.json` | tool usage: one SQLite row per call in `usage.sqlite` next to this name (an old `usage.json` is imported once); every call is written at once, rows older than `KI_RETENTION_DAYS` (90) go once an hour ([retention](privacy-retention.md)). `ki-http usage` prints the report with user names; the MCP tool `usage` without |
@@ -190,10 +190,13 @@ An `addons.json` of an older version that still names `admin` keeps working: the
 **Settings (`/admin/settings`).** Admins only; a member gets 403. Two parts:
 
 - **Add-ons.** Every core add-on and every installed plugin, with a switch that writes `<data>/addons.json`
-  (atomically). Most switches take effect at once. `fast-routes` and the plugins take effect after a restart;
+  (atomically). Most switches take effect at once, also those of plugins. `fast-routes` takes effect after a restart;
   the access plugin (for example `users`) is chosen when the server starts, and only the command line switches it. A switched-on add-on that lacks a
   piece says so where a cheap check can tell: `code-mode` without Node or its sandbox packages, `scip` without
   any SCIP indexer on the `PATH`. With `KI_ADDONS` set, the switches are read-only.
+  A list of switches that cannot be read (a damaged `addons.json`, a database that is down) is not "all off": a
+  running server keeps the last list it read. With an access plugin installed, `ki-http` does not start without a
+  list, and no server answers a tool call before it has read one.
 - **Settings.** Each setting of `bin/settings.py` with its value, default and description, and a control. The
   value goes to `<config>/settings.json` and takes effect without a restart. A value set by its env variable
   (for example `KI_CONTRACTS`) is shown as locked.
@@ -246,6 +249,14 @@ switch back to `all` on the Settings page or with `KI_CONTRACTS=all`.
 `KI_CONTRACT_EDGES=0` still works: under `all` it hides the graph edges to other projects but keeps
 `contracts_search`, `connections` and the contract docs open. `own` closes all four.
 
+**What hidden documents still influence.** `search` shows a limited caller no name, path or text of a hidden document.
+The order of the caller's own results can still depend on it. `search` weighs a word by how rare it is, and it counts
+over the whole index, hidden documents and hidden code included. So the same question can order the same visible
+documents another way after a hidden project changed. The scores that would show this (`explain: true`) are left out
+for a limited caller. Someone who asks the same questions for a long time could still guess that a word became more
+common in the part they cannot see. If that is too much for two groups, give each group a server with an index of its
+own.
+
 **Settings and Feedback.** The Settings page switches add-ons, holds the License box for the paid add-ons
 ([licenses](licenses.md)) and edits the run-time settings. The Feedback page sends a message to the author:
 the server posts the text, an optional contact and the KI version, nothing else (no code, no queries).
@@ -257,7 +268,7 @@ registration), opens `/authorize` in the browser, the person types the user name
 code, and the client receives an access token of this server (`kbo_…`) that stands for the login
 webhook's token and ends after `KI_OAUTH_TOKEN_TTL` (PKCE S256, loopback redirect URIs only, in their
 plain form: no user part, no backslash; refresh while the login webhook's token lives). Revoking a client
-on the admin page ends its access tokens at once. `bin/oauth.py` has the details and the limits. Behind a proxy, pass `X-Forwarded-Proto`, `X-Forwarded-Host` and the stripped path as
+on the admin page ends its access tokens at once. `bin/oauth.py` has the details and the limits. The cookies of the pages get `Secure` when `X-Forwarded-Proto` or `KI_PUBLIC_URL` says https. A request with `Transfer-Encoding` gets `400`: a proxy must send a `Content-Length`. Behind a proxy, pass `X-Forwarded-Proto`, `X-Forwarded-Host` and the stripped path as
 `X-Forwarded-Prefix`; the discovery documents are also served at the host root
 (`/.well-known/oauth-authorization-server/<prefix>`), see `examples/server/`.
 
@@ -430,9 +441,13 @@ Project grants decide **what** a user sees. Three switches decide **how much of 
 
 | Switch | Where | What it does |
 |---|---|---|
-| No source code | the "No source code" box on the Users tab; `contrib/users/plugin.py add sam --no-source`; `"source": false` in a permission webhook answer; `KI_NO_SOURCE=1` for the whole server | no `code_read`, no `code_grep`, no function bodies in `search`. The graph, the routes, the map and the docs still answer: about 0.81 of the answers a user with the code gets, with nothing to copy |
+| No source code | the "No source code" box on the Users tab; `contrib/users/plugin.py add sam --no-source`; `"source": false` in a permission webhook answer; `KI_NO_SOURCE=1` for the whole server | no `code_read`, no `code_grep`, no function bodies in `search`. `search` still shows one line of code under each match, the line where the symbol is declared. Names, signatures, paths with line numbers, the graph, the routes, the map and the docs still answer too: about 0.81 of the answers a user with the code gets |
 | `code_lines_per_day` | Settings page, env `KI_CODE_LINES_PER_DAY` (off by default) | lines of code one user may get per day through `code_read`, `code_grep` and function bodies; over it they are refused until 00:00 UTC |
 | `code_files_alert_per_hour` | Settings page, env `KI_CODE_FILES_ALERT` (200 by default) | when one user opens more different code files in one hour: a line in the server log, in `logs/code-alerts.log` and on the Settings page |
+
+A user without source access does see single lines: a declaration can hold a default value or a constant, and many
+searches collect many such lines. The daily quota does not count them. Documents are not source code here: a code
+block in a Markdown file shows as it is.
 
 These are brakes, not a wall: a user allowed to read a project can read it slowly. They make "copy it all in an
 hour" impossible or visible. Everything an agent reads also goes to its model provider.

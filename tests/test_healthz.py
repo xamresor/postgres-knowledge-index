@@ -12,14 +12,13 @@ import importlib.util
 import json
 import os
 import tempfile
-import threading
 import unittest
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
-from _kitest import BIN
+from _kitest import BIN, serve
 
 import ki_api
 import ki_core
@@ -50,11 +49,6 @@ class Webhook(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
-
-
-def serve(srv):
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv
 
 
 def get(url: str, token: str | None = None) -> tuple[int, object]:

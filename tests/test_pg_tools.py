@@ -113,7 +113,32 @@ CALLS = [
     ("search", {"q": "login", "domain": "code"}),
     ("search", {"q": "user repo", "domain": "code", "project": "api"}),
 ]
+CONTRACT_MODES = ("own", "all")     # the setting `contracts`: `own` is the default of a server
 ALLOWED = [None, {"web"}, {"api", "web"}, ki_core.AllProjects({"api", "web", "admin"})]
+
+
+#: What only the owner of a project may read in an answer: names, files and folders of `fixture()`. The endpoint
+#: of an http_request edge shows to the other side under `contracts: all`, and nothing else of its project.
+MARKERS = {
+    "api": ("AuthService", "UserRepo", "app/Services", "app/Repos", "app/helpers", "app/Models", "app/Unused",
+            "app/Report", "app/Mailer", "Mailer"),
+    "web": ("store.ts", "check.ts", "src/check"),
+    "admin": ("Secret", "admin::", "Secret.php"),
+}
+ENDPOINTS = {"api": ("LoginController", "app/Http"), "web": ("LoginPage",)}
+
+
+def _check_nothing_hidden(case: unittest.TestCase, answer: str, args: dict, allowed, mode: str) -> None:
+    """No marker of a project outside `allowed` is in the answer. A word of the question itself does not count:
+    a refusal may repeat it (test_a_hidden_name_reads_like_a_name_that_does_not_exist)."""
+    if allowed is None:
+        return
+    asked = json.dumps(args)
+    for project in set(MARKERS) - set(allowed):
+        hidden = MARKERS[project] + (ENDPOINTS.get(project, ()) if mode == "own" else ())
+        for marker in hidden:
+            if marker not in asked:
+                case.assertNotIn(marker, answer, f"a caller limited to {sorted(allowed)} reads a name of {project}")
 
 
 def _start_worker_in_pg_mode() -> None:
@@ -147,6 +172,7 @@ class _Tools(PgCase):
             tree = project_files.Tree.open(src)
             return {n: list(tree.roots(n)) for n in self.projects if tree.roots(n)}
         return {n: os.path.join(repos, n) for n in self.projects if os.path.isdir(os.path.join(repos, n))}
+
     def setUp(self):
         if not _graphify_ok():
             self.skipTest("graphify's interpreter was not found")
@@ -167,6 +193,7 @@ class _Tools(PgCase):
             os.makedirs(os.path.join(d, "repos", "api", "app"))
             with open(os.path.join(d, "repos", "api", "app", "Report.php"), "w") as f:
                 f.write("<?php // uses Mailer\n")
+        self.more_files(d)
         ki = self.ki_dir or d
         for target, name, value in (
                 (access, "GRAPH", self.graph_file), (access, "FILTERED_DIR", os.path.join(d, "filtered")),
@@ -193,9 +220,12 @@ class _Tools(PgCase):
         pg_publish.publish(self.db, graph=self.graph_file, out=out,
                            repos=self._code_roots(ki, repos))
 
-    def both(self, tool: str, args: dict, allowed=None) -> tuple[str, str]:
+    def more_files(self, data: str) -> None:
+        """For a subclass: files of the data home, written before the publish."""
+
+    def both(self, tool: str, args: dict, allowed=None, mode: str = "all") -> tuple[str, str]:
         """(file answer, Postgres answer). The paging cursor is random per call: it is blanked. The
-        setting `contracts` (all / own) is held fixed: it belongs to the server state, not to this test."""
+        setting `contracts` (`mode`: all / own) is held fixed: it belongs to the server state."""
         def call():
             try:
                 out = ki_core.call_tool(tool, dict(args), allowed)
@@ -205,11 +235,26 @@ class _Tools(PgCase):
         # Held fixed in the environment too (2026-12-18): the Postgres side answers from a worker PROCESS,
         # which a patch of this process does not reach. While the default was `all` the two agreed by luck;
         # with the default `own` (0.21.0) the worker hid what the file side showed.
-        with mock.patch.object(access, "contracts_open", lambda: True), \
-                mock.patch.dict(os.environ, {"KI_CONTRACTS": "all"}):
+        with mock.patch.object(access, "contracts_open", lambda: mode == "all"), \
+                mock.patch.dict(os.environ, {"KI_CONTRACTS": mode}):
             with self.file_mode():
                 want = call()
             return want, call()
+
+    def every_tool(self, mode: str, callers=ALLOWED) -> None:
+        """Every call of CALLS for every caller: both backends answer alike, and tell nothing of a project the
+        caller may not see."""
+        for tool, args in CALLS:
+            for allowed in callers:
+                with self.subTest(tool=tool, args=args, allowed=allowed, contracts=mode):
+                    want, got = self.both(tool, args, allowed, mode)
+                    _check_nothing_hidden(self, want, args, allowed, mode)
+                    self.assertNotIn("graph worker error", got)
+                    if _own_code_search(tool, args):     # what it hides: tests/test_pg_every_tool.py
+                        _check_own_code_search(self, got, args, allowed, want)
+                        continue
+                    self.assertEqual(got, want)
+                    _check_nothing_hidden(self, got, args, allowed, mode)
 
 
 def _check_trust_tags(case: _Tools) -> None:
@@ -235,15 +280,8 @@ class GraphToolsOnce(_Tools):
     graph = fixture()
 
     def test_every_tool_every_caller(self):
-        for tool, args in CALLS:
-            for allowed in ALLOWED:
-                with self.subTest(tool=tool, args=args, allowed=allowed):
-                    want, got = self.both(tool, args, allowed)
-                    if _own_code_search(tool, args):
-                        _check_own_code_search(self, got, args, allowed, want)
-                        continue
-                    self.assertEqual(got, want)
-                    self.assertNotIn("graph worker error", got)
+        self.every_tool("all")
+        self.every_tool("own", [{"web"}])      # a process per call: the other callers are GraphToolsWarm's
 
     def test_trust_tags(self):
         _check_trust_tags(self)
@@ -301,6 +339,13 @@ class GraphToolsWarm(_Tools):
     """With the warm worker (the servers): one worker process serves both backends in turn."""
     graph = fixture()
 
+    @staticmethod
+    def restart_worker(mode: str) -> None:
+        """The worker keeps the setting `contracts` it was started with."""
+        warm._graph.kill()
+        with mock.patch.dict(os.environ, {"KI_CONTRACTS": mode}):
+            _start_worker_in_pg_mode()
+
     def setUp(self):
         super().setUp()
         p = mock.patch.object(warm, "ENABLED", True)
@@ -316,14 +361,20 @@ class GraphToolsWarm(_Tools):
         super().tearDownClass()
 
     def test_every_tool_every_caller(self):
-        for tool, args in CALLS:
-            for allowed in ALLOWED:
-                with self.subTest(tool=tool, args=args, allowed=allowed):
-                    want, got = self.both(tool, args, allowed)
-                    if _own_code_search(tool, args):
-                        _check_own_code_search(self, got, args, allowed, want)
-                        continue
-                    self.assertEqual(got, want)
+        for mode in CONTRACT_MODES:
+            self.restart_worker(mode)
+            self.every_tool(mode, [*ALLOWED, {"api"}])
+
+    def test_a_hidden_name_reads_like_a_name_that_does_not_exist(self):
+        """A caller must not learn that a hidden symbol exists from the way it is refused."""
+        self.restart_worker("own")
+        for tool, arg in (("graph_explain", "symbol"), ("graph_affected", "symbol"), ("graph_path", "to"),
+                          ("graph_routes", "to")):
+            rest = {"from": "LoginPage"} if arg == "to" else {}
+            with self.subTest(tool=tool):
+                hidden = self.both(tool, {**rest, arg: "Secret"}, {"web"}, "own")
+                unknown = self.both(tool, {**rest, arg: "Zzqqxx"}, {"web"}, "own")
+                self.assertEqual([a.replace("Secret", "Zzqqxx") for a in hidden], list(unknown))
 
     def test_trust_tags(self):
         _check_trust_tags(self)

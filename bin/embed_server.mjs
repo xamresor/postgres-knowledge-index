@@ -49,7 +49,9 @@ const { LlamaCpp } = await import(pathToFileURL(path.join(qmdDir(), "dist", "llm
 const cores = coreLimit();
 const llm = capThreads(new LlamaCpp({ inactivityTimeoutMs: 0 }), cores);
 const MAX_BODY = 32 * 1024 * 1024;
-let queue = Promise.resolve();   // one request at a time: the engine splits a batch over its contexts itself
+// One request at a time: the engine splits a batch over its contexts itself. A job of the queue must always end, so
+// it waits for no client: the body is read before.
+let queue = Promise.resolve();
 
 function send(res, code, body) {
   const text = JSON.stringify(body);
@@ -70,6 +72,7 @@ function readJson(req) {
       try { resolve(JSON.parse(Buffer.concat(parts).toString("utf8") || "{}")); } catch (e) { reject(e); }
     });
     req.on("error", reject);
+    req.on("close", () => reject(new Error("the client left")));   // after `end` this changes nothing
   });
 }
 
@@ -97,7 +100,7 @@ async function rerank(body) {
   return [200, { model: out.model, results }];
 }
 
-const server = http.createServer((req, res) => {
+const server = http.createServer(async (req, res) => {
   const url = (req.url || "").split("?")[0];
   if (req.method === "GET" && url === "/health") {
     return send(res, 200, { status: "ok", model: llm.embedModelName, gpu: llm.llama ? llm.llama.gpu : null });
@@ -108,9 +111,15 @@ const server = http.createServer((req, res) => {
   if (req.method !== "POST" || !["/v1/embeddings", "/tokenize", "/rerank", "/v1/rerank"].includes(url)) {
     return send(res, 404, { error: "not found" });
   }
+  let body;
+  try {
+    body = await readJson(req);
+  } catch (e) {
+    return send(res, 500, { error: String(e && e.message ? e.message : e) });
+  }
   queue = queue.then(async () => {
+    if (res.destroyed) return;     // the client left while its request waited
     try {
-      const body = await readJson(req);
       if (url === "/tokenize") {
         if (typeof body.content !== "string") return send(res, 400, { error: "content must be a string" });
         const tokens = await llm.tokenize(body.content);

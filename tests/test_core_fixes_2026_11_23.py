@@ -23,7 +23,6 @@ import datadict
 import docs_grade
 import ki_core
 import query_build
-import repomap
 import review
 import warm
 
@@ -99,6 +98,7 @@ class DocsAccessOnStructuredHits(unittest.TestCase):
         hit = {**HITS[0], "explain": {"ftsScores": [0.81], "vectorScores": [],
                                       "rrf": {"rank": 1, "totalScore": 0.08}, "blendedScore": 1}}
         self.assertIn("Explain: fts=[0.8100] vec=[none]", warm.format_hits([hit]))
+        self.assertIn("Explain: vec=[none]", warm.format_hits([ki_core._without_keyword_scores(hit)]))
 
     def test_unlimited_search_keeps_its_hits(self):
         with mock.patch.object(ki_core.warm, "qmd", return_value=mock.Mock(query=lambda *a, **k: HITS)):

@@ -55,6 +55,9 @@ COLLECTION = os.environ.get("KI_COLLECTION", "ki")
 KEEP_CONTRACTS = os.environ.get("KI_CONTRACT_EDGES", "1") != "0"
 # Node `repo` values that are not projects: domain anchors and db tables.
 PSEUDO_REPOS = {"domain", "db"}
+# Raise it when `filter_graph` hides more than before: a copy cut by the old rule is not served any more,
+# also when no build ran since the update.
+FILTER_RULE = 2
 
 
 def contract_mode() -> str:
@@ -110,8 +113,9 @@ def filter_graph(g: dict, allowed: set[str], keep_contracts: bool | None = None)
     - A pseudo node (repo `domain`/`db`) stays only when it links to a kept real node.
     - With keep_contracts, a node of another repo stays when an http_request edge links it to a
       kept node, and keeps only those http_request edges (the endpoint, not its internals).
-    - Edges stay only between kept nodes. Community names that start with a hidden repo
-      ("api · ...") become "community <id>", so they do not leak the hidden repo's layout.
+    - Edges stay only between kept nodes.
+    - A community with a member outside the view is named "community <id>", on every kind of node: its
+      name is made from the paths of all its members ("web · stores + Billing"), hidden ones too.
     """
     if keep_contracts is None:
         keep_contracts = KEEP_CONTRACTS and contracts_open()
@@ -140,13 +144,12 @@ def filter_graph(g: dict, allowed: set[str], keep_contracts: bool | None = None)
             return e.get("relation") == "http_request" and (s in real or t in real)
         return True
 
-    hidden = {r for r in set(repo.values()) if r and r not in allowed and r not in PSEUDO_REPOS}
+    mixed = {n.get("community") for n in nodes if n["id"] not in keep}
     out_nodes = []
     for n in nodes:
         if n["id"] not in keep:
             continue
-        cname = str(n.get("community_name", ""))
-        if n["id"] in real and any(cname.startswith(f"{h} · ") for h in hidden):
+        if n.get("community_name") and n.get("community") in mixed:
             n = {**n, "community_name": f"community {n.get('community')}"}
         out_nodes.append(n)
     out = {k: v for k, v in g.items() if k not in ("nodes", ek, "hyperedges")}
@@ -244,9 +247,9 @@ def _publish_lock(path: str):
 
 
 def view_key(allowed: set[str] | list[str], keep: bool) -> str:
-    """The folder name of one filtered copy: a hash of the sorted project names and the contract view.
+    """The folder name of one filtered copy: a hash of the rule, the sorted project names and the contract view.
     Not the names joined with '+': the sets {a, b} and {"a+b"} must not share a copy."""
-    canon = json.dumps([sorted(allowed), "keep" if keep else "drop"], separators=(",", ":"))
+    canon = json.dumps([FILTER_RULE, sorted(allowed), "keep" if keep else "drop"], separators=(",", ":"))
     return "v-" + hashlib.sha256(canon.encode("utf-8")).hexdigest()[:32]
 
 

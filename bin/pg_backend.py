@@ -34,7 +34,7 @@ if pg.psycopg is not None:
 def on() -> bool:
     """Postgres mode: KI_DATABASE_URL is set and psycopg is importable. Read on every call, so a
     test can switch it."""
-    return bool(os.environ.get("KI_DATABASE_URL")) and pg.available()
+    return pg.configured() and pg.available()
 
 
 # --- connections ----------------------------------------------------------------------------------
@@ -49,15 +49,25 @@ def _key() -> tuple[str, str]:
     return os.environ.get("KI_DATABASE_URL", ""), os.environ.get("KI_PG_SCHEMA") or pg.SCHEMA
 
 
+def _idle(key: tuple[str, str]):
+    """A live connection of the pool, or None. The ones that a restart of Postgres left dead are closed here."""
+    while True:
+        with _pool_lock:
+            idle = _pool.get(key)
+            db = idle.pop() if idle else None
+        if db is None or pg.quiet(db):
+            return db
+        with contextlib.suppress(Exception):
+            db.close()
+
+
 @contextlib.contextmanager
 def conn():
     """A connection to the current schema, in REPEATABLE READ: the reads of one block see one build,
     even when a publish commits in between. The block ends with a rollback (reads only)."""
     key = _key()
-    with _pool_lock:
-        idle = _pool.setdefault(key, [])
-        db = idle.pop() if idle else None
-    if db is None or db.closed:
+    db = _idle(key)
+    if db is None:
         db = pg.connect(key[0], key[1])
         db.isolation_level = pg.psycopg.IsolationLevel.REPEATABLE_READ
     ok = False

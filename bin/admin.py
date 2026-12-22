@@ -49,6 +49,7 @@ from collections import OrderedDict, deque
 
 import addons  # noqa: E402
 import brand
+import client_address
 import ki_core
 import warm
 
@@ -183,7 +184,7 @@ class Logins:
 
 
 class Throttle:
-    """A limit on attempts in a sliding window: per client address, and a tighter one while all addresses
+    """A limit on attempts in a sliding window: per client address (IPv6: per /64, client_address.limit_key), and a tighter one while all addresses
     together pass `total`. The global cap never shuts the page for everybody: a flood from many addresses
     would then lock out every person. Over the cap, an address gets BUSY_PER_IP attempts in the window
     instead of `per_ip`: a person at a fresh address still signs in (password, then the code), a flooding
@@ -206,6 +207,7 @@ class Throttle:
         """Count one attempt of `ip`. -> None when it may go on, else the seconds to wait."""
         if self.per_ip <= 0 and self.total <= 0:
             return None
+        ip = client_address.limit_key(ip)
         now = time.monotonic()
         cut = now - self.window
         with self.lock:
@@ -1590,13 +1592,14 @@ def change_setting(form: dict) -> tuple[int, str, str]:
         return 400, f"No such add-on: {name}.", ""
     if os.environ.get("KI_ADDONS") is not None:
         return 409, "KI_ADDONS is set: change the variable instead.", ""
-    refusal = _access_refusal(name, turn_on)
-    if refusal:
-        return 409, refusal, ""
-    if turn_on and (why := addons.gate(name)):
-        return 403, f"Not switched on: {why}", ""
     try:
+        if refusal := _access_refusal(name, turn_on):
+            return 409, refusal, ""
+        if turn_on and (why := addons.gate(name)):
+            return 403, f"Not switched on: {why}", ""
         addons.set_enabled(name, turn_on)
+    except addons.Unreadable as e:
+        return 500, f"Not saved: {e}.", ""
     except OSError as e:
         if not _outage(e):
             raise

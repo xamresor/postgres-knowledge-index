@@ -72,7 +72,6 @@ def link(g: dict, repos_dir) -> int:
     tree = repos_dir if isinstance(repos_dir, project_files.Tree) else project_files.Tree.open(repos_dir)
     nodes = graph.nodes(g)
     links = g["links"]
-    by_id = {n["id"]: n for n in nodes}
     # class name -> [(repo, file)] ; (repo, file, method name lower) -> node id ; methods per file by line
     classes: dict[str, list[tuple[str, str]]] = {}
     methods: dict[tuple[str, str, str], str] = {}

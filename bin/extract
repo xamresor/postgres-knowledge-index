@@ -262,7 +262,7 @@ def main(argv: list[str]) -> int:
         # The source mtime, not the clock: the same source gives the same text, so the doc index
         # does not embed it again on every build.
         stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_mtime))
-        text = _STAMP.sub(lambda _m: f"extracted_at: {stamp}", text, count=1)
+        text = _STAMP.sub(lambda _m, stamp=stamp: f"extracted_at: {stamp}", text, count=1)
         try:
             _write(target, text, into)
         except OSError as exc:

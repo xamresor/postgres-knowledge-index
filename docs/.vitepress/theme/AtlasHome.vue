@@ -166,7 +166,7 @@ const { t, link } = useT()
       </div>
       <p class="atlas-nocode-fact">{{ t('Measured on 40 questions over six repositories of a real system: an agent with no copy of the code answered through KI as well as an agent with the full code and grep (score 0.95 against 0.945) at 0.84 of the cost. Without KI it answered almost nothing.') }}</p>
       <p class="atlas-nocode-fact">{{ t('On 7 open-source codebases in 7 languages (PHP, Python, Go, Rust, C#, Java, C++) the agent with only KI stayed within 1.5 points of the agent with the full code and scored higher on 3 of them. On ClickHouse, 2.9 million lines of C++, KI also helped the agent that has the code: 0.974 against 0.951, at 15% lower cost.') }}</p>
-      <p class="atlas-nocode-fact" v-html="t(`<b>You decide how much source code a user sees.</b> Per user: answers without the source code (about 0.81 of what a user with the code gets, nothing to copy), a daily quota of code lines, an alert when someone reads hundreds of files in an hour. <a href='/server#source-code-access'>How it works</a>.`)"></p>
+      <p class="atlas-nocode-fact" v-html="t(`<b>You decide how much source code a user sees.</b> Per user: answers without the source code (about 0.81 of what a user with the code gets, no file to read and no function body), a daily quota of code lines, an alert when someone reads hundreds of files in an hour. <a href='/server#source-code-access'>How it works</a>.`)"></p>
     </section>
 
     <AtlasFormats />

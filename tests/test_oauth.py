@@ -8,7 +8,6 @@ a tool call with it, a refresh, and the ways it must refuse.
 from __future__ import annotations
 
 import base64
-import hashlib
 import html
 import importlib.machinery
 import importlib.util
@@ -16,7 +15,6 @@ import json
 import os
 import re
 import tempfile
-import threading
 import unittest
 import urllib.error
 import urllib.parse
@@ -24,7 +22,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
-from _kitest import BIN
+from _kitest import BIN, NoRedirect, serve
 
 import ki_core
 import oauth
@@ -71,16 +69,6 @@ class FakeApi(BaseHTTPRequestHandler):
                 self._json(422, {"message": "Wrong user name or password."})
         else:
             self._json(404, {"message": "not found"})
-
-
-def serve(srv):
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv
-
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a, **kw):
-        return None
 
 
 OPENER = urllib.request.build_opener(NoRedirect)
@@ -137,6 +125,19 @@ class OAuthFlow(unittest.TestCase):
                 return resp.status, dict(resp.headers), resp.read().decode()
         except urllib.error.HTTPError as e:
             return e.code, dict(e.headers), e.read().decode()
+
+    def test_a_token_request_with_wrong_types_is_a_400(self):
+        for body in ({"grant_type": "authorization_code", "code": ["x"]}, {"grant_type": ["a"]},
+                     {"grant_type": "authorization_code", "code": 5}, {"grant_type": "refresh_token", "refresh_token": 5},
+                     {"grant_type": "refresh_token", "refresh_token": {"a": 1}},
+                     {"grant_type": "refresh_token", "refresh_token": "\ud800"},
+                     {"grant_type": "refresh_token", "refresh_token": "x", "client_id": ["c"]}):
+            with self.subTest(body):
+                status, _, text = self.call("POST", "/token", body)
+                self.assertEqual((status, json.loads(text)["error"]), (400, "invalid_request"))
+        status, _, text = self.call("POST", "/token", {"grant_type": "refresh_token", "refresh_token": "x",
+                                                       "client_id": None})      # null = left out
+        self.assertEqual((status, json.loads(text)["error"]), (400, "invalid_grant"))
 
     def register(self, uris=("http://localhost:33418/callback",)):
         status, _, text = self.call("POST", "/register", {"redirect_uris": list(uris),
@@ -288,6 +289,55 @@ class SignInAudit(unittest.TestCase):
         with mock.patch.object(oauth.ki_login, "post", return_value={"token": "tok"}):
             srv.password_step("t1", "ann", "pw")
         self.assertEqual(seen, [("ann", "sign-in refused"), ("ann", "browser sign-in")])
+
+
+class SecondStepBelongsToItsPassword(unittest.TestCase):
+    """The code step ends the sign-in of the person whose password came before it, under that name."""
+
+    def setUp(self):
+        self.seen = []
+        self.srv = oauth.Server({"KI_LOGIN_URL": "http://hooks/login"}, lambda t: None)
+        self.srv.on_event = lambda user, action, detail: self.seen.append((user, action))
+        self.srv.clients["c1"] = {"client_name": "Client"}
+        self.srv.txns["t1"] = {"client_id": "c1", "redirect_uri": "http://127.0.0.1:9/cb", "challenge": "x",
+                               "state": "", "exp": self.srv.now() + 600}
+        patch = mock.patch.object(oauth.ki_login, "post", side_effect=self.post)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    @staticmethod
+    def post(url, body, headers=None):
+        if body.get("password") == "good":
+            return {"two_factor": {"challenge": f"for {body['username']}"}}
+        if body.get("code") == "1":
+            return {"token": f"token {body['challenge']}"}
+        raise oauth.ki_login.LoginError("HTTP 401: wrong")
+
+    def test_a_new_password_step_ends_the_challenge_of_the_one_before(self):
+        self.srv.password_step("t1", "ann", "good")
+        with self.assertRaises(oauth.ki_login.LoginError):
+            self.srv.password_step("t1", "bob", "bad")
+        with self.assertRaises(oauth.OAuthError):
+            self.srv.code_step("t1", "1")
+        self.assertEqual(self.srv.codes, {})
+
+    def test_a_password_step_between_two_reads_of_the_code_step_is_no_crash(self):
+        class Txn(dict):
+            """Another request clears the challenge right after it was read."""
+            def get(self, key, default=None):
+                return self.pop(key, default) if key == "second" else super().get(key, default)
+        self.srv.txns["t1"] = Txn(self.srv.txns["t1"], second=("ann", "for ann"))
+        self.srv.code_step("t1", "1")
+        self.assertEqual(next(iter(self.srv.codes.values()))["user"], "ann")
+
+    def test_the_name_and_the_token_are_of_one_person(self):
+        self.srv.password_step("t1", "ann", "good")
+        self.srv.password_step("t1", "bob", "good")
+        self.srv.code_step("t1", "1")
+        entry = next(iter(self.srv.codes.values()))
+        self.assertEqual((entry["user"], entry["token"]), ("bob", "token for bob"))
+        self.assertEqual(self.seen, [("bob", "browser sign-in")])
+        self.assertEqual(list(self.srv.clients["c1"]["users"]), ["bob"])
 
 
 class ClientUsers(unittest.TestCase):

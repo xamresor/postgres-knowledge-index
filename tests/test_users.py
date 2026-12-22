@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 from unittest import mock
 
-from _kitest import BIN  # noqa: F401
+from _kitest import BIN, NoRedirect  # noqa: F401
 
 import importlib.util
 
@@ -28,11 +28,6 @@ _spec = importlib.util.spec_from_file_location(
                                     "contrib", "users", "plugin.py"))
 users = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(users)
-
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a, **kw):
-        return None
 
 
 class StoreTest(unittest.TestCase):

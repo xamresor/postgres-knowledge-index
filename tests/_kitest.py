@@ -7,10 +7,21 @@ boilerplate in every test file.
 """
 from __future__ import annotations
 
+import atexit
 import importlib.util
+import json
+import math
 import os
+import random
+import shutil
+import stat
+import subprocess
 import sys
+import tempfile
+import threading
+import urllib.request
 from types import ModuleType
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BIN = os.path.abspath(os.path.join(HERE, "..", "bin"))
@@ -22,11 +33,28 @@ os.environ.setdefault("KI_ROUTE_ENGINE", os.path.join(HERE, "..", "addons", "fas
 # documented way, from the environment (bin/license.py). tests/test_license.py and test_seats.py remove it.
 os.environ.setdefault("KI_LICENSE_PERSONAL", "Knowledge Index tests")
 
+
+# --- the data home: never the checkout ------------------------------------------------------------------
+# Without KI_HOME a checkout is its own data home (bin/paths.py), so a test wrote its usage records into the
+# checkout's logs/, next to those of a server that runs from it. Every test process gets a temporary KI_HOME,
+# also when the shell has one (it may be a live server's); a test that needs its own sets it. A child of a test
+# process (it has KI_TEST_GUARD) keeps the home its parent gave it.
+def _temp_home() -> None:
+    if os.environ.get("KI_TEST_GUARD") == "1" and os.environ.get("KI_HOME"):
+        return
+    home, owner = tempfile.mkdtemp(prefix="ki-test-home-"), os.getpid()
+    os.environ["KI_HOME"] = home
+    atexit.register(lambda: os.getpid() == owner and shutil.rmtree(home, ignore_errors=True))
+
+
+_temp_home()
+
 if BIN not in sys.path:
     sys.path.insert(0, BIN)
 # The modules of the paid add-ons in addons/<name>/ (link_scip, datadict, metrics, audit, rx_routes): the
 # tests import them by name, as each plugin.py does.
 ADDONS = os.path.abspath(os.path.join(HERE, "..", "addons"))
+CONTRIB = os.path.abspath(os.path.join(HERE, "..", "contrib"))
 for _name in ("scip", "datadict", "metrics", "audit", "fast-routes"):
     _dir = os.path.join(ADDONS, _name)
     if _dir not in sys.path:
@@ -121,3 +149,104 @@ def load_script(filename: str, module_name: str | None = None) -> ModuleType:
     sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
+
+
+# --- small helpers that several test modules use ---------------------------------------------------------
+def write(path: str, text: str) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def exe(path: str, text: str) -> None:
+    write(path, text)
+    os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
+
+
+def read(path: str) -> str:
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def run(script: str, *args: str) -> str:
+    p = subprocess.run([sys.executable, os.path.join(BIN, script), *args], capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    return p.stdout
+
+
+def save_graph(path: str, nodes: list[dict], links: list[dict] | None = None) -> None:
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"directed": False, "multigraph": False, "graph": {}, "nodes": nodes,
+                   "links": links or []}, fh)
+
+
+def node(nid: str, label: str, repo: str, sf: str, line: int = 1, **kw) -> dict:
+    return {"id": nid, "label": label, "repo": repo, "source_file": sf, "source_location": f"L{line}", **kw}
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **kw):
+        return None
+
+
+def serve(srv):
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def stop(*servers):
+    for s in servers:
+        s.shutdown()
+        s.server_close()
+
+
+class Clock:
+    def __init__(self, t=1_000_000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def cache_rotation(key: str) -> None:
+    """Put an orthogonal matrix for this KI_VECTOR_KEY into the cache of the current KI_HOME, in milliseconds:
+    two reflections, I - 2vv^T each, instead of the half minute of vector_key.build_matrix (tested once, in
+    tests/test_vector_key.py). The code under test then reads it as the matrix of an earlier build."""
+    import vector_key
+    dims = vector_key.DIMS
+    rng = random.Random(key)
+
+    def unit() -> list[float]:
+        v = [rng.gauss(0.0, 1.0) for _ in range(dims)]
+        n = math.sqrt(sum(x * x for x in v))
+        return [x / n for x in v]
+    u, v = unit(), unit()
+    uv = sum(a * b for a, b in zip(u, v))
+    # (I - 2uu^T)(I - 2vv^T) = I - 2uu^T - 2vv^T + 4(u.v)uv^T
+    rows = [tuple((1.0 if i == j else 0.0) - 2 * a * u[j] - 2 * b * v[j] + 4 * uv * a * v[j] for j in range(dims))
+            for i, (a, b) in enumerate(zip(u, v))]
+    vector_key._write_cache(vector_key.fingerprint(key), rows)
+
+
+class SearchEngine:
+    """Mixin for a TestCase over documents or code on disk: every search of the test runs with this program.
+    The server takes ripgrep when it is there and `grep` when it is not, so a machine tests only one of them."""
+
+    engine = ""      # "rg" or "grep"
+
+    def setUp(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        rg = shutil.which("rg") or os.environ.get("KI_TEST_RG")
+        if self.engine == "rg":
+            if not rg or not os.access(rg, os.X_OK):
+                self.skipTest("ripgrep is not on PATH (or set KI_TEST_RG to its binary)")
+            os.symlink(rg, os.path.join(folder, "rg"))
+        real = shutil.which
+        path = folder + os.pathsep + os.environ.get("PATH", "")
+        for p in (mock.patch.dict(os.environ, {"PATH": path}),
+                  mock.patch.object(shutil, "which", lambda cmd, *a, **kw: None if cmd == "rg" and self.engine == "grep"
+                                    else real(cmd, *a, **kw))):
+            p.start()
+            self.addCleanup(p.stop)
+        super().setUp()

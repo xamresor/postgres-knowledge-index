@@ -60,21 +60,23 @@ def _key(task_id: str) -> str:
     return hashlib.sha256(task_id.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def _plugins() -> list:
-    """The plugins with a tool that can be a task, when the setting `mcp_tasks` is on."""
+def _plugins(running: bool = False) -> list:
+    """The plugins with a tool that can be a task, when the setting `mcp_tasks` is on. `running`: also those whose
+    add-on is off now. The switch starts no new work, but a task that runs can still be watched and cancelled."""
     import tuning  # noqa: PLC0415
     if tuning.value("mcp_tasks") != "on":
         return []
     out: list = []
-    for name, mod in ki_core.PLUGIN_TOOLS.items():
-        if name in (getattr(mod, "TASKS", None) or ()) and mod not in out and not ki_core.switched_off(name):
+    for name, mod in list(ki_core.PLUGIN_TOOLS.items()):     # a copy: an add-on switched on meanwhile adds to it
+        if name in (getattr(mod, "TASKS", None) or ()) and mod not in out \
+                and not ki_core.switched_off(name) and (running or not ki_core.plugin_off(name)):
             out.append(mod)
     return out
 
 
 def _off() -> str | None:
     """Why no tool here can be a task, when the owner switched the tools off that could; else None."""
-    said = [ki_core.switched_off(name) for name, mod in ki_core.PLUGIN_TOOLS.items()
+    said = [ki_core.switched_off(name) for name, mod in list(ki_core.PLUGIN_TOOLS.items())
             if name in (getattr(mod, "TASKS", None) or ())]
     return next(filter(None, said), None)
 
@@ -128,7 +130,7 @@ def answer(msg, allowed: set[str] | None, who: str | None, handle) -> dict | Non
     method, mid, params = msg.get("method"), msg.get("id"), msg.get("params")
     if method not in METHODS and method != "server/discover" and not (method == "tools/call" and declared(params)):
         return handle(msg)
-    mods = _plugins()
+    mods = _plugins(running=method in METHODS)
     if not mods:
         if method in METHODS and (off := _off()):
             return _error(mid, -32601, f"no tasks here: {off}")

@@ -68,6 +68,7 @@ import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import base64
 import brand
+import client_address
 import contextlib
 import hashlib
 import hmac
@@ -103,6 +104,7 @@ MAX_TXNS = _env_int("KI_OAUTH_MAX_TXNS", 1000)           # sign-ins in progress 
 CLIENT_DAYS = _env_int("KI_OAUTH_CLIENT_DAYS", 1)        # a client nobody signed in with goes after this
 TXNS_PER_CLIENT = _env_int("KI_OAUTH_TXNS_PER_CLIENT", 20)  # sign-ins in progress of one client
 TXNS_PER_ADDRESS = _env_int("KI_OAUTH_TXNS_PER_ADDRESS", 10)  # sign-ins in progress of one client address
+TOKEN_FIELDS = ("grant_type", "client_id", "code", "redirect_uri", "code_verifier", "refresh_token")   # of POST /token
 TXN_FRESH = 60       # a sign-in younger than this never gives way to another address
 REFRESH_DAYS = _env_int("KI_OAUTH_REFRESH_DAYS", 0)      # a refresh token ends after this time; 0 = no end
 ROTATE_OVERLAP = 60  # seconds the access token a refresh replaced still works (requests in flight)
@@ -608,7 +610,8 @@ class Server:
             # Full: room is made only at the cost of the flood. An address over its own limit loses its own
             # oldest sign-in; a full client or a full list loses one of the busiest address, or one older
             # than TXN_FRESH. A fresh sign-in of another person never goes: then this request is refused.
-            own = sorted((t["created"], k) for k, t in self.txns.items() if t.get("ip") == ip)
+            net = client_address.limit_key(ip)
+            own = sorted((t["created"], k) for k, t in self.txns.items() if client_address.limit_key(t.get("ip", "")) == net)
             if len(own) >= TXNS_PER_ADDRESS > 0:
                 del self.txns[own[0][1]]
             same = [k for k, t in self.txns.items() if t["client_id"] == client["client_id"]]
@@ -618,7 +621,7 @@ class Server:
             now = self.now()
             self.txns[txn] = {"client_id": client["client_id"], "redirect_uri": redirect,
                               "state": q.get("state", ""), "challenge": q["code_challenge"], "ip": ip,
-                              "created": now, "exp": now + CODE_TTL, "api_challenge": None}
+                              "created": now, "exp": now + CODE_TTL, "second": None}
         self._end_dropped()
         return txn
 
@@ -626,10 +629,10 @@ class Server:
         """Drop one sign-in of `keys`: the oldest of this address, else the oldest of the address with the
         most (two or more: more than one person makes), else the oldest one older than TXN_FRESH. False
         when every one is the fresh sign-in of another address. The caller holds the lock."""
-        rows = sorted((self.txns[k]["created"], k, self.txns[k].get("ip", "")) for k in keys)
+        rows = sorted((self.txns[k]["created"], k, client_address.limit_key(self.txns[k].get("ip", ""))) for k in keys)
         if not rows:
             return False
-        mine = [k for _, k, a in rows if a == ip]
+        mine = [k for _, k, a in rows if a == client_address.limit_key(ip)]
         if not mine:
             count: dict[str, int] = {}
             for _, _, a in rows:
@@ -647,7 +650,8 @@ class Server:
     def password_step(self, txn_id: str, username: str, password: str) -> tuple[str, str | None]:
         """-> ("code", None) when a code is needed next, ("done", redirect URL) when signed in."""
         txn = self._txn(txn_id)
-        txn["user"] = username
+        # A new password step ends the one before it: its code step must not go on under this name.
+        txn["second"] = None
         try:
             data = self._post(txn, {"username": username, "password": password})
         except ki_login.LoginError as e:
@@ -655,20 +659,22 @@ class Server:
             raise
         challenge = ki_login.challenge_of(data)
         if challenge:
-            txn["api_challenge"] = challenge
+            txn["second"] = (username, challenge)   # one value: the code step takes both or none
             return "code", None
-        return "done", self._finish(txn_id, data.get("token"))
+        return "done", self._finish(txn_id, data.get("token"), username)
 
     def code_step(self, txn_id: str, code: str) -> str:
         txn = self._txn(txn_id)
-        if not txn.get("api_challenge"):
+        second = txn.get("second")       # read once: a password step at the same time clears it
+        if not second:
             raise OAuthError(400, "invalid_request", "no second step pending")
+        user, challenge = second
         try:
-            data = self._post(txn, {"challenge": txn["api_challenge"], "code": code.strip()})
+            data = self._post(txn, {"challenge": challenge, "code": code.strip()})
         except ki_login.LoginError as e:
-            self._event(txn.get("user", "?"), "sign-in refused", f"code: {str(e)[:180]}")
+            self._event(user, "sign-in refused", f"code: {str(e)[:180]}")
             raise
-        return self._finish(txn_id, data.get("token"))
+        return self._finish(txn_id, data.get("token"), user)
 
     SSO_TTL = 600   # a sign-in that went to the identity provider may take this long (MFA, a new password)
 
@@ -685,10 +691,7 @@ class Server:
         that ended meanwhile ends the token too (_finish), and the person starts again."""
         with self.lock:
             self._expire()
-            txn = self.txns.get(txn_id)
-            if txn is not None:
-                txn["user"] = user
-        return self._finish(txn_id, token)
+        return self._finish(txn_id, token, user)
 
     def _post(self, txn: dict, body: dict) -> dict:
         if self.login_post is not None:
@@ -712,7 +715,8 @@ class Server:
             raise OAuthError(400, "invalid_request", "the sign-in took too long: start it again")
         return txn
 
-    def _finish(self, txn_id: str, token: str | None) -> str:
+    def _finish(self, txn_id: str, token: str | None, user: str) -> str:
+        """`token` belongs to `user`, whom this very step signed in: never a name from an earlier step."""
         if not isinstance(token, str) or not token:
             raise ki_login.LoginError("the API answered without a token")
         with self.lock:
@@ -722,7 +726,7 @@ class Server:
                 self._plain[_sha(token)] = token
                 self.codes[code] = {"token": token, "tid": _sha(token), "client_id": txn["client_id"],
                                     "redirect_uri": txn["redirect_uri"], "challenge": txn["challenge"],
-                                    "exp": self.now() + CODE_TTL, "user": txn.get("user", "")}
+                                    "exp": self.now() + CODE_TTL, "user": user}
             else:
                 # The transaction ended (it expired, or a second submit of the same form took it), but
                 # the API already gave this sign-in a token. Nothing holds it: end it upstream.
@@ -731,9 +735,9 @@ class Server:
         if not txn:
             self._end_dropped()
             raise OAuthError(400, "invalid_request", "the sign-in took too long: start it again")
-        self._seen(txn["client_id"], txn.get("user", ""))
+        self._seen(txn["client_id"], user)
         client = self.clients.get(txn["client_id"], {})
-        self._event(txn.get("user", "?"), "browser sign-in", str(client.get("client_name") or txn["client_id"])[:80])
+        self._event(user or "?", "browser sign-in", str(client.get("client_name") or txn["client_id"])[:80])
         query = {"code": code}
         if txn["state"]:
             query["state"] = txn["state"]
@@ -863,6 +867,13 @@ class Server:
             held.append(entry["tid"])
 
     def _token(self, form: dict, held: list[str], taking: list[str]) -> dict:
+        # A JSON body may hold any type; every field used here is text (null = left out).
+        form = {k: form[k] for k in TOKEN_FIELDS if form.get(k) is not None}
+        for k, v in form.items():
+            try:
+                v.encode()          # half of a surrogate pair is a str that has no bytes
+            except (AttributeError, UnicodeEncodeError):
+                raise OAuthError(400, "invalid_request", f"{k} must be a text value") from None
         grant = form.get("grant_type")
         if grant in ("authorization_code", "refresh_token"):
             self._known_client(form)

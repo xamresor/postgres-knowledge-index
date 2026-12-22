@@ -9,7 +9,6 @@ import os
 import re
 import subprocess
 import tempfile
-import threading
 import types
 import unittest
 import urllib.error
@@ -18,7 +17,7 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from unittest import mock
 
-from _kitest import BIN
+from _kitest import BIN, NoRedirect, serve
 
 import addons
 import ki_api
@@ -26,16 +25,6 @@ import ki_core
 import plugins
 import settings
 from test_oauth import FakeApi, ki_http  # the fake webhooks: user ann, password, then a code
-
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a, **kw):
-        return None
-
-
-def serve(srv):
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv
 
 
 def member_plugin():
@@ -126,7 +115,6 @@ class SettingsPage(unittest.TestCase):
 
     # ---------------------------------------------------------------- license and feedback routes
     def test_license_and_feedback_forms(self):
-        import feedback
         import license
         from test_license import Hello, PUBLIC, make_key
         lhome = tempfile.TemporaryDirectory()
@@ -266,7 +254,8 @@ class SettingsPage(unittest.TestCase):
 class RestartAndPieces(unittest.TestCase):
     def test_which_switches_need_a_restart(self):
         mod = types.SimpleNamespace(login=lambda *a: None, permissions=lambda *a: None)
-        with mock.patch.object(plugins, "installed", lambda: {"users": "/x/users"}), \
+        users = plugins.in_repository()["users"]
+        with mock.patch.object(plugins, "installed", lambda: {"users": users}), \
                 mock.patch.object(plugins, "load", lambda name, path: mod):
             self.assertTrue(addons.needs_restart("users"))
             self.assertIn("users", addons.known())

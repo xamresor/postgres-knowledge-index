@@ -73,6 +73,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import admin  # noqa: E402
+import client_address  # noqa: E402
 import code_guard  # noqa: E402
 import ki_core  # noqa: E402
 import mcp_rpc  # noqa: E402
@@ -650,6 +651,7 @@ class Handler(BaseHTTPRequestHandler):
     hook_env: dict = {}   # KI_LOGIN_URL, KI_HOOK_HEADERS for the admin sign-in: there also with KI_OAUTH=off
 
     deadline = float("inf")
+    _unread = False       # this request has a body that nobody has read yet
 
     def setup(self) -> None:
         super().setup()
@@ -657,7 +659,32 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_one_request(self) -> None:
         self.deadline = time.monotonic() + REQUEST_TIMEOUT   # read at call time: tests change it
+        self._unread = False
         super().handle_one_request()
+
+    def parse_request(self) -> bool:
+        """Also: does the request declare a body? Until somebody reads it, `_unread` ends the connection with the
+        answer (end_headers), for every method. A body whose length this server does not know (Transfer-Encoding,
+        two lengths) is refused: a proxy in front may see its end elsewhere, and what is left would be parsed as
+        the next request, perhaps on the connection of another person."""
+        if not super().parse_request():
+            return False
+        lengths = {v.strip() for v in self.headers.get_all("Content-Length") or []}
+        self._unread = bool(lengths - {"0"})
+        if mcp_rpc.headers_malformed(self.headers):      # a length may stand after the line that ended the headers
+            self._unread = True
+            self._send(400, {"error": mcp_rpc.MALFORMED})
+            return False
+        if self.headers.get("Transfer-Encoding") is not None or len(lengths) > 1:
+            self._unread = True
+            self._send(400, {"error": "send the body with one Content-Length and no Transfer-Encoding"})
+            return False
+        return True
+
+    def end_headers(self) -> None:
+        if self._unread and not self.close_connection:
+            self.send_header("Connection", "close")   # sets close_connection too
+        super().end_headers()
 
     def log_message(self, fmt: str, *args) -> None:  # request line only, never headers
         line = fmt % args
@@ -680,18 +707,9 @@ class Handler(BaseHTTPRequestHandler):
             # as the next request on a kept-alive connection.
             self.send_header("Connection", "close")
             self.close_connection = True
-        else:
-            self._close_if_unread()
         self.end_headers()
         if data:
             self.wfile.write(data)
-
-    def _close_if_unread(self) -> None:
-        """An answer to a POST whose body nobody read (a redirect to the sign-in, a refusal) ends the
-        connection: the unread body must not be parsed as the next request."""
-        if self.command == "POST" and not getattr(self, "_body_read", False):
-            self.send_header("Connection", "close")
-            self.close_connection = True
 
     def _client_ip(self) -> str:
         """The address of the client. Behind a trusted proxy (this machine, or KI_TRUSTED_PROXIES) it is
@@ -700,7 +718,7 @@ class Handler(BaseHTTPRequestHandler):
         peer = self.client_address[0]
         fwd = self.headers.get("X-Forwarded-For")
         if fwd and _trusted_proxy(peer):
-            return fwd.split(",")[-1].strip() or peer
+            return client_address.without_port(fwd.split(",")[-1].strip()) or peer
         return peer
 
     def _self_call(self) -> bool:
@@ -736,7 +754,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def _other_method(self) -> None:
         """PUT, PATCH, DELETE: only a plugin route takes them (SCIM of the users plugin)."""
-        self._body_read = False
         if not self._plugin_http(self.command, self.path.split("?")[0]):
             self._not_allowed()
 
@@ -780,7 +797,6 @@ class Handler(BaseHTTPRequestHandler):
         # browser blocked the final 302 to the MCP client's loopback callback after a good sign-in.
         for k, v in (headers or {}).items():
             self.send_header(k, v)
-        self._close_if_unread()
         self.end_headers()
         self.wfile.write(body)
 
@@ -789,7 +805,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Location", url)
         self.send_header("Content-Length", "0")
         self.send_header("Cache-Control", "no-store")
-        self._close_if_unread()
         self.end_headers()
 
     def _body(self) -> bytes | None:
@@ -800,7 +815,7 @@ class Handler(BaseHTTPRequestHandler):
         if length < 0 or length > MAX_BODY:
             return None
         data = self.rfile.read(length)
-        self._body_read = True
+        self._unread = False
         return data
 
     def _form(self) -> dict | None:
@@ -827,11 +842,16 @@ class Handler(BaseHTTPRequestHandler):
                 return v
         return None
 
+    def _secure(self) -> str:
+        """`; Secure` for a cookie when people reach this server over https: the proxy says so for this request, or
+        KI_PUBLIC_URL does (a proxy may leave the header out)."""
+        return "; Secure" if (self.headers.get("X-Forwarded-Proto") or "") == "https" \
+            or self._public_base().startswith("https://") else ""
+
     def _set_cookie(self, sid: str, max_age: int) -> dict:
-        secure = "; Secure" if (self.headers.get("X-Forwarded-Proto") or "") == "https" else ""
         prefix = (self.headers.get("X-Forwarded-Prefix") or "").rstrip("/")
         return {"Set-Cookie": f"{admin.COOKIE}={sid}; Path={prefix}/admin; HttpOnly; "
-                              f"SameSite=Strict; Max-Age={max_age}{secure}"}
+                              f"SameSite=Strict; Max-Age={max_age}{self._secure()}"}
 
     def _admin(self, method: str, path: str) -> None:
         """The admin pages (part of the core): there when the server has admins (KI_ADMINS, admins.txt or
@@ -1204,12 +1224,10 @@ class Handler(BaseHTTPRequestHandler):
         return public_base()
 
     def _sso_cookie(self, value: str, max_age: int) -> dict:
-        secure = "; Secure" if (self.headers.get("X-Forwarded-Proto") or "") == "https" \
-            or self._public_base().startswith("https://") else ""
         prefix = (self.headers.get("X-Forwarded-Prefix") or "").rstrip("/")
         # Lax: the provider sends the browser back with a top-level GET from its own site.
         return {"Set-Cookie": f"{self.SSO_COOKIE}={value}; Path={prefix}/sso; HttpOnly; SameSite=Lax; "
-                              f"Max-Age={max_age}{secure}"}
+                              f"Max-Age={max_age}{self._secure()}"}
 
     def _sso_error(self, purpose: str, txn: str, message: str, status: int = 200) -> None:
         base = self._base()
@@ -1428,7 +1446,6 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "not found"})
 
     def do_POST(self) -> None:  # noqa: N802
-        self._body_read = False  # one handler serves every request of a kept-alive connection
         path = self.path.split("?")[0]
         if path == "/admin" or path.startswith("/admin/"):
             self._admin("POST", path.rstrip("/"))
@@ -1469,7 +1486,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(413, {"error": "body too large"})
             return
         raw = self.rfile.read(length)
-        self._body_read = True
+        self._unread = False
         try:
             payload = json.loads(raw or b"null")
         except (ValueError, UnicodeDecodeError):
@@ -1619,7 +1636,12 @@ def main() -> int:
         return 0
     import addons
     import plugins
-    on = sorted(n for n in addons.enabled() if plugins.is_access(n))
+    try:
+        on = sorted(n for n in addons.enabled() if plugins.is_access(n))
+    except OSError as e:      # with an access plugin installed, never go on as if it were off
+        print(f"ki-http: not started: {e}. An access plugin is installed, and without the list of add-ons this server "
+              "does not know whether it guards it.", file=sys.stderr)
+        return 2
     if len(on) > 1:
         log(f"ki-http: {len(on)} access plugins are on ({', '.join(on)}); {on[0]} answers the sign-in, the others "
             f"do nothing. Switch the others off: ki addon off <name>.")

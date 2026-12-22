@@ -14,6 +14,7 @@ import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 import json
 import sys
 import time
+from email.errors import MultipartInvariantViolationDefect, NoBoundaryInMultipartDefect, StartBoundaryNotFoundDefect
 from http.server import ThreadingHTTPServer
 
 import ki_core
@@ -41,6 +42,19 @@ class QuietServer(ThreadingHTTPServer):
             sys.stderr.flush()
             return
         super().handle_error(request, client_address)
+
+
+MALFORMED = "malformed header line"
+# What the parser notes about the header of a multipart body: it gets the headers alone and misses the parts.
+_NO_BODY_YET = (MultipartInvariantViolationDefect, NoBoundaryInMultipartDefect, StartBoundaryNotFoundDefect)
+
+
+def headers_malformed(headers) -> bool:
+    """Did the parser of the standard library (http.client.parse_headers) leave out a header line? At a line that is
+    no header (no colon, a space before it) it notes a defect and takes the rest for a body; at an empty line made of
+    bare carriage returns it does so without a defect. A Content-Length or a Host in that rest is not seen, while a
+    proxy in front may have seen it. (`message/*` is refused too: its body is always parsed. No route takes one.)"""
+    return bool(headers.get_payload()) or any(not isinstance(d, _NO_BODY_YET) for d in headers.defects)
 
 
 def progress_token(params) -> str | int | None:
@@ -130,7 +144,7 @@ def _handle(msg, call, instructions, extra_tools, extra_calls, on_call, on_initi
             return rpc_error(mid, -32602, "name must be a string")
         if name in extra_calls:
             return rpc_result(mid, {"content": [{"type": "text", "text": extra_calls[name](args)}], "isError": False})
-        if name not in ki_core.TOOLS_BY_NAME:
+        if not ki_core.known_tool(name):
             return rpc_error(mid, -32602, f"unknown tool: {name}")
         if not isinstance(args, dict):
             return rpc_error(mid, -32602, "arguments must be an object")

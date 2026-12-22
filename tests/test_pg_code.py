@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -254,6 +255,39 @@ class GrepParity(_Grep):
         self.publish(names=["api"])
         want, got = self.both({"pattern": "foo", "limit": 500})
         self.assertEqual(got, want)
+
+
+class _Sleepy:
+    """A connection whose search of the code lines takes 20 seconds."""
+
+    def __init__(self, db):
+        self.db, self.transaction = db, db.transaction
+
+    def execute(self, sql, *args):
+        slow = "(SELECT 0 FROM pg_sleep(20)) = 0 AND "
+        return self.db.execute(sql.replace("WHERE f.project", f"WHERE {slow}f.project"), *args)
+
+
+class OutOfTime(_Grep):
+    """The time limit runs out while the statement runs: it is cancelled, and the connection stays usable."""
+
+    def test_the_search_is_cancelled_and_the_answer_says_so(self):
+        import pg_code
+        self.publish()
+        real_grep, real_count = pg_code.grep, pg_code.count
+        with mock.patch.object(pg_code, "TIMEOUT_MS", 500), \
+                mock.patch.object(pg_code, "grep", lambda db, *a: real_grep(_Sleepy(db), *a)), \
+                mock.patch.object(pg_code, "count", lambda db, *a: real_count(_Sleepy(db), *a)):
+            for count in (False, True):
+                with self.subTest(count=count):
+                    started = time.monotonic()
+                    out = ki_core.code_grep({"pattern": "foo", "project": "api"}, None, count)
+                    self.assertIn("api: (search timed out", out)
+                    self.assertGreaterEqual(time.monotonic() - started, 0.4)
+                    self.assertLess(time.monotonic() - started, 10)
+        self.assertIn("foo", ki_core.code_grep({"pattern": "foo", "project": "api"}, None))
+        self.assertEqual(self.db.execute("SHOW statement_timeout").fetchone()[0], "0")
+        self.db.rollback()
 
 
 class AddonOff(_Grep):

@@ -14,7 +14,6 @@ import http.client
 import http.cookiejar
 import json
 import os
-import re
 import socket
 import subprocess
 import sys
@@ -28,7 +27,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
-from _kitest import BIN  # noqa: F401
+from _kitest import BIN, NoRedirect, serve, stop  # noqa: F401
 
 import admin
 import ki_core
@@ -38,22 +37,6 @@ from test_oauth import STATE, FakeApi, ki_http
 from test_users import users
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-
-def serve(srv):
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv
-
-
-def stop(*servers):
-    for s in servers:
-        s.shutdown()
-        s.server_close()
-
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a, **kw):
-        return None
 
 
 def ident(projects=("api",)):
@@ -921,6 +904,26 @@ class UsersStoreUnderLoad(unittest.TestCase):
             data = json.load(f)["users"]
         self.assertEqual(data["ann"]["projects"], ["api", "web"])  # the server's change survived
         self.assertEqual(data["bob"]["tokens"], {})                # and the command line's too
+
+
+class ThrottlePerNetwork(unittest.TestCase):
+    """An IPv6 client can send every request from another address of its /64: the limit counts the /64."""
+
+    @staticmethod
+    def allowed(addresses) -> int:
+        t = admin.Throttle(per_ip=5, total=0, window=300)
+        return sum(t.hit(a) is None for a in addresses)
+
+    def test_one_ipv6_network_is_one_address(self):
+        self.assertEqual(self.allowed(f"2001:db8:1:2::{i:x}" for i in range(50)), 5)
+        self.assertEqual(self.allowed(f"2001:db8:1:{i:x}::1" for i in range(50)), 50)
+
+    def test_an_ipv4_address_in_ipv6_form_is_that_ipv4_address(self):
+        self.assertEqual(self.allowed(["192.0.2.1", "::ffff:192.0.2.1"] * 10), 5)
+        self.assertEqual(self.allowed(f"::ffff:192.0.2.{i}" for i in range(50)), 50)
+
+    def test_other_keys_stay_as_they_are(self):
+        self.assertEqual(self.allowed(["ann", "bob", "", "a:b"] * 2), 8)
 
 
 class LoginThrottle(unittest.TestCase):

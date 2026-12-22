@@ -25,6 +25,8 @@ Known differences from qmd (on purpose or not worth the code):
   * Several collections in one search: each sub-query searches their union once. qmd's MCP worker made
     one list per collection; the qmd CLI searched every collection and dropped the others afterwards.
     For one collection, or for all default collections, the three agree.
+  * The searched collections are filtered inside the ranking. qmd ranks the whole index, takes the first
+    200 documents (or 60 chunks) and filters those, so a small collection beside a large one lost its hits.
   * Vectors of a deleted document's content are dropped at the end of a build. qmd kept them in its
     vector table, where they took places among the nearest chunks and then were filtered out.
   * The embedding chunks are qmd's first, character-based pass (2,700 characters, 15% overlap). qmd then
@@ -38,12 +40,12 @@ CLI: `pg_docs.py sync <stage> [<contract stage>]` (what bin/ki runs), `pg_docs.p
 from __future__ import annotations
 import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
+import contextlib
 import hashlib
 import math
 import os
 import re
 import sys
-import time
 import threading
 import time
 import unicodedata
@@ -759,9 +761,11 @@ def _match_sql(match: str) -> tuple[list[str], str, list] | None:
     return ctes, sel, args
 
 
-def bm25(conn, match: str, limit: int | None = None) -> list[tuple[int, float]]:
+def bm25(conn, match: str, limit: int | None = None, collections: list[str] | None = None) -> list[tuple[int, float]]:
     """FTS5 `bm25(documents_fts, 1.5, 4.0, 1.0)` of every active document that matches `match`:
-    [(document id, score)], best (most negative) first, ties by id.
+    [(document id, score)], best (most negative) first, ties by id. With `collections` only their documents
+    are ranked and count for `limit`; the scores stay those over the whole index (idf, mean length), as
+    in qmd.
 
     Per phrase k: idf = ln((N - hits + 0.5) / (hits + 0.5)), at least 1e-6; f = the phrase's
     occurrences weighted by field. score = -sum idf * f * (k1 + 1) / (f + k1 * (1 - b + b * D / avgdl)),
@@ -773,6 +777,9 @@ def bm25(conn, match: str, limit: int | None = None) -> list[tuple[int, float]]:
     ctes, sel, args = built
     idf = ("(CASE WHEN ln((s.n - h.h + 0.5) / (h.h + 0.5)) <= 0 THEN 1e-6::float8 "
            "ELSE ln((s.n - h.h + 0.5) / (h.h + 0.5)) END)")
+    if collections is not None:
+        sel = f"SELECT x.doc_id FROM ({sel}) x JOIN doc_documents d ON d.id = x.doc_id WHERE d.collection = ANY(%s)"
+        args = args + [list(collections)]
     term = (f"{idf} * ((o.f * {K1 + 1.0!r}::float8) / (o.f + {K1!r}::float8 * "
             f"(1 - {B!r}::float8 + {B!r}::float8 * l.ntok / (s.tok / s.n))))")
     sql = (f"WITH {', '.join(ctes)}, "
@@ -854,18 +861,13 @@ def fts_search(conn, query: str, limit: int, collections: list[str]) -> list[dic
     if not match:
         return []
     _arm(conn)
-    ranked = bm25(conn, match, limit * 10)
+    ranked = bm25(conn, match, limit, collections)
     docs = _docs(conn, [i for i, _ in ranked])
-    wanted = set(collections)
     out = []
     for i, score in ranked:
         coll, path, title, h, body = docs[i]
-        if coll not in wanted:
-            continue
         out.append({"file": f"qmd://{coll}/{path}", "displayPath": f"{coll}/{path}", "title": title,
                     "hash": h, "body": body, "score": abs(score) / (1 + abs(score))})
-        if len(out) >= limit:
-            break
     return out
 
 
@@ -881,20 +883,15 @@ def fts_sum_search(conn, queries: list[str], limit: int, collections: list[str])
         match = _capped(q)
         if match:
             _arm(conn)
-        for i, score in (bm25(conn, match, 500) if match else []):
+        for i, score in (bm25(conn, match, 500, collections) if match else []):
             total[i] = total.get(i, 0.0) + abs(score)
-    ranked = sorted(total.items(), key=lambda kv: (-kv[1], kv[0]))
-    docs = _docs(conn, [i for i, _ in ranked[:limit * 10]])
-    wanted = set(collections)
+    ranked = sorted(total.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
+    docs = _docs(conn, [i for i, _ in ranked])
     out = []
-    for i, score in ranked[:limit * 10]:
+    for i, score in ranked:
         coll, path, title, h, body = docs[i]
-        if coll not in wanted:
-            continue
         out.append({"file": f"qmd://{coll}/{path}", "displayPath": f"{coll}/{path}", "title": title,
                     "hash": h, "body": body, "score": score / (1 + score)})
-        if len(out) >= limit:
-            break
     return out
 
 
@@ -946,18 +943,34 @@ def fusion(collections=None) -> str:
     return tuning.value_for("docs_fusion", tuning.projects_of(collections))
 
 
+def arm_vectors(conn) -> None:
+    """Before a vector search with a filter, in the same transaction. The shipped schema has no vector index: every
+    chunk of the searched projects is compared, and the answer is exact. An owner of a large index may add an HNSW
+    index (020_docs.sql). Postgres then takes the nearest `hnsw.ef_search` (40) chunks of ALL projects and filters
+    them afterwards: a small project beside a large one gets few hits or none. pgvector 0.8 can go on reading the
+    index until the filter let enough through; that is switched on here when there is such an index. It stops at
+    `hnsw.max_scan_tuples` (20,000), so in a much larger index a small project can still miss hits."""
+    conn.execute("SELECT set_config('hnsw.iterative_scan', 'relaxed_order', true) FROM pg_extension "
+                 r"WHERE extname = 'vector' AND extversion ~ '^(0\.([89]|\d\d)|[1-9])' AND EXISTS "
+                 "(SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am a ON a.oid = c.relam "
+                 "WHERE i.indrelid = 'doc_chunks'::regclass AND i.indisvalid AND a.amname = 'hnsw')")
+
+
 def vec_search(conn, vector: list[float], model: str, limit: int, collections: list[str]) -> list[dict]:
-    """qmd searchVec: the limit x 3 nearest chunks (cosine), their active documents in these
-    collections, the best chunk per file."""
+    """qmd searchVec: the limit x 3 nearest chunks (cosine) of the active documents in these collections,
+    their documents, the best chunk per file. qmd takes the nearest chunks of the whole index and filters
+    afterwards: a small project beside a large one then got nothing."""
     v = "[" + ",".join(repr(float(x)) for x in vector) + "]"
     _arm(conn)
+    arm_vectors(conn)
     rows = conn.execute(
-        "WITH nn AS (SELECT hash, pos, embedding <=> %s::vector AS dist FROM doc_chunks WHERE model = %s "
-        "ORDER BY embedding <=> %s::vector LIMIT %s) "
+        "WITH nn AS (SELECT k.hash, k.pos, k.embedding <=> %s::vector AS dist FROM doc_chunks k WHERE k.model = %s "
+        "AND k.hash IN (SELECT hash FROM doc_documents WHERE active AND collection = ANY(%s)) "
+        "ORDER BY k.embedding <=> %s::vector LIMIT %s) "
         "SELECT d.collection, d.path, d.title, d.hash, c.doc, nn.pos, nn.dist FROM nn "
         "JOIN doc_documents d ON d.hash = nn.hash AND d.active JOIN doc_content c ON c.hash = d.hash "
         "WHERE d.collection = ANY(%s) ORDER BY nn.dist, d.id",
-        (v, model, v, limit * 3, list(collections))).fetchall()
+        (v, model, list(collections), v, limit * 3, list(collections))).fetchall()
     best: dict[str, dict] = {}
     for coll, path, title, h, body, pos, dist in rows:
         f = f"qmd://{coll}/{path}"
@@ -984,14 +997,42 @@ def _validate(searches: list[dict]) -> None:
                              "queries. Use lex for exclusions.")
 
 
+def vectors_ready(conn, model: str) -> bool:
+    """Does the index hold vectors of this model? Raises vector_key.VectorKeyError when it does and they
+    were built with another KI_VECTOR_KEY."""
+    if conn.execute("SELECT 1 FROM doc_chunks WHERE model = %s LIMIT 1", (model,)).fetchone() is None:
+        return False
+    vector_key.check(stored_key_fp(conn))
+    return True
+
+
+def question_vectors(searches: list[dict], embedder, db=None) -> dict:
+    """{text: vector} of the vec and hyde sub-queries, for `search(vectors=...)`. Asks the embedding server,
+    which can take seconds: without `db` no connection is held meanwhile, and the caller should hold no job
+    slot. No request when the index has no vectors of this model. Raises embed_client.EmbedError."""
+    texts = list(dict.fromkeys(s["query"] for s in searches if s["type"] in ("vec", "hyde")))
+    if not texts or embedder is None:
+        return {}
+    _validate(searches)
+    with contextlib.nullcontext(db) if db is not None else conn() as c:
+        ready = vectors_ready(c, embedder.model)
+        c.rollback()
+    if not ready:
+        return {}
+    return dict(zip(texts, (vector_key.rotate(v) for v in embedder.embed_queries(texts))))
+
+
 def search(conn, searches: list[dict], collections: list[str] | None = None, limit: int = 10,
-           min_score: float = 0.0, explain: bool = False, intent: str | None = None, embedder=None) -> list[dict]:
+           min_score: float = 0.0, explain: bool = False, intent: str | None = None, embedder=None,
+           vectors: dict | None = None) -> list[dict]:
     """qmd structuredSearch without the reranker, and the hits as qmd's MCP `query` tool returns them:
     {file: "collection/path", title, score, snippet, line, docid: "#abc123"[, explain]}.
 
-    `searches` are typed sub-queries ({"type": "lex" | "vec" | "hyde", "query": ...}). Without an
-    embedder the vec/hyde ones are skipped, as qmd skips them without vectors. An embedder that fails
-    raises embed_client.EmbedError."""
+    `searches` are typed sub-queries ({"type": "lex" | "vec" | "hyde", "query": ...}). `vectors` holds the
+    vectors of the vec/hyde ones, made by `question_vectors` with `embedder` (its model names the stored
+    vectors). Without them the embedder is asked here, before the time budget starts; it raises
+    embed_client.EmbedError when it fails. Without an embedder the vec/hyde ones are skipped, as qmd
+    skips them without vectors."""
     _LAST.keywords = True
     _LAST.dropped = []
     if not searches:
@@ -1000,10 +1041,13 @@ def search(conn, searches: list[dict], collections: list[str] | None = None, lim
     _LAST.projects = tuning.projects_of(collections)
     budget = docs_timeout(_LAST.projects)
     _LAST.budget = budget
-    _LAST.deadline = time.monotonic() + budget if budget > 0 else None
+    _LAST.deadline = None
     try:
+        if vectors is None:
+            vectors = question_vectors(searches, embedder, conn)
+        _LAST.deadline = time.monotonic() + budget if budget > 0 else None      # not before the vectors are here
         _arm(conn)       # every statement of this search runs inside the budget (SET LOCAL: until the rollback)
-        return _search(conn, searches, collections, limit, min_score, explain, intent, embedder)
+        return _search(conn, searches, collections, limit, min_score, explain, intent, embedder, vectors)
     except Exception as e:
         if psycopg is not None and isinstance(e, psycopg.errors.QueryCanceled) and _LAST.deadline is not None:
             raise TimedOut(budget) from None
@@ -1013,7 +1057,7 @@ def search(conn, searches: list[dict], collections: list[str] | None = None, lim
         conn.rollback()   # read only: do not hold a snapshot open; ends the SET LOCAL
 
 
-def _search(conn, searches, collections, limit, min_score, explain, intent, embedder) -> list[dict]:
+def _search(conn, searches, collections, limit, min_score, explain, intent, embedder, vectors) -> list[dict]:
     colls = _collection_set(conn, collections)
     lists: list[list[dict]] = []
     meta: list[dict] = []
@@ -1030,13 +1074,11 @@ def _search(conn, searches, collections, limit, min_score, explain, intent, embe
             if hits:
                 lists.append(hits)
                 meta.append({"source": "fts", "queryType": "lex", "query": s["query"]})
-    vec = [s for s in searches if s["type"] in ("vec", "hyde")]
-    if vec and embedder is not None and conn.execute(
-            "SELECT 1 FROM doc_chunks WHERE model = %s LIMIT 1", (embedder.model,)).fetchone():
-        vector_key.check(stored_key_fp(conn))      # refuses vectors built with another KI_VECTOR_KEY
-        vectors = [vector_key.rotate(v) for v in embedder.embed_queries([s["query"] for s in vec])]
-        for s, v in zip(vec, vectors):
-            hits = vec_search(conn, v, embedder.model, 20, colls)
+    if vectors and vectors_ready(conn, embedder.model):      # again: a build may have ended in between
+        for s in searches:
+            if s["type"] not in ("vec", "hyde"):
+                continue
+            hits = vec_search(conn, vectors[s["query"]], embedder.model, 20, colls)
             if hits:
                 lists.append(hits)
                 meta.append({"source": "vec", "queryType": s["type"], "query": s["query"]})
@@ -1134,16 +1176,18 @@ def _like(s: str) -> str:
     return f"%{s}"
 
 
-def get(conn, spec: str, cwd: str | None = None) -> str:
+def get(conn, spec: str, cwd: str | None = None, may_read=None) -> str:
     """The text `qmd get <spec>` prints, as bin/ki_core.py `run` returns it (stripped; a miss is
-    `[stderr] Document not found: <spec>`). `cwd` resolves a relative file system path."""
+    `[stderr] Document not found: <spec>`). `cwd` resolves a relative file system path. `may_read(path)`:
+    a `#docid` names a content, which several projects can hold; the first copy the caller may read is
+    meant. It is not an access check: the caller of this function checks the path in the answer."""
     try:
-        return _get(conn, spec, cwd or os.getcwd())
+        return _get(conn, spec, cwd or os.getcwd(), may_read)
     finally:
         conn.rollback()
 
 
-def _get(conn, filename: str, cwd: str) -> str:
+def _get(conn, filename: str, cwd: str, may_read=None) -> str:
     missing = f"[stderr] Document not found: {filename}"
     path, from_line, max_lines = filename, None, None
     m = re.search(r":(\d+):(\d+)$", path)
@@ -1160,11 +1204,12 @@ def _get(conn, filename: str, cwd: str) -> str:
     sel = ("SELECT d.collection, d.path, c.doc, d.hash, d.title FROM doc_documents d JOIN doc_content c "
            "ON c.hash = d.hash WHERE d.active AND ")
     if _is_docid(path):
-        row = conn.execute("SELECT collection, path FROM doc_documents WHERE active AND hash LIKE %s "
-                           "ORDER BY id LIMIT 1", (_norm_docid(path) + "%",)).fetchone()
-        if not row:
+        rows = conn.execute("SELECT collection, path FROM doc_documents WHERE active AND hash LIKE %s "
+                            "ORDER BY id", (_norm_docid(path) + "%",)).fetchall()
+        copies = [f"qmd://{coll}/{rel}" for coll, rel in rows]
+        path = next((p for p in copies if may_read is None or may_read(p)), None)
+        if path is None:
             return missing
-        path = f"qmd://{row[0]}/{row[1]}"
     doc = None
     p = js_trim(path)
     if p.startswith("qmd:") or p.startswith("//"):

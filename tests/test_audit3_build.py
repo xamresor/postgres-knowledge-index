@@ -13,9 +13,7 @@ import importlib.util
 import io
 import json
 import os
-import re
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -24,7 +22,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from _kitest import BIN, load_script
+from _kitest import BIN, exe, load_script, read, write
 
 import graph as graph_io  # noqa: E402
 import parsers  # noqa: E402
@@ -40,23 +38,6 @@ _loader.exec_module(extract)
 ROOT = os.path.dirname(BIN)
 # A graphify graph of one large PHP project, as the reference (tests/real/README.md).
 REAL_API_GRAPH = os.environ.get("KI_TEST_API_GRAPH") or os.path.join(ROOT, "tests", "real", "api-graph.json")
-
-
-def write(path: str, text: str) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(text)
-
-
-def exe(path: str, text: str) -> None:
-    write(path, text)
-    os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
-
-
-def read(path: str) -> str:
-    with open(path, encoding="utf-8") as fh:
-        return fh.read()
-
 
 GRAPHIFY = r"""#!/bin/sh
 echo "$*" >> "$FAKE_LOG"

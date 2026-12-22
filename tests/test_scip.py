@@ -724,6 +724,31 @@ class Indexers(unittest.TestCase):
         with open(self.log) as f:
             self.assertEqual(len(f.read().split()), 1)
 
+    def test_the_index_of_older_code_is_not_ready_when_the_new_run_fails(self):
+        out = os.path.join(self.data, "cache", "graphs", "web", "graphify-out")
+        os.makedirs(out)
+
+        def code(state: str) -> None:
+            with open(os.path.join(out, ".ki-manifest"), "w") as f:
+                f.write(state)
+        code("v1")
+        self.tool("scip-typescript", f"cp {self.fx} index.scip\n")
+        self.assertIn("(indexed)", self.run_main().stdout)
+        code("v2")
+        self.tool("scip-typescript", "exit 1\n")
+        p = self.run_main()
+        self.assertIn("indexer failed", p.stderr)
+        self.assertNotIn("(ready)", p.stdout)
+        self.assertIn("skipped", p.stdout)
+        code("v1")                                      # the code is back: its index is good again
+        self.assertIn("(cached)", self.run_main().stdout)
+        stores = [n for n in os.listdir(os.path.join(self.data, "scip")) if n.endswith(".scip")]
+        self.assertEqual(len(stores), 1)
+        code("v2")                                      # an index the user put there is the user's
+        with open(os.path.join(self.data, "scip", stores[0]), "ab") as f:
+            f.write(b"\x12\x00")                        # one empty document more: another size
+        self.assertIn("(ready)", self.run_main().stdout)
+
     def test_a_failing_indexer_does_not_fail_the_build(self):
         self.tool("scip-typescript", "echo boom >&2\nexit 1\n")
         p = self.run_main()

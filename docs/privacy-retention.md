@@ -59,12 +59,19 @@ ki privacy prune                            # apply the retention now
 In Docker: `docker compose exec ki ki privacy export --user ann`.
 
 Both commands reach every usage store of the data folder (Postgres: every store in the database), the audit
-events, the code reading alerts, the old totals, the OAuth tokens and the sign-in list of each client. User names
+events of the person, the admin actions on the person's account, the code reading alerts, the old totals, the OAuth tokens and the sign-in list of each client. User names
 match without regard to case. The export leaves out secrets (token hashes, sealed tokens, password hashes): they are
 no information about the person. The erase prints how many records of each kind it deleted.
 
 Things to know:
 
+- **Admin actions on an account** (`user add`, `user save`, `password set` and the like of the users plugin) are
+  events of the admin, with the account name in the detail. The export lists them without the admin's name. The erase
+  puts `[erased]` in place of the account name and keeps the event, so the trail of what the admin did stays; the
+  command counts them as `names_in_admin_actions`.
+- **Not covered** by export and erase: a name inside other text, such as the argument of somebody else's tool call or
+  the detail of another event; the id of an account in the detail of a `scim` event (it is made from the name); an
+  event of another plugin that names an account in its own way. Search for those by hand.
 - **Erase signs the person out of MCP clients**: their OAuth tokens are deleted. Without `--account` the account
   stays, so the person can sign in again; the new calls are recorded as usual.
 - **File backend**: a running ki-http keeps the OAuth tokens in memory. The person could go on signing in, and

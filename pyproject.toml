@@ -93,3 +93,27 @@ include = ["bin", "web", "contrib", "tests", "knowledge_index", "VERSION", "Make
            "sandbox/package.json", "sandbox/package-lock.json", "sandbox/runner.mjs",
            "sandbox/socket-server.mjs"]
 exclude = ["web/vendor", "graphify-out", "repos", ".docs", "sandbox/node_modules", "**/__pycache__"]
+
+# The checks of the CI job `lint` (.github/workflows/tests.yml): mistakes, not style.
+[tool.ruff]
+target-version = "py311"             # the lowest Python that KI runs on: newer syntax is an error
+# The Python scripts without a .py ending; tests/test_python_floor.py checks that none is missing.
+extend-include = [
+  "addons/review/ki-review",
+  "bin/code-routes",
+  "bin/extract",
+  "bin/ki-api",
+  "bin/ki-claude-setup",
+  "bin/ki-http",
+  "bin/ki-login",
+  "bin/ki-mcp",
+  "bin/ki-receipt",
+]
+
+[tool.ruff.lint]
+select = ["F", "E9", "PLE", "B006", "B008", "B012", "B017", "B018", "B023"]
+
+[tool.ruff.lint.per-file-ignores]
+# Known and harmless (a repeated import, an f-string without a field); they go when these files are split.
+"bin/admin.py" = ["F401", "F541", "F811"]
+"bin/ki-http" = ["F401"]

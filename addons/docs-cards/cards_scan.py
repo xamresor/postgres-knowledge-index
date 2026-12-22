@@ -11,8 +11,9 @@ clause says "no other sponsor shall receive any benefit of greater value", not "
 regex reached 0.61 for one topic and 74 candidates to read for the other; the agent stopped after one to
 three searches. This tool does the whole pass for the agent:
 
-  1. **Expansion.** One cheap model call writes paraphrases of the definition, in the documents' own style,
-     and regular expressions for other wordings. Its output is shown in the answer.
+  1. **Expansion.** One cheap model call per project writes paraphrases of the definition, in the documents'
+     own style, and regular expressions for other wordings. It sees titles of that project only, and searches
+     only that project. Its output is shown in the answer, to callers who may see the project.
   2. **Candidates, wide on purpose.** Vector search over the chunks with a large k (KI_SCAN_VEC_K) for the
      definition and each paraphrase; `docs_grep` with the caller's hints and the model's patterns; or every
      document (`all_documents`). Each candidate keeps which search found it (`legs`), so a pass can be
@@ -32,7 +33,9 @@ A pass takes minutes. The call starts it in a thread of the server and waits KI_
 end; then it answers with the result, or with how far the pass is and when to call again. The same call
 again waits for the running pass in the same way. (With a wait of 10 seconds an agent asked for the
 progress up to 219 times in one session, each time a turn of its own: hence a wait that can be longer than
-a pass.) The pass beats its row in
+a pass.) A topic has one running pass in a project at a time: the verdicts are kept per topic, and a pass over
+other documents would drop the candidates of the first. A call for such a pass waits for the first one, or
+says to call again. The pass beats its row in
 doc_scan_jobs; a running pass whose beat stopped (the server restarted) reads as `lost`, and the answer
 says how to start it again. Verdicts are stored one by one, so a new pass goes on where the old one ended.
 
@@ -328,17 +331,19 @@ def vector_leg(db, emb, queries: list[str], docs: dict[int, dict], k: int, log) 
         log(f"no vectors of model {emb.model}: the vector search is skipped")
         return out, []
     vector_key.check(pg_docs.stored_key_fp(db))
-    vectors = [vector_key.rotate(v) for v in emb.embed_queries(queries)]
+    vectors = [vector_key.rotate(v) for v in emb.embed_queries(queries, background=True)]
     by_hash: dict[str, list[int]] = {}
     for i, d in docs.items():
         by_hash.setdefault(d["hash"], []).append(i)
     colls = sorted({d["coll"] for d in docs.values()})
     lits = ["[" + ",".join(repr(float(x)) for x in v) + "]" for v in vectors]
     for qi, lit in enumerate(lits):
-        rows = db.execute(
-            "SELECT c.hash, c.pos, c.embedding <=> %s::vector AS dist FROM doc_chunks c WHERE c.model = %s AND "
-            "c.hash IN (SELECT hash FROM doc_documents WHERE active AND collection = ANY(%s)) "
-            "ORDER BY dist LIMIT %s", (lit, emb.model, colls, k)).fetchall()
+        with db.transaction():
+            pg_docs.arm_vectors(db)
+            rows = db.execute(
+                "SELECT c.hash, c.pos, c.embedding <=> %s::vector AS dist FROM doc_chunks c WHERE c.model = %s AND "
+                "c.hash IN (SELECT hash FROM doc_documents WHERE active AND collection = ANY(%s)) "
+                "ORDER BY dist LIMIT %s", (lit, emb.model, colls, k)).fetchall()
         for h, pos, dist in rows:
             for i in by_hash.get(h, []):
                 e = out.setdefault(i, {"legs": set(), "sim": -1.0, "chunks": []})
@@ -376,8 +381,8 @@ def grep_leg(core, scope: Scope, pattern: str) -> tuple[dict[tuple[str, str], li
     args = {"pattern": pattern, "ignore_case": True, "lines": True, "limit": 100,
             "detail": True,      # _GREP_DOC reads the full rows, also where docs_brief is on
             "project": ",".join(scope.projects)}
-    if scope.glob:
-        args["glob"] = scope.glob
+    if scope.glob:      # as the caller wrote it: docs_grep resolves the name of a document only from `path`
+        args["glob" if scope.asked == scope.glob else "path"] = scope.asked
     try:
         out = core.docs_grep(args, scope.allowed)
     except core.ToolError as e:
@@ -507,6 +512,21 @@ def job_row(db, job_id: int) -> dict | None:
     return dict(zip(keys, r))
 
 
+def _lock_topic(db, name: str) -> None:
+    """Until the end of the transaction: no other call, of any server, starts a pass of this topic or changes it."""
+    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ' docs_scan ' || %s, 0))", (name,))
+
+
+def running_job(db, name: str, projects: list[str]) -> dict | None:
+    """The running pass of this topic in one of these projects, whatever documents it covers."""
+    for scope, in db.execute("SELECT scope FROM doc_scan_jobs WHERE name = %s AND status = 'running' AND "
+                             "jsonb_exists_any(scope::jsonb -> 'projects', %s) ORDER BY id", (name, projects)).fetchall():
+        job = last_job(db, name, scope)            # marks a lost one
+        if job and job["status"] == "running":
+            return job
+    return None
+
+
 def last_job(db, name: str, scope: str) -> dict | None:
     r = db.execute("SELECT id FROM doc_scan_jobs WHERE name = %s AND scope = %s ORDER BY id DESC LIMIT 1",
                    (name, scope)).fetchone()
@@ -517,20 +537,34 @@ def last_job(db, name: str, scope: str) -> dict | None:
         db.execute("UPDATE doc_scan_jobs SET status = 'lost', finished_at = now(), "
                    "error = 'no sign of life from the server that ran it (restarted or stopped)' "
                    "WHERE id = %s AND status = 'running'", (job["id"],))
-        db.commit()
         job = job_row(db, r[0])
     return job
 
 
 _THREADS: dict[int, threading.Thread] = {}
+_STARTING: set[int] = set()      # passes with a row and no running thread yet: neither lost nor to be joined
 OWNER = f"{socket.gethostname()}:{os.getpid()}"
 
 
 def _is_lost(job: dict) -> bool:
     if job["owner"] == OWNER:
         t = _THREADS.get(job["id"])
-        return t is None or not t.is_alive()
+        return t is None or (job["id"] not in _STARTING and not t.is_alive())
     return float(job["silent"] or 0) > LOST_AFTER
+
+
+def _start(db, job_id: int) -> None:
+    """Start the thread of a pass whose row says that it runs. When the system gives no thread the pass has failed."""
+    try:
+        _THREADS[job_id].start()
+    except (RuntimeError, MemoryError) as e:
+        db.rollback()
+        db.execute("UPDATE doc_scan_jobs SET status = 'failed', error = %s, phase = 'end', finished_at = now() "
+                   "WHERE id = %s", (f"the server could not start the pass ({e})"[:500], job_id))
+        db.commit()
+        del _THREADS[job_id]
+    finally:
+        _STARTING.discard(job_id)
 
 
 # ============================================================================ the pass
@@ -602,7 +636,7 @@ class Pass:
                         status = "stopped"
         except Exception as e:  # noqa: BLE001 — a pass ends with a status, never with a hang
             db.rollback()
-            status, error = "failed", f"{type(e).__name__}: {e}"[:500]
+            status, error = "failed", self.core._short_reason("docs_scan", e)[:500]     # the detail goes to the log
         finally:
             try:
                 db.rollback()
@@ -618,47 +652,63 @@ class Pass:
                 db.close()
 
     def expand(self, ex, db) -> None:
-        rows = db.execute("SELECT id, definition, hints, expansion FROM doc_topics WHERE id = ANY(%s) ORDER BY id",
+        """The paraphrases and patterns of each project, made once from the titles of that project alone: a caller
+        may see one of the projects and not the others."""
+        rows = db.execute("SELECT project, definition, hints, expansion FROM doc_topics WHERE id = ANY(%s) ORDER BY id",
                           (list(self.topic_ids.values()),)).fetchall()
         db.rollback()
         self.definition, self.hints = rows[0][1], list(rows[0][2])
-        have = next((r[3] for r in rows if r[3]), None)
-        if have is None and self.model is not None:
-            titles = [d["title"] for d in list(self.scope.docs(db).values())[:TITLES]]
-            db.rollback()
-            hints = f"Patterns the asker suggests: {'; '.join(self.hints)}\n" if self.hints else ""
-            text = EXPAND.format(name=self.name.replace("_", " "), definition=self.definition, hints=hints,
-                                 titles="; ".join(titles) or "(none)", n=PARAPHRASES, m=PATTERNS)
-            usage: dict = {}
-            try:
-                answer, usage = self.ask(ex, db, text)
-                data = parse_json(answer)
-                para = [str(x).strip()[:400] for x in (data.get("paraphrases") or []) if str(x).strip()][:PARAPHRASES]
-                pats = [str(x).strip()[:300] for x in (data.get("patterns") or []) if str(x).strip()][:PATTERNS]
-                have = {"paraphrases": para, "patterns": pats, "dropped": [], "model": self.model.name,
-                        "tokens_in": int(usage.get("in") or 0), "tokens_out": int(usage.get("out") or 0),
-                        # tokens the model's client adds to every call (a command-line client's own prompt)
-                        "overhead": 0 if usage.get("estimated") else
-                        max(0, int(usage.get("in") or 0) - len(SYSTEM + text) // 4)}
-            except (cards_build.ModelError, ValueError) as e:
-                self.notes.append(f"the expansion call failed ({e}); only the definition and the hints are searched")
-                have = None
-            finally:
-                self.spend(usage)
-            if have is not None:
-                db.execute("UPDATE doc_topics SET expansion = %s, tokens_in = tokens_in + %s, tokens_out = tokens_out + %s "
-                           "WHERE id = ANY(%s)", (json.dumps(have), have["tokens_in"], have["tokens_out"],
-                                                  list(self.topic_ids.values())))
-                db.commit()
-        elif have is None:
-            self.notes.append("no model: the definition and the hints are searched without paraphrases")
-        self.expansion = have or {"paraphrases": [], "patterns": [], "dropped": []}
+        self.expansions = {p: own_expansion(p, exp) for p, _d, _h, exp in rows}
+        docs = list(self.scope.docs(db).values())
+        db.rollback()
+        for p, have in self.expansions.items():
+            titles = [d["title"] for d in docs if d["project"] == p][:TITLES]
+            if have or not titles:
+                continue
+            if self.model is None:
+                self.note("no model: the definition and the hints are searched without paraphrases")
+            elif self.counts["calls"] >= self.cfg["max_calls"]:
+                self.note(f"KI_SCAN_MAX_CALLS={self.cfg['max_calls']} reached: some projects are searched without paraphrases")
+            else:
+                self.expansions[p] = self.expand_one(ex, db, p, titles)
+
+    def expand_one(self, ex, db, project: str, titles: list[str]) -> dict:
+        """The model call for one project -> its expansion, kept with its topic; {} when the call failed."""
+        hints = f"Patterns the asker suggests: {'; '.join(self.hints)}\n" if self.hints else ""
+        text = EXPAND.format(name=self.name.replace("_", " "), definition=self.definition, hints=hints,
+                             titles="; ".join(titles), n=PARAPHRASES, m=PATTERNS)
+        usage: dict = {}
+        try:
+            answer, usage = self.ask(ex, db, text)
+            data = parse_json(answer)
+            para = [str(x).strip()[:400] for x in (data.get("paraphrases") or []) if str(x).strip()][:PARAPHRASES]
+            pats = [str(x).strip()[:300] for x in (data.get("patterns") or []) if str(x).strip()][:PATTERNS]
+            have = {"project": project, "paraphrases": para, "patterns": pats, "dropped": [], "model": self.model.name,
+                    "tokens_in": int(usage.get("in") or 0), "tokens_out": int(usage.get("out") or 0),
+                    # tokens the model's client adds to every call (a command-line client's own prompt)
+                    "overhead": 0 if usage.get("estimated") else
+                    max(0, int(usage.get("in") or 0) - len(SYSTEM + text) // 4)}
+        except (cards_build.ModelError, ValueError) as e:
+            self.note(f"the expansion call failed ({e}); only the definition and the hints are searched")
+            return {}
+        finally:
+            self.spend(usage)
+        db.execute("UPDATE doc_topics SET expansion = %s, tokens_in = tokens_in + %s, tokens_out = tokens_out + %s "
+                   "WHERE id = %s", (json.dumps(have), have["tokens_in"], have["tokens_out"], self.topic_ids[project]))
+        db.commit()
+        return have
+
+    def note(self, text: str) -> None:
+        """A note for the answer, once: several projects may give the same one."""
+        if text not in self.notes:
+            self.notes.append(text)
 
     def candidates(self, db) -> None:
         docs = self.scope.docs(db)
         db.rollback()
         fp = fp_of(docs) + ("A" if self.scope.all_docs else "") + hashlib.sha256(
-            json.dumps([self.hints, self.expansion.get("patterns"), self.cfg["vec_k"], self.cfg["max_candidates"]])
+            json.dumps([self.hints, {p: e.get("patterns") for p, e in sorted(self.expansions.items())},
+                        self.cfg["vec_k"], self.cfg["max_candidates"]])
             .encode()).hexdigest()[:8]
         old = {r[0]: r[1] for r in db.execute("SELECT id, scope_fp FROM doc_topics WHERE id = ANY(%s)",
                                                (list(self.topic_ids.values()),)).fetchall()}
@@ -681,33 +731,12 @@ class Pass:
         if self.scope.all_docs:
             for i in docs:
                 found[i] = {"legs": {"all"}, "sim": 0.0, "chunks": [], "hits": []}
-        queries = [self.definition] + list(self.expansion.get("paraphrases") or [])
-        vec, lits = vector_leg(db, self.emb, queries, docs, self.cfg["vec_k"], self.notes.append)
-        for i, e in vec.items():
-            f = found.setdefault(i, {"legs": set(), "sim": -1.0, "chunks": [], "hits": []})
-            f["legs"] |= e["legs"]
-            f["sim"] = max(f["sim"], e["sim"])
-            f["chunks"] += e["chunks"]
-        self.beat(db)
-        by_uri = {(d["coll"], d["path"]): i for i, d in docs.items()}
-        dropped = list(self.expansion.get("dropped") or [])
-        pats = [(f"hint{k}", p) for k, p in enumerate(self.hints)] + \
-               [(f"pat{k}", p) for k, p in enumerate(self.expansion.get("patterns") or [])]
-        for leg, p in pats:
-            hits, why = grep_leg(self.core, self.scope, p)
-            self.beat(db)
-            if why:
-                dropped.append(f"{p}: {why}")
-                continue
-            score = 0.5 + 0.5 * (1 - len(hits) / max(1, len(docs)))     # a rare pattern is the more telling
-            for key, lines in hits.items():
-                i = by_uri.get(key)
-                if i is None:
-                    continue
-                f = found.setdefault(i, {"legs": set(), "sim": -1.0, "chunks": [], "hits": []})
-                f["legs"].add(leg)
-                f["hits"] += [(score, ln) for ln in lines]
-        self.expansion["dropped"] = dropped
+        lits, dropped = {}, {}
+        for project in self.topic_ids:
+            mine = {i: d for i, d in docs.items() if d["project"] == project}
+            dropped[project] = []
+            if mine:
+                lits[project] = self.search_project(db, project, mine, found, dropped[project])
         for f in found.values():
             for leg in f["legs"]:
                 legs_count[leg] = legs_count.get(leg, 0) + 1
@@ -719,10 +748,12 @@ class Pass:
                                              -found[i]["sim"], docs[i]["path"]))
         cap = self.cfg["max_candidates"]
         keep, over = order[:cap], order[cap:]
-        if lits and not self.scope.all_docs:      # the passages: the best chunks of each candidate, not only the top k
-            top = best_chunks(db, self.emb.model, lits, [docs[i]["hash"] for i in keep], CHUNKS_PER_DOC)
-            for i in keep:
-                found[i]["chunks"] = top.get(docs[i]["hash"], found[i]["chunks"])
+        for project, vectors in lits.items():     # the passages: the best chunks of each candidate, not only the top k
+            if vectors and not self.scope.all_docs:
+                mine = [i for i in keep if docs[i]["project"] == project]
+                top = best_chunks(db, self.emb.model, vectors, [docs[i]["hash"] for i in mine], CHUNKS_PER_DOC)
+                for i in mine:
+                    found[i]["chunks"] = top.get(docs[i]["hash"], found[i]["chunks"])
         ends = chunk_ends(db, [h for i in keep for _s, h, _p in found[i]["chunks"]])
         texts = Texts(db, self.core)
         rows = []
@@ -748,9 +779,43 @@ class Pass:
                 db.execute("INSERT INTO doc_topic_docs (topic_id, doc_id, legs, verdict) VALUES (%s, %s, %s, 'over_cap') "
                            "ON CONFLICT (topic_id, doc_id) DO UPDATE SET legs = EXCLUDED.legs",
                            (self.topic_ids[d["project"]], i, sorted(found[i]["legs"])))
-            db.execute("UPDATE doc_topics SET scope_fp = %s, expansion = coalesce(expansion, '{}'::jsonb) || %s::jsonb "
-                       "WHERE id = ANY(%s)", (fp, json.dumps({"dropped": dropped}), list(self.topic_ids.values())))
+            for p, tid in self.topic_ids.items():
+                db.execute("UPDATE doc_topics SET scope_fp = %s, expansion = %s WHERE id = %s",
+                           (fp, json.dumps({"project": p, **self.expansions[p], "dropped": dropped[p]}), tid))
         self.counts.update({"candidates": len(keep), "over_cap": len(over), "legs": legs_count})
+
+    def search_project(self, db, project: str, docs: dict[int, dict], found: dict[int, dict], dropped: list[str]) -> list:
+        """The searches of one project, with its own paraphrases and patterns, into `found` (doc id -> legs, best
+        similarity, chunks, matching lines); a pattern that cannot be used goes into `dropped`. -> the query vectors."""
+        expansion = self.expansions[project]
+        queries = [self.definition] + list(expansion.get("paraphrases") or [])
+        vec, lits = vector_leg(db, self.emb, queries, docs, self.cfg["vec_k"], self.note)
+        for i, e in vec.items():
+            f = found.setdefault(i, {"legs": set(), "sim": -1.0, "chunks": [], "hits": []})
+            f["legs"] |= e["legs"]
+            f["sim"] = max(f["sim"], e["sim"])
+            f["chunks"] += e["chunks"]
+        self.beat(db)
+        s = self.scope
+        scope = Scope(s.core, [project], s.glob, s.allowed, s.all_docs, s.asked)
+        by_uri = {(d["coll"], d["path"]): i for i, d in docs.items()}
+        pats = [(f"hint{k}", p) for k, p in enumerate(self.hints)] + \
+               [(f"pat{k}", p) for k, p in enumerate(expansion.get("patterns") or [])]
+        for leg, p in pats:
+            hits, why = grep_leg(self.core, scope, p)
+            self.beat(db)
+            if why:
+                dropped.append(f"{p}: {why}")
+                continue
+            score = 0.5 + 0.5 * (1 - len(hits) / len(docs))     # a rare pattern is the more telling
+            for key, lines in hits.items():
+                i = by_uri.get(key)
+                if i is None:
+                    continue
+                f = found.setdefault(i, {"legs": set(), "sim": -1.0, "chunks": [], "hits": []})
+                f["legs"].add(leg)
+                f["hits"] += [(score, ln) for ln in lines]
+        return lits
 
     def todo(self, db) -> list[tuple]:
         rows = db.execute(
@@ -780,7 +845,7 @@ class Pass:
             if text is None:
                 continue
             total += (len(SYSTEM) + len(self.prompt(d, text, list(flat)))) // 4 + \
-                int((self.expansion or {}).get("overhead") or 0)
+                int(self.expansions[d["project"]].get("overhead") or 0)
             n += 1
         db.rollback()
         self.counts.update({"judge": n, "est_tokens_in": total})
@@ -788,7 +853,7 @@ class Pass:
     def judge(self, ex, db) -> str:
         docs = self.scope.docs(db)
         db.rollback()
-        todo = self.todo(db)
+        todo = [r for r in self.todo(db) if r[0] in docs]      # the topic may hold documents outside this scope
         self.counts["judge"] = len(todo)
         texts = Texts(db, self.core)
         model = self.model
@@ -809,10 +874,10 @@ class Pass:
                 if reason:
                     break
                 doc_id, tid, flat, attempts, _v, _stale = queue.pop(0)
-                d = docs.get(doc_id)
-                text = texts.get(d) if d else None
+                d = docs[doc_id]
+                text = texts.get(d)
                 if text is None:
-                    self.store(db, tid, doc_id, d["hash"] if d else "", {"verdict": "no_text"}, attempts)
+                    self.store(db, tid, doc_id, d["hash"], {"verdict": "no_text"}, attempts)
                     continue
                 self.counts["calls"] += 1          # counted when started, so the cap holds with calls in flight
                 prompt = self.prompt(d, text, list(flat))
@@ -832,27 +897,38 @@ class Pass:
         return reason
 
     def store(self, db, tid: int, doc_id: int, h: str, res: dict, attempts: int) -> None:
+        """Keep one verdict. The row must be there: without it the model would be paid for nothing."""
         u = res.get("usage") or {}
         v = res.get("verdict")
         with db.transaction():
             if v in ("yes", "no", "unsure"):
-                db.execute("UPDATE doc_topic_docs SET verdict = %s, hash = %s, line = %s, quote = %s, verified = %s, "
+                kept = db.execute("UPDATE doc_topic_docs SET verdict = %s, hash = %s, line = %s, quote = %s, verified = %s, "
                            "reason = %s, error = '', attempts = 0, model = %s, tokens_in = %s, tokens_out = %s, "
                            "judged_at = now() WHERE topic_id = %s AND doc_id = %s",
                            (v, h, res.get("line"), res.get("quote") or "", bool(res.get("verified")),
                             res.get("reason") or "", self.model.name, int(u.get("in") or 0), int(u.get("out") or 0),
-                            tid, doc_id))
-                self.counts["judged"] += 1
+                            tid, doc_id)).rowcount
             elif v == "no_text":
-                db.execute("UPDATE doc_topic_docs SET verdict = 'no_text', hash = %s, judged_at = now() "
-                           "WHERE topic_id = %s AND doc_id = %s", (h, tid, doc_id))
+                kept = db.execute("UPDATE doc_topic_docs SET verdict = 'no_text', hash = %s, judged_at = now() "
+                                  "WHERE topic_id = %s AND doc_id = %s", (h, tid, doc_id)).rowcount
             else:
-                db.execute("UPDATE doc_topic_docs SET verdict = 'failed', hash = %s, error = %s, attempts = %s, "
-                           "model = %s, judged_at = now() WHERE topic_id = %s AND doc_id = %s",
-                           (h, (res.get("error") or "")[:300], attempts + 1, self.model.name, tid, doc_id))
-                self.counts["failed"] += 1
+                kept = db.execute("UPDATE doc_topic_docs SET verdict = 'failed', hash = %s, error = %s, attempts = %s, "
+                                  "model = %s, judged_at = now() WHERE topic_id = %s AND doc_id = %s",
+                                  (h, (res.get("error") or "")[:300], attempts + 1, self.model.name, tid,
+                                   doc_id)).rowcount
+            if not kept:
+                raise ScanError("the candidates of this pass are gone (a build removed the topic or its documents): "
+                                "call docs_scan again")
+            if v != "no_text":
+                self.counts["judged" if v in ("yes", "no", "unsure") else "failed"] += 1
             db.execute("UPDATE doc_topics SET tokens_in = tokens_in + %s, tokens_out = tokens_out + %s WHERE id = %s",
                        (int(u.get("in") or 0), int(u.get("out") or 0), tid))
+
+
+def own_expansion(project: str, expansion: dict | None) -> dict:
+    """The expansion of a topic when it was made from the titles of this project alone, else {}. Older versions
+    kept one expansion, made from the titles of every project of the first caller, with each of them."""
+    return expansion if expansion and expansion.get("project") == project and expansion.get("model") else {}
 
 
 def _judge_one(model, prompt: str, text: str, window: int) -> dict:
@@ -892,7 +968,7 @@ def _hints(args: dict) -> list[str]:
     return out
 
 
-def _wait(db, job_id: int, name: str, scope: str, core, seconds: float) -> dict:
+def _wait(db, job_id: int, name: str, scope: str, core, seconds: float, own: bool = True) -> dict:
     """The job once its pass has ended, or as it is after `seconds`. The pass may run in this process or in
     another one, so its row is read; the client hears of the progress while it waits."""
     until = time.monotonic() + seconds
@@ -905,11 +981,12 @@ def _wait(db, job_id: int, name: str, scope: str, core, seconds: float) -> dict:
         if job["status"] != "running" or left <= 0:
             return job
         c = job["counts"] or {}
-        if core.tell_progress(f"docs_scan {name}: {job['phase']}, {c.get('judged', 0) + c.get('failed', 0)} of "
-                              f"{c.get('judge', 0)} documents judged") is False:
+        if core.tell_progress(f"docs_scan {name}: " + (
+                f"{job['phase']}, {c.get('judged', 0) + c.get('failed', 0)} of {c.get('judge', 0)} documents judged"
+                if own else "waiting for another pass of this topic")) is False:
             return job                       # the client left: the pass goes on, this call does not
         t = _THREADS.get(job_id) if job["owner"] == OWNER else None
-        if t is not None:
+        if t is not None and job_id not in _STARTING:
             t.join(min(POLL, left))
         else:
             time.sleep(min(POLL, left))
@@ -1001,26 +1078,36 @@ def run(db, args: dict, core, projects: list[str], allowed, note, conn_key: tupl
     task = core.task_call()
     if task is not None and task.record:
         return _task_result(db, task.record, scope, name, note, show_no, brief)
-    job = last_job(db, name, scope.key)
-    if job and job["status"] == "running":
+    job = running_job(db, name, projects)
+    own = job is None or job["scope"] == scope.key
+    if job:
+        if args.get("cancel") and not own:
+            return (f"[docs_scan: the running pass of {name!r} is over other documents than this call names; "
+                    "`cancel: true` stops it with the project, path and glob it was started with]")
         if args.get("cancel"):
             db.execute("UPDATE doc_scan_jobs SET cancel = true WHERE id = %s", (job["id"],))
             db.commit()
             return f"[docs_scan: pass {job['id']} of {name!r} is asked to stop; call again for what it judged]"
-        if task is not None and _same_work(db, job, projects, name, definition,
+        if task is not None and own and _same_work(db, job, projects, name, definition,
                                            hints if args.get("hints") is not None else None, dry,
                                            bool(args.get("continue"))):
             _keep_task(db, task, job["id"], projects, name, [])
             return progress(job, name)
-        job = _wait(db, job["id"], name, scope.key, core, seconds)
+        job = _wait(db, job["id"], name, job["scope"], core, seconds, own)
         if job["status"] == "running":
-            return progress(job, name)
+            return progress(job, name) if own else busy(job, name)
         # it ended while this call waited: go on, as a call made now would
     if args.get("cancel"):
         return f"[docs_scan: no pass of {name!r} is running]"
     if not definition and set(_topic_fps(db, projects, name)) != set(projects):
         definition = cards_cover.named(name, projects)
-    ids, notes = topics_for(db, projects, name, definition, hints if args.get("hints") is not None else None)
+    with db.transaction():
+        _lock_topic(db, name)
+        job = running_job(db, name, projects)         # one that started a moment ago: its topic stays as it is
+        if job is None:
+            ids, notes = topics_for(db, projects, name, definition, hints if args.get("hints") is not None else None)
+    if job:
+        return progress(job, name) if job["scope"] == scope.key else busy(job, name)
     tids = list(ids.values())
     docs = scope.docs(db)
     db.rollback()
@@ -1037,13 +1124,13 @@ def run(db, args: dict, core, projects: list[str], allowed, note, conn_key: tupl
     last = job_row(db, real[0]) if real else None
     db.rollback()
     changed = any(not m.startswith(fp_of(docs) + ("A" if all_docs else "")) for m in marks)
-    go_on = bool(args.get("continue")) and _left(db, tids, cards_build.attempts()) > 0
+    go_on = bool(args.get("continue")) and _left(db, tids, cards_build.attempts(), docs) > 0
     # a pass starts by itself for a new topic, definition or hints, for new or changed documents, and for
     # candidates a dry run left; candidates a limit or a restart left wait for `continue: true`
-    pending = db.execute("SELECT count(*) FROM doc_topic_docs WHERE topic_id = ANY(%s) AND verdict = 'pending'",
-                         (tids,)).fetchone()[0]
+    pending = db.execute("SELECT count(*) FROM doc_topic_docs WHERE topic_id = ANY(%s) AND verdict = 'pending' "
+                         "AND doc_id = ANY(%s)", (tids, list(docs))).fetchone()[0]
     db.rollback()
-    if not (dry or last is None or changed or go_on or notes or _stale_count(db, tids)
+    if not (dry or last is None or changed or go_on or notes or _stale_count(db, tids, docs)
             or (pending and last["status"] == "done")):
         return result(db, ids, scope, name, note, last, notes, show_no, brief)
     model = cards_build.model_from_env()
@@ -1052,25 +1139,28 @@ def run(db, args: dict, core, projects: list[str], allowed, note, conn_key: tupl
                         "(dry_run works without one)")
     import pg_docs
     emb = pg_docs.embedder()
-    try:
-        job_id = db.execute("INSERT INTO doc_scan_jobs (name, scope, status, phase, dry, owner) VALUES "
-                            "(%s, %s, 'running', 'start', %s, %s) RETURNING id",
-                            (name, scope.key, dry, OWNER)).fetchone()[0]
-        db.commit()
-    except Exception:  # noqa: BLE001 — another call started the same pass a moment ago
-        db.rollback()
-        job = last_job(db, name, scope.key)
-        return progress(job, name) if job else "[docs_scan: a pass is starting; call again]"
     cards_cover.keep(db, ids, None)              # a topic with a pass is answered from its verdicts
-    if task is not None:
-        _keep_task(db, task, job_id, projects, name, notes)
-    p = Pass(job_id, core, scope, ids, name, dry, model, emb, conn_key)
+    with db.transaction():
+        _lock_topic(db, name)
+        job = running_job(db, name, projects)
+        if job is None:
+            job_id = db.execute("INSERT INTO doc_scan_jobs (name, scope, status, phase, dry, owner) VALUES "
+                                "(%s, %s, 'running', 'start', %s, %s) RETURNING id",
+                                (name, scope.key, dry, OWNER)).fetchone()[0]
+            p = Pass(job_id, core, scope, ids, name, dry, model, emb, conn_key)
+            t = threading.Thread(target=p.run, name=f"docs_scan-{job_id}", daemon=True)
+            _STARTING.add(job_id)                    # before others see the row: without a thread it reads as lost
+            _THREADS[job_id] = t
+    if job:                                          # another call started one a moment ago
+        return progress(job, name) if job["scope"] == scope.key else busy(job, name)
     p.notes += compared
     if usage:
         p.spend(usage)                           # the comparison with the cards counts as a call of this pass
-    t = threading.Thread(target=p.run, name=f"docs_scan-{job_id}", daemon=True)
-    _THREADS[job_id] = t
-    t.start()
+    try:
+        if task is not None:
+            _keep_task(db, task, job_id, projects, name, notes)
+    finally:
+        _start(db, job_id)
     job = _wait(db, job_id, name, scope.key, core, seconds if task is None else 0)
     if job["status"] == "running":
         return progress(job, name, notes)
@@ -1079,18 +1169,19 @@ def run(db, args: dict, core, projects: list[str], allowed, note, conn_key: tupl
     return result(db, ids, scope, name, note, job, notes, show_no, brief)
 
 
-def _stale_count(db, ids: list[int]) -> int:
+def _stale_count(db, ids: list[int], docs: dict[int, dict]) -> int:
     n = db.execute("SELECT count(*) FROM doc_topic_docs t JOIN doc_documents d ON d.id = t.doc_id "
-                   "WHERE t.topic_id = ANY(%s) AND t.verdict IN ('yes', 'no', 'unsure') AND t.hash <> d.hash",
-                   (ids,)).fetchone()[0]
+                   "WHERE t.topic_id = ANY(%s) AND t.verdict IN ('yes', 'no', 'unsure') AND t.hash <> d.hash "
+                   "AND t.doc_id = ANY(%s)", (ids, list(docs))).fetchone()[0]
     db.rollback()
     return n
 
 
-def _left(db, ids: list[int], attempts: int) -> int:
+def _left(db, ids: list[int], attempts: int, docs: dict[int, dict]) -> int:
     n = db.execute("SELECT count(*) FROM doc_topic_docs t JOIN doc_documents d ON d.id = t.doc_id AND d.active "
                    "WHERE t.topic_id = ANY(%s) AND (t.verdict IN ('pending', 'no_text') OR "
-                   "(t.verdict = 'failed' AND t.attempts < %s))", (ids, attempts)).fetchone()[0]
+                   "(t.verdict = 'failed' AND t.attempts < %s)) AND t.doc_id = ANY(%s)",
+                   (ids, attempts, list(docs))).fetchone()[0]
     db.rollback()
     return n
 
@@ -1120,6 +1211,14 @@ def progress(job: dict, name: str, notes: list[str] | None = None) -> str:
     return "\n".join([head] + [f"note: {n}" for n in (notes or [])])
 
 
+def busy(job: dict, name: str) -> str:
+    """The answer while a pass of this topic runs over other documents. No counts: they are of documents the
+    caller may not see."""
+    return (f"[docs_scan: another pass of {name!r} over other documents is running; a topic has one pass at a time in "
+            f"a project. Do not poll: make this call again ONCE, in about {again_in(job)} seconds, and do other "
+            "questions until then.]")
+
+
 def _topic_rows(db, ids: dict[str, int]) -> list:
     return db.execute("SELECT id, project, definition, hints, expansion, model, tokens_in, tokens_out, judged_at "
                       "FROM doc_topics WHERE id = ANY(%s) ORDER BY project", (list(ids.values()),)).fetchall()
@@ -1131,13 +1230,15 @@ def _expansion_lines(topics) -> list[str]:
     out.append(f"Definition: {t[2]}")
     if t[3]:
         out.append(f"Your hints: {' | '.join(t[3])}")
-    exp = t[4] or {}
-    if exp.get("paraphrases") or exp.get("patterns"):
-        out.append(f"Search expansion by the model ({exp.get('model', '')}, one call):")
-        out += [f"  paraphrase: {p}" for p in exp.get("paraphrases") or []]
-        out += [f"  pattern: {p}" for p in exp.get("patterns") or []]
-    for d in exp.get("dropped") or []:
-        out.append(f"  pattern not used: {d}")
+    for t in topics:
+        exp = own_expansion(t[1], t[4])
+        if exp.get("paraphrases") or exp.get("patterns"):
+            of = f" for project {t[1]}" if len(topics) > 1 else ""
+            out.append(f"Search expansion by the model{of} ({exp['model']}, one call):")
+            out += [f"  paraphrase: {p}" for p in exp.get("paraphrases") or []]
+            out += [f"  pattern: {p}" for p in exp.get("patterns") or []]
+        if (t[4] or {}).get("project") == t[1]:
+            out += [f"  pattern not used: {d}" for d in t[4].get("dropped") or []]
     return out
 
 

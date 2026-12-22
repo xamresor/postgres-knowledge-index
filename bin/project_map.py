@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A map of the code written from the published graph: one Markdown page per domain, for projects
+"""A map of the code written from the published graph: one Markdown page per domain and project, for projects
 where nobody wrote docs (and as a second voice where they did).
 
     project_map.py <map dir> [<docs stage dir>]
@@ -11,6 +11,11 @@ classes by kind (controllers, services, models with their tables, jobs, commands
 their methods, the tables it reads and writes, and which other domains it calls and is called by. The
 first lines repeat the domain's names as plain words ("inspection certificate expiring"), so a question in
 people's words finds the page through the doc search, and the page names the classes to look at.
+
+A page is a document of its project: whoever may read the project reads it. So it holds the symbols, routes
+and tables of that project only (a domain that two projects share gives a page in each). Another project
+shows only as the far end of an HTTP call, and only under `contracts: all`: the rule of bin/access.py
+`filter_graph`. The pages are written at build time, so a change of that setting reaches them with the next build.
 
 No LLM and no code text: only names, paths and links the build already published. The pages are derived
 from the code, so they may stay in the data folder like the graph itself. Postgres mode only.
@@ -26,10 +31,11 @@ import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import access  # noqa: E402
 import code_search  # noqa: E402
 import pg_backend  # noqa: E402
 
-MIN_MEMBERS = 6          # a domain with fewer named symbols gets no page of its own
+MIN_MEMBERS = 6          # a domain with fewer symbols in a project gets no page there
 PAGE_MAX = 7000          # characters per page; the lists are cut to fit
 LIST_MAX = 25            # items per list before "... and N more"
 KIND_ORDER = [("controller", "Controllers"), ("service", "Services"), ("model", "Models"),
@@ -114,14 +120,18 @@ def _dom_label(g: dict, d: str) -> str:
     return n["label"] if n else d.removeprefix("domain::")
 
 
-def pages(g: dict) -> dict[str, list[tuple[str, str]]]:
-    """-> {project: [(file name, page text)]}."""
+def _dom_title(g: dict, d: str) -> str:
+    return _dom_label(g, d).split(":", 1)[-1]
+
+
+def pages(g: dict, contracts: bool = False) -> dict[str, list[tuple[str, str]]]:
+    """-> {project: [(file name, page text)]}. `contracts`: name the far end of an HTTP call in another project."""
     nodes, dom = g["nodes"], g["dom"]
-    members: dict[str, list[dict]] = collections.defaultdict(list)
+    members: dict[tuple[str, str], list[dict]] = collections.defaultdict(list)      # (domain, project) -> symbols
     for nid, d in dom.items():
         n = nodes.get(nid)
         if n and n["type"] not in ("file", "symbol", "domain", "rationale") and n["src"]:
-            members[d].append(n)
+            members[d, n["project"]].append(n)
     # a method sits in its class's domain when it has none of its own
     for m, c in g["owner"].items():
         if m not in dom and c in dom:
@@ -135,7 +145,7 @@ def pages(g: dict) -> dict[str, list[tuple[str, str]]]:
     for n in nodes.values():
         if n["type"] == "function":
             by_func[(n["project"], n["label"].strip().removesuffix("()"))].append(n)
-    routes: dict[str, list[dict]] = collections.defaultdict(list)
+    routes: dict[tuple[str, str], list[dict]] = collections.defaultdict(list)     # (domain, project) -> routes
     for r in g["contracts"]:
         action = r.get("action") or ""
         cls, fn = _short(action)
@@ -144,45 +154,54 @@ def pages(g: dict) -> dict[str, list[tuple[str, str]]]:
             cands = [n for n in by_func.get((r.get("project"), fn), [])
                      if not hint or hint.endswith(n["src"]) or (os.path.dirname(n["src"]) and hint.endswith(os.path.dirname(n["src"])))]
             if len(cands) == 1 and cands[0]["id"] in dom:
-                routes[dom[cands[0]["id"]]].append(r)
+                routes[dom[cands[0]["id"]], r["project"]].append(r)
             continue
         for cid in by_class.get((r.get("project"), cls), []):
             if cid in dom:
-                routes[dom[cid]].append(r)
+                routes[dom[cid], r["project"]].append(r)
                 break
 
-    calls_out: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
-    calls_in: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
+    # (domain, project) -> {(where the other end is, its name): links}
+    calls_out: dict[tuple[str, str], collections.Counter] = collections.defaultdict(collections.Counter)
+    calls_in: dict[tuple[str, str], collections.Counter] = collections.defaultdict(collections.Counter)
+    own_domains = {(d, nodes[nid]["project"]) for nid, d in dom.items() if nid in nodes}
     for src, dst, rel in g["links"]:
         a, b = dom.get(src), dom.get(dst)
-        if a and b and a != b and rel != "references":
-            calls_out[a][(b, _name(g, dst))] += 1
-            calls_in[b][(a, _name(g, src))] += 1
+        if not a or not b or rel == "references" or src not in nodes or dst not in nodes:
+            continue
+        pa, pb = nodes[src]["project"], nodes[dst]["project"]
+        if pa == pb:
+            if a != b:
+                calls_out[a, pa][(_dom_title(g, b), _name(g, dst))] += 1
+                calls_in[b, pb][(_dom_title(g, a), _name(g, src))] += 1
+        elif pb in access.PSEUDO_REPOS:      # a table: its domain may be known from another project only
+            if a != b and (b, pa) in own_domains:
+                calls_out[a, pa][(_dom_title(g, b), _name(g, dst))] += 1
+        elif contracts and rel == "http_request":      # the endpoint; its domain is the other project's inside
+            calls_out[a, pa][(f"project {pb}, over HTTP", _name(g, dst))] += 1
+            calls_in[b, pb][(f"project {pa}, over HTTP", _name(g, src))] += 1
 
     out: dict[str, list[tuple[str, str]]] = collections.defaultdict(list)
-    for d, ms in members.items():
+    for (d, project), ms in members.items():
         named = [n for n in ms if n["type"] != "method"]
         if len(ms) < MIN_MEMBERS or not named:
             continue
-        projects = collections.Counter(n["project"] for n in ms)
-        home = projects.most_common(1)[0][0]
-        label = _dom_label(g, d)
-        title = label.split(":", 1)[-1] if ":" in label else label
         words = collections.Counter(w.lower() for n in ms for w in code_search.pieces(n["label"])
                                     if len(w) >= 3 and w.lower() not in code_search.STOP | NOISE)
         folders = collections.Counter(os.path.dirname(n["src"]) for n in ms)
-        lines = [f"# {title}: map of the code ({', '.join(p for p, _ in projects.most_common())})", "",
+        lines = [f"# {_dom_title(g, d)}: map of the code ({project})", "",
                  "Written by KI from the code graph, not by people: names, files and links only. "
                  "Read the code at the file:line given before relying on it.", "",
                  "Words: " + " ".join(w for w, _ in words.most_common(30)), "",
                  "Folders: " + ", ".join(f"{p}" for p, _ in folders.most_common(6)), ""]
-        rs = routes.get(d, [])
+        rs = routes.get((d, project), [])
         if rs:
             lines.append("## HTTP routes")
             items = []
             for r in rs:
                 cls, m = _short(r.get("action") or "")
-                callers = ", ".join(f"{c.get('repo')} {c.get('at')}" for c in (r.get("callers") or [])[:3])
+                seen = [c for c in r.get("callers") or [] if contracts or c.get("repo") == project]
+                callers = ", ".join(f"{c.get('repo')} {c.get('at')}" for c in seen[:3])
                 target = f"{cls}@{m}" if cls else f"{m}()"
                 items.append(f"- {r.get('method')} {r.get('uri')} -> {target}" + (f"; called from {callers}" if callers else ""))
             lines += _clip(items) + [""]
@@ -202,7 +221,8 @@ def pages(g: dict) -> dict[str, list[tuple[str, str]]]:
         tabs = sorted({nodes[t]["label"] for n in ms for t in g["tables"].get(n["id"], set()) if t in nodes})
         if tabs:
             lines += ["## Tables", ", ".join(tabs), ""]
-        for head, counter in (("Calls into other domains", calls_out.get(d)), ("Called from other domains", calls_in.get(d))):
+        for head, counter in (("Calls into other domains", calls_out.get((d, project))),
+                              ("Called from other domains", calls_in.get((d, project)))):
             if not counter:
                 continue
             per: dict[str, list[str]] = collections.defaultdict(list)
@@ -210,24 +230,27 @@ def pages(g: dict) -> dict[str, list[tuple[str, str]]]:
                 if len(per[other]) < 4:
                     per[other].append(name)
             lines.append(f"## {head}")
-            lines += _clip([f"- {_dom_label(g, o).split(':', 1)[-1]}: {', '.join(ns)}" for o, ns in per.items()], 12)
+            lines += _clip([f"- {other}: {', '.join(ns)}" for other, ns in per.items()], 12)
             lines.append("")
         text = "\n".join(lines)
         if len(text) > PAGE_MAX:
             text = text[:PAGE_MAX].rsplit("\n", 1)[0] + "\n- ... (cut)"
-        out[home].append((_slug(label) + ".md", text + "\n"))
+        out[project].append((_slug(_dom_label(g, d)) + ".md", text + "\n"))
     return out
 
 
 def write(out_dir: str, by_project: dict[str, list[tuple[str, str]]], stage: str | None = None) -> list[str]:
+    """The pages of this build replace those of the last one, in every project: one that gets no page now must
+    not keep an old one in the doc index."""
     report = []
     shutil.rmtree(out_dir, ignore_errors=True)
+    for project in os.listdir(stage) if stage and os.path.isdir(stage) else []:
+        shutil.rmtree(os.path.join(stage, project, "ki-map"), ignore_errors=True)
     for project, ps in sorted(by_project.items()):
         if not re.fullmatch(r"[A-Za-z0-9._-]+", project):
             continue
         folders = [os.path.join(out_dir, project)] + ([os.path.join(stage, project, "ki-map")] if stage else [])
         for folder in folders:
-            shutil.rmtree(folder, ignore_errors=True)
             os.makedirs(folder)
             for name, text in ps:
                 with open(os.path.join(folder, name), "w", encoding="utf-8") as f:
@@ -247,7 +270,7 @@ def main(argv: list[str]) -> int:
         if build is None:
             return 0
         g = load(db, build)
-    for line in write(argv[1], pages(g), argv[2] if len(argv) == 3 else None):
+    for line in write(argv[1], pages(g, access.KEEP_CONTRACTS and access.contracts_open()), argv[2] if len(argv) == 3 else None):
         print(line)
     return 0
 

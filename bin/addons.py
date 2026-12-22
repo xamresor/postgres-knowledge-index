@@ -27,8 +27,12 @@ the name is ignored (enabled() keeps only known names). set_enabled keeps every 
 name of a plugin whose folder is missing for a moment.
 
 With KI_DATABASE_URL set, the list is the table `addons` instead of addons.json (bin/pg_state.py): a switch
-is one transaction under a row lock, a reader asks for the save counter at most every PG_TTL seconds. While
-the database is down the last list read stays; with none read yet, no add-on is on (KI_ADDONS still wins).
+is one transaction under a row lock, a reader asks for the save counter at most every PG_TTL seconds.
+
+A list that cannot be read (a damaged addons.json, a database that is down) is not an empty list: the last one
+this process read stays. With none read yet, a server with an access plugin installed refuses (enabled() raises):
+without the list it does not know that the plugin guards it. Without an access plugin no add-on is on, and the
+process says so once on stderr. KI_ADDONS still wins.
 """
 from __future__ import annotations
 import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
@@ -71,21 +75,21 @@ CORE_STATUS = {name: (level, why) for name, level, why in (
 )}
 TOOLS = {"run_code": "code-mode", "batch": "tool-multicall", "code_grep": "code-grep"}  # tool -> the add-on that brings it
 # A switch of these takes effect after a restart of the server: the warm graph worker gets fast-routes in
-# its environment when it starts. Plugins are loaded once per process (ki_core, the access plugin of ki-http).
+# its environment when it starts. The access plugin of ki-http is chosen once per process too (needs_restart).
 RESTART = {"fast-routes"}
 CORE = {"admin"}   # former add-ons that are part of the core now
 # Names of add-ons that are gone: an old addons.json or addons table may still hold them. enabled() keeps
 # only known names, so they are ignored; `ki addon off <name>` still clears the entry.
 REMOVED = {"questions"}
 
-_cache: dict = {}      # {"mtime": ..., "names": frozenset}: replaced in one assignment, never changed in place
+# {"of": file path or TABLE, "names": frozenset, and "mtime" or "pg"}: replaced in one assignment, never changed in
+# place. Without "mtime" and "pg" (after a switch) the list is read again, and `names` is only the last one known.
+_cache: dict = {}
+TABLE = "table addons"
+_said: set[str] = set()   # reasons already written to stderr: one line each, not one per call
 _cache_lock = threading.Lock()
 _write_lock = threading.Lock()   # set_enabled: read, change and write the file as one step
 PG_TTL = 2.0   # seconds a reader trusts the list it read from Postgres before it asks again
-
-
-def _pg() -> bool:
-    return bool(os.environ.get("KI_DATABASE_URL", "").strip())
 
 
 def _from_table() -> frozenset:
@@ -102,10 +106,23 @@ def _from_table() -> frozenset:
                 rev = pg_state.rev(db, "addons")
                 names = cache["names"] if "pg" in cache and cache["pg"][1] == rev else \
                     frozenset(r[0] for r in db.execute("SELECT name FROM addons"))
-        except OSError:
-            return cache.get("names", frozenset())   # down: the last list read, or none
-        _cache = {"pg": (now, rev), "names": names}
+        except OSError as e:
+            return _without_a_list(TABLE, cache, e)
+        _cache = {"of": TABLE, "pg": (now, rev), "names": names}
     return names
+
+
+def _without_a_list(of: str, cache: dict, why: OSError) -> frozenset:
+    """The list of switches cannot be read now (see the head of this file): the last one, a refusal, or none."""
+    import plugins
+    last = cache["names"] if cache.get("of") == of else None
+    if last is None and any(plugins.is_access(n) for n in plugins.installed()):
+        raise why
+    if str(why) not in _said:
+        _said.add(str(why))
+        kept = "no add-on is on" if last is None else "the list read before stays in use"
+        sys.stderr.write(f"ki: add-ons: {why}; {kept}\n")
+    return last or frozenset()
 
 
 @contextlib.contextmanager
@@ -148,32 +165,54 @@ def state_file() -> str:
     return os.path.join(str(paths.data_home()), "addons.json")
 
 
+class Unreadable(OSError):
+    """addons.json exists and cannot be read: a change would replace it by a list without its names, and a server
+    that took it for an empty list would run without its access plugin."""
+
+
+def _read_file(path: str) -> set[str]:
+    """The names in the file. Only a missing file means "no add-on is on"."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, list):
+            raise ValueError("it is no JSON list")
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError) as e:
+        raise Unreadable(f"{path} cannot be read ({e}); it was left as it is. Repair it, or move it away to start "
+                         "with every add-on off") from None
+    return {str(n) for n in data}
+
+
 def _from_file() -> frozenset:
     """Every name in addons.json, known or not. A plugin whose folder is missing for a moment (a deploy
     by copy) stays in the file: only `enabled()` drops the names that are not installed."""
     global _cache
-    if _pg():
+    if ki_env.pg_configured():
         return _from_table()
     path = state_file()
+    cache = _cache   # one read of the reference: another thread may replace it
     try:
         mtime = os.path.getmtime(path)
-    except OSError:
+    except FileNotFoundError:
         return frozenset()
-    cache = _cache   # one read of the reference: another thread may replace it
-    if cache.get("mtime") == mtime:
+    except OSError:
+        mtime = None     # _read_file says why
+    if mtime is not None and cache.get("of") == path and cache.get("mtime") == mtime:
         return cache["names"]
     with _cache_lock:
         try:
-            with open(path, encoding="utf-8") as f:
-                data = json.load(f)
-            names = frozenset(str(n) for n in data) if isinstance(data, list) else frozenset()
-        except (OSError, ValueError):
-            names = frozenset()
-        _cache = {"mtime": mtime, "names": names}
+            names = frozenset(_read_file(path))
+        except Unreadable as e:
+            return _without_a_list(path, cache, e)
+        _cache = {"of": path, "mtime": mtime, "names": names}
     return names
 
 
 def enabled() -> set[str]:
+    """The add-ons that are switched on. OSError when the list cannot be read, none was read before and an access
+    plugin is installed: the caller must not go on as if the plugin were off."""
     env = os.environ.get("KI_ADDONS")
     if env is not None:
         names = {n.strip() for n in env.split(",") if n.strip()}
@@ -214,10 +253,11 @@ def gate(name: str, switching_on: bool = True) -> str | None:
 
 
 def needs_restart(name: str) -> bool:
-    """True when a switch of this add-on takes effect only after a restart of the server. The add-ons of
-    the core (also the paid ones in addons/) follow at once, except the ones in RESTART."""
+    """True when a switch of this add-on takes effect only after a restart of the server: the ones in RESTART
+    and an access plugin. Every other add-on follows at once: its tools (ki_core.tool_on), its pages, its
+    routes and its hooks are asked for at each use (plugins.hooks)."""
     import plugins
-    return name in RESTART or (name in plugins.installed() and name not in ADDONS)
+    return name in RESTART or plugins.is_access(name)
 
 
 def _sandbox_dirs() -> list[str]:
@@ -254,7 +294,7 @@ def set_enabled(name: str, value: bool) -> set[str]:
     if name not in known() and value:
         raise SystemExit(f"unknown add-on: {name} (one of: {', '.join(known())})")
     global _cache
-    if _pg():
+    if ki_env.pg_configured():
         import pg_state
         with _write_lock, pg_state.session() as db, db.transaction():
             pg_state.lock(db, "addons")
@@ -265,26 +305,24 @@ def set_enabled(name: str, value: bool) -> set[str]:
             pg_state.bump(db, "addons")
             names = {r[0] for r in db.execute("SELECT name FROM addons")}
         with _cache_lock:
-            _cache = {}
+            _cache = {"of": TABLE, "names": frozenset(names)}
         return names
     with _write_lock, _file_lock(state_file()):
-        with _cache_lock:
-            _cache = {}             # the file as it is now, not a cached read of the same mtime
-        names = set(_from_file())   # the file as it is: names of plugins missing right now stay
-        names = (names | {name}) if value else (names - {name})
         path = state_file()
+        names = _read_file(path)   # the file as it is: names of plugins missing right now stay
+        names = (names | {name}) if value else (names - {name})
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(sorted(names), f)
         os.replace(tmp, path)   # a reader (another server process) sees the old list or the new one
         with _cache_lock:
-            _cache = {}
+            _cache = {"of": path, "names": frozenset(names)}
     return names
 
 
-if __name__ == "__main__":  # bin/ki calls this: addons.py list | on <name> | off <name>
-    cmd = sys.argv[1:] or ["list"]
+def main(argv: list[str]) -> None:
+    cmd = argv or ["list"]
     if cmd[0] == "list":
         names = enabled()
         import license
@@ -319,3 +357,10 @@ if __name__ == "__main__":  # bin/ki calls this: addons.py list | on <name> | of
             print(f"{cmd[1]} is an access plugin: restart ki-http for the change to take effect.")
     else:
         raise SystemExit("usage: addons.py list | on <name> | off <name>")
+
+
+if __name__ == "__main__":  # bin/ki calls this: addons.py list | on <name> | off <name>
+    try:
+        main(sys.argv[1:])
+    except Unreadable as e:
+        raise SystemExit(f"error: {e}") from None

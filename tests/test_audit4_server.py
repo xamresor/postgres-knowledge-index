@@ -17,7 +17,8 @@ import urllib.parse
 import urllib.request
 from unittest import mock
 
-from _kitest import BIN
+from _kitest import BIN, Clock
+from _kitest import NoRedirect as _NoRedirect
 
 import admin
 import ki_core
@@ -29,14 +30,6 @@ _spec = importlib.util.spec_from_file_location(
     "ki_plugin_users_audit4", os.path.join(os.path.dirname(BIN), "contrib", "users", "plugin.py"))
 users = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(users)
-
-
-class Clock:
-    def __init__(self, t=1_000_000.0):
-        self.t = t
-
-    def __call__(self):
-        return self.t
 
 
 class StoreTmp(unittest.TestCase):
@@ -179,6 +172,39 @@ class BrokenUsersFile(StoreTmp):
         self.assertEqual(status, 503)
 
 
+    def test_a_file_that_cannot_be_looked_up_is_503_too(self):
+        key = self.store.add("ann", ["api"])
+        stat = os.stat
+
+        def denied(path, *args, **kwargs):
+            if path == self.store.path:
+                raise PermissionError(13, "Permission denied")
+            return stat(path, *args, **kwargs)
+        with mock.patch.object(users.os, "stat", denied):
+            with self.assertRaises(users.Unreadable):
+                self.store.permissions(key, ["api"])
+            with self.assertRaises(users.Unreadable):
+                self.store.add("bob", ["api"])
+        self.assertEqual(self.store.permissions(key, ["api"])[0], 200)
+        self.assertEqual(list(self.store.all()), ["ann"])
+
+
+class LockPerNetwork(StoreTmp):
+    """Wrong passwords count per name and address; every address of one IPv6 /64 is one address."""
+
+    def test_a_new_address_of_the_same_network_does_not_reset_the_count(self):
+        self.store.add("ann", ["api"])
+        for i in range(users.LOCK_AFTER):
+            with self.assertRaises(users.UserError):
+                self.store.login("ann", "wrong", ip=f"2001:db8:1:2::{i + 1:x}")
+        with self.assertRaises(users.Locked):
+            self.store.login("ann", "wrong", ip="2001:db8:1:2::ffff")
+        for ip in ("2001:db8:1:3::1", "192.0.2.1"):      # another network goes on
+            with self.assertRaises(users.UserError) as e:
+                self.store.login("ann", "wrong", ip=ip)
+            self.assertNotIsInstance(e.exception, users.Locked)
+
+
 class FailedSave(StoreTmp):
     """Finding 7: a change whose save failed does not stay in memory."""
 
@@ -253,11 +279,6 @@ class AdminWithoutProject(StoreTmp):
             self.assertEqual((ident.name, set(ident.projects)), ("boss", set()))
             with self.assertRaises(ki_http.AuthError):
                 auth.check("Bearer tok")
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a, **kw):
-        return None
 
 
 class AdminWithoutProjectHttp(unittest.TestCase):

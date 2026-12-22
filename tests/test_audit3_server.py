@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 from unittest import mock
 
-from _kitest import BIN
+from _kitest import BIN, Clock
 
 import admin
 import addons
@@ -31,14 +31,6 @@ _spec = importlib.util.spec_from_file_location(
     "ki_plugin_users_audit3", os.path.join(os.path.dirname(BIN), "contrib", "users", "plugin.py"))
 users = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(users)
-
-
-class Clock:
-    def __init__(self, t=1_000_000.0):
-        self.t = t
-
-    def __call__(self):
-        return self.t
 
 
 class FakeAccess:

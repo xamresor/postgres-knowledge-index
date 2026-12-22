@@ -20,4 +20,10 @@ def apply(environ=None) -> None:
             env[new] = env[name]
 
 
+def pg_configured() -> bool:
+    """KI_DATABASE_URL names a database: the server state and the index live in Postgres. The one test of it
+    (`pg.configured` is this function); it is here because importing bin/pg.py loads psycopg."""
+    return bool(os.environ.get("KI_DATABASE_URL", "").strip())
+
+
 apply()

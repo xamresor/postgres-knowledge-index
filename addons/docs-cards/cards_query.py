@@ -266,7 +266,7 @@ def verdict(verified: bool, line, stale: bool = False) -> str:
 
 def _evidence_brief(r, stale: bool) -> str:
     kind, name, value, _section, line, quote, verified = r
-    q = f': "{cut(quote, keep=value or '')}"' if quote else ""
+    q = f': "{cut(quote, keep=value or "")}"' if quote else ""
     return f"{name}{'' if kind != 'field' else ' = ' + cut(value)} ({verdict(verified, line, stale)}{q})"
 
 

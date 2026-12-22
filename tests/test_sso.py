@@ -22,7 +22,7 @@ import urllib.parse
 import urllib.request
 from unittest import mock
 
-from _kitest import BIN  # noqa: F401
+from _kitest import BIN, NoRedirect  # noqa: F401
 
 import ki_core
 import plugins
@@ -407,11 +407,6 @@ class FakeIdP:
     def close(self):
         self.srv.shutdown()
         self.srv.server_close()
-
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a, **kw):
-        return None
 
 
 SCIM_TOKEN = "scim-" + "x" * 40

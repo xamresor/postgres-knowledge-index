@@ -8,17 +8,23 @@ into the provenance; docs_filter combines a topic with card fields. Skipped with
 from __future__ import annotations
 
 import contextlib
+import io
+import json
 import os
 import shutil
 import tempfile
+import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 from _pgtest import PgCase
 
+import embed_client
 import ki_core
 import mcp_rpc
+import pg
 import pg_docs
 
 from test_docs_cards import ALPHA, BETA, SCHEMA, FAKE as FAKE_CARDS
@@ -46,8 +52,21 @@ DOCS = {
 class FakeEmbedder:
     model = "fake-embed"
 
-    def embed_queries(self, queries):
+    def embed_queries(self, queries, background=False):
         return [[1.0] + [0.0] * 767 for _ in queries]
+
+
+class _Clock:
+    """The module `time`, with a clock a test can put forward."""
+
+    def __init__(self):
+        self.ahead = 0.0
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def monotonic(self) -> float:
+        return time.monotonic() + self.ahead
 
 
 class Scan(PgCase):
@@ -245,7 +264,7 @@ class Scan(PgCase):
         token = ki_core.PROGRESS.set(told.append)
         self.addCleanup(ki_core.PROGRESS.reset, token)
         with self.server(), mock.patch.dict(os.environ, {"FAKE_SCAN_SLEEP": "0.4", "KI_SCAN_JOBS": "1"}):
-            with mock.patch.dict(os.environ, {"KI_SCAN_WAIT": "0"}):
+            with mock.patch.object(cards_scan, "wait_seconds", lambda: 0):      # not the environment: the pass reads it
                 self.assertIn("is running", self.first())
             out = self.scan()                                        # KI_SCAN_WAIT is 30 here
         self.assertIn("4 documents say yes", out)
@@ -286,6 +305,59 @@ class Scan(PgCase):
         out = self.first(path="hint-yes")
         self.assertIn("1 documents in scope", out)
 
+    def test_the_document_named_by_path_is_judged(self):
+        """The scope knew the name, the text search did not: no candidate, and "0 documents say yes"."""
+        out = self.first(path="hint-yes")
+        self.assertIn("1 documents say yes", out)
+
+    # ------------------------------------------------------------------ the other limits of a pass
+    def test_the_time_limit_stops_the_pass_while_it_judges(self):
+        judge, clock = cards_scan._judge_one, _Clock()
+
+        def slow(*args):
+            clock.ahead += 6                                          # each answer takes six seconds
+            return judge(*args)
+        with mock.patch.dict(os.environ, {"KI_SCAN_TIME": "10", "KI_SCAN_JOBS": "1"}), \
+                mock.patch.object(cards_scan, "time", clock), mock.patch.object(cards_scan, "_judge_one", slow):
+            out = self.first()
+        self.assertIn("stopped: KI_SCAN_TIME=10 seconds reached", out)
+        self.assertEqual(len([c for c in self.calls() if c != "EXPAND"]), 2)       # at 0 s and 6 s, none at 12 s
+        self.assertIn("4 documents say yes", self.scan(**{"continue": True}))
+
+    def test_the_candidates_past_the_cap_are_named_and_not_judged(self):
+        with mock.patch.dict(os.environ, {"KI_SCAN_MAX_CANDIDATES": "2"}):
+            out = self.first()
+        self.db.rollback()
+        judged = [c for c in self.calls() if c != "EXPAND"]
+        self.assertEqual(len(judged), 2)
+        over = sorted(p for p, (v, *_rest) in self.verdicts().items() if v == "over_cap")
+        self.assertEqual(set(over) | {f"{n}.md" for n in judged}, set(DOCS) - {"plain.md"})     # each one is named
+        self.assertIn(f"past KI_SCAN_MAX_CANDIDATES (weaker matches) ({len(over)}):", out)
+        for path in over:
+            self.assertIn(path[:-3], out)
+
+    def test_doc_chars_cuts_the_passages_of_a_prompt(self):
+        body = "".join(f"\n{'filler ' * 30}{i}\n" * 6 + f"The Supplier is most favored in case {i}.\n" for i in range(12))
+        self.write("acme", "long.md", "# Long\n" + body)
+        self.sync()
+        sizes = {}
+        for limit in ("1000", "8000"):
+            seen = []
+            real = cards_scan._judge_one
+
+            def judge(model, prompt, *rest, _seen=seen, _real=real):
+                _seen.append(prompt)
+                return _real(model, prompt, *rest)
+            with mock.patch.dict(os.environ, {"KI_SCAN_DOC_CHARS": limit}), \
+                    mock.patch.object(cards_scan, "_judge_one", judge):
+                out = self.first(glob="long*", topic=f"most favored nation {limit}")
+            self.assertEqual(len(seen), 1, out)
+            sizes[limit] = len(seen[0].split("PASSAGES", 1)[-1])
+            self.assertIn("The Supplier is most favored in case", seen[0])
+        self.assertLess(sizes["1000"], 4000)                          # one passage always goes in, whole
+        self.assertGreater(sizes["8000"], sizes["1000"] * 2)
+        self.assertLess(sizes["8000"], 8000 * 1.5)
+
     def test_a_pass_of_a_restarted_server_reads_as_lost(self):
         with mock.patch.dict(os.environ, {"KI_SCAN_MAX_CALLS": "2", "KI_SCAN_JOBS": "1"}):
             self.first()
@@ -293,7 +365,8 @@ class Scan(PgCase):
         job = self.db.execute("SELECT max(id) FROM doc_scan_jobs").fetchone()[0]
         self.db.execute("UPDATE doc_scan_jobs SET status = 'running', owner = 'elsewhere:1' WHERE id = %s", (job,))
         self.db.commit()
-        out = self.scan()                                            # alive elsewhere: its progress
+        with mock.patch.dict(os.environ, {"KI_SCAN_WAIT": "0"}):      # else the call waits all of it for that pass
+            out = self.scan()                                        # alive elsewhere: its progress
         self.assertIn(f"pass {job} of 'most_favored_nation' is running", out)
         self.db.execute("UPDATE doc_scan_jobs SET beat_at = now() - interval '10 minutes' WHERE id = %s", (job,))
         self.db.commit()
@@ -309,7 +382,268 @@ class Scan(PgCase):
         out = self.scan(**{"continue": True})
         self.assertIn("4 documents say yes", out)
 
+    # ------------------------------------------------------------------ the embedding server
+    def test_a_pass_embeds_with_the_long_timeout_and_without_the_breaker(self):
+        emb = embed_client.Embedder("http://embed.internal:9/v1", FakeEmbedder.model, timeout=60, query_timeout=1)
+        waits = []
+
+        def request(_self, texts, timeout):
+            waits.append(timeout)
+            return FakeEmbedder().embed_queries(texts)
+        with mock.patch.dict(embed_client._BREAKERS, clear=True), \
+                mock.patch.object(pg_docs, "embedder", lambda: emb), \
+                mock.patch.object(embed_client.Embedder, "_request", request):
+            b = embed_client._breaker(emb.url, emb.model)
+            b.leave(b.enter()[1], True)                              # the questions leave the server alone now
+            out = self.first()
+        self.assertIn("4 documents say yes", out)
+        self.assertEqual(set(waits), {60})
+
+    def test_the_reason_of_a_failed_pass_names_no_address(self):
+        emb = embed_client.Embedder("http://embed.internal:9/v1", FakeEmbedder.model, timeout=2)
+        log = io.StringIO()
+        with mock.patch("urllib.request.urlopen", side_effect=ConnectionRefusedError("refused")), \
+                mock.patch.object(pg_docs, "embedder", lambda: emb), contextlib.redirect_stderr(log):
+            out = self.first()
+        error = self.db.execute("SELECT error FROM doc_scan_jobs").fetchone()[0]
+        self.assertEqual(error, "the embedding server cannot be reached")
+        self.assertIn(f"failed: {error}", out)
+        self.assertNotIn("embed.internal", out)
+        self.assertIn("embed.internal", log.getvalue())
+
+    def test_a_failed_expansion_is_said_and_the_rest_is_searched(self):
+        real = cards_scan.Pass.ask
+
+        def ask(me, ex, db, text):
+            if text.startswith("A search must find"):
+                raise cards_scan.cards_build.ModelError("the command does not run")
+            return real(me, ex, db, text)
+        with mock.patch.object(cards_scan.Pass, "ask", ask):
+            out = self.first()
+        self.assertIn("3 documents say yes", out)                     # only a pattern of the expansion finds pattern-yes.md
+        for again in (out, self.scan()):
+            self.assertIn("note: the expansion call failed (the command does not run)", again)
+
+    # ------------------------------------------------------------------ passes side by side
+    def end(self):
+        for t in list(cards_scan._THREADS.values()):
+            t.join(60)
+
+    def test_two_passes_of_one_topic_do_not_take_each_others_verdicts(self):
+        wide = {"definition": DEFINITION, "hints": [HINT], "all_documents": True}
+        with self.server(), mock.patch.dict(os.environ, {"FAKE_SCAN_SLEEP": "0.4", "KI_SCAN_JOBS": "1"}):
+            self.assertIn("is running", self.scan(**wide, wait=0))
+            time.sleep(1)                                            # it judges now
+            out = self.scan(**wide, glob="plain*", wait=0)
+            self.assertIn("one pass at a time", out)
+            self.assertNotIn("documents judged", out)                 # the counts of the other call are not told
+            self.assertIn("other documents", self.scan(**wide, glob="plain*", cancel=True))
+            changed = self.scan(**{**wide, "definition": "Quite another definition."}, glob="plain*", wait=0)
+            self.assertIn("one pass at a time", changed)              # a new definition would drop the verdicts
+            out = self.scan(**wide, glob="plain*", wait=60)           # waits for the first one, then its own
+            self.end()
+        self.assertIn("0 documents say yes", out)
+        jobs = self.db.execute("SELECT status, counts FROM doc_scan_jobs ORDER BY id").fetchall()
+        self.assertEqual(jobs[0][0], "done")
+        self.assertEqual(jobs[0][1]["judged"] + jobs[0][1]["failed"], len(DOCS))
+        verdicts = {path: v[0] for path, v in self.verdicts().items()}
+        self.assertEqual(set(verdicts), set(DOCS))
+        self.assertEqual(verdicts["vector-yes.md"], "yes")
+        self.assertEqual(verdicts["failing.md"], "failed")            # not of the second pass: left as it was
+        calls = [c for c in self.calls() if c not in ("EXPAND", "failing")]
+        self.assertEqual(calls, sorted(set(calls)))                   # each document judged once
+        self.assertIn("4 documents say yes", self.scan(**wide))
+
+    def in_thread(self, call, *args, **kw):
+        """`call` in a thread of its own; -> a function that waits for it and gives what it returned or raised."""
+        pool = ThreadPoolExecutor(1)
+        self.addCleanup(pool.shutdown)
+        fut = pool.submit(call, *args, **kw)
+        return lambda: fut.result(60)
+
+    def test_a_call_waits_for_a_pass_whose_thread_did_not_start_yet(self):
+        """The row of a pass is there a moment before its thread runs. A thread has its `ident` before it can be joined."""
+        real = threading.Thread.start
+        for ident in (None, 1):
+            at_start, go = threading.Event(), threading.Event()
+
+            def start(thread, ident=ident, at_start=at_start, go=go):
+                if thread.name.startswith("docs_scan-"):
+                    thread._ident = ident
+                    at_start.set()
+                    go.wait(30)
+                    thread._ident = None
+                real(thread)
+            topic = f"topic {ident}"
+            with self.subTest(ident=ident), self.server(), mock.patch.object(threading.Thread, "start", start):
+                first = self.in_thread(self.first, topic=topic)
+                try:
+                    self.assertTrue(at_start.wait(30))
+                    self.assertIn("is running", self.scan(topic=topic, wait=0.3))
+                    second = self.in_thread(self.scan, topic=topic)
+                finally:
+                    go.set()
+                self.assertIn("4 documents say yes", first())
+                self.assertIn("4 documents say yes", second())
+            self.assertEqual(self.jobs(), ["done"])
+            self.db.execute("DELETE FROM doc_scan_jobs")
+            self.db.commit()
+
+    def jobs(self) -> list[str]:
+        out = [r[0] for r in self.db.execute("SELECT status FROM doc_scan_jobs ORDER BY id").fetchall()]
+        self.db.rollback()
+        return out
+
+    def test_a_pass_whose_thread_cannot_start_has_failed(self):
+        real = threading.Thread.start
+
+        def start(thread):
+            if thread.name.startswith("docs_scan-"):
+                raise RuntimeError("can't start new thread")
+            real(thread)
+        before = set(cards_scan._THREADS)
+        with mock.patch.object(threading.Thread, "start", start):
+            out = self.first()
+        self.assertIn("failed: the server could not start the pass (can't start new thread)", out)
+        self.assertEqual(self.jobs(), ["failed"])
+        self.assertEqual(set(cards_scan._THREADS), before)
+        self.assertIn("4 documents say yes", self.scan())              # the next call starts a pass of its own
+        self.assertEqual(self.jobs(), ["failed", "done"])
+
+    def side_by_side(self, *calls: dict) -> list[str]:
+        """The calls at the same moment. They meet at each look for a running pass, after it was read and before it is
+        used: where a lock lets only one of them in, that one goes on after a second."""
+        turn = threading.local()
+        meetings = [threading.Barrier(len(calls)) for _ in range(6)]
+
+        def meet(seconds):
+            turn.n = getattr(turn, "n", -1) + 1
+            with contextlib.suppress(threading.BrokenBarrierError):
+                meetings[turn.n].wait(seconds)
+        real = cards_scan.running_job
+
+        def running_job(*args):
+            job = real(*args)
+            meet(1)
+            return job
+
+        def embedder():                                                # asked for right before a pass is started
+            meet(5)
+            return FakeEmbedder()
+        with self.server(), mock.patch.object(cards_scan, "running_job", running_job), \
+                mock.patch.object(pg_docs, "embedder", embedder), \
+                mock.patch.dict(os.environ, {"FAKE_SCAN_SLEEP": "0.3", "KI_SCAN_JOBS": "1"}):
+            answers = [self.in_thread(self.first, wait=0, **kw) for kw in calls]
+            out = [a() for a in answers]
+            self.end()
+        return out
+
+    def test_two_calls_at_the_same_moment_start_one_pass(self):
+        for answer in self.side_by_side({}, {}):
+            self.assertIn("is running", answer)
+        self.assertEqual(self.jobs(), ["done"])
+        self.assertEqual(self.calls(), sorted(["EXPAND"] + [n[:-3] for n in DOCS if n != "plain.md"]))
+
+    def test_two_calls_over_other_documents_at_the_same_moment_start_one_pass(self):
+        out = self.side_by_side({}, {"glob": "plain*"})
+        self.assertEqual(sum("one pass at a time" in a for a in out), 1, out)
+        self.assertEqual(self.jobs(), ["done"])
+
+    def test_a_call_that_missed_the_start_of_a_pass_leaves_its_topic_alone(self):
+        """The first look saw no pass; by the time the topic would be changed, one runs."""
+        real, looks = cards_scan.running_job, []
+        with self.server(), mock.patch.dict(os.environ, {"FAKE_SCAN_SLEEP": "0.3", "KI_SCAN_JOBS": "1"}):
+            def running_job(*args):
+                looks.append(1)
+                if len(looks) > 1:
+                    return real(*args)
+                with mock.patch.object(cards_scan, "running_job", real):
+                    self.assertIn("is running", self.first(wait=0))
+                return None
+            with mock.patch.object(cards_scan, "running_job", running_job):
+                self.assertIn("is running", self.scan(definition="Quite another definition.", wait=0))
+            self.end()
+        self.assertEqual(self.db.execute("SELECT definition FROM doc_topics").fetchall(), [(DEFINITION,)])
+        self.db.rollback()
+        self.assertIn("4 documents say yes", self.scan())
+        self.assertEqual(self.jobs(), ["done"])
+
+    def test_a_pass_works_on_the_documents_of_its_call_alone(self):
+        """The topic holds rows of other documents too: a failed one, a changed one, one that was never judged."""
+        self.first()
+        self.write("acme", "negative.md", DOCS["negative.md"] + "One more line.\n")
+        self.sync()
+        self.calls()
+        self.scan(glob="hint*", all_documents=True)
+        status, counts = self.db.execute("SELECT status, counts FROM doc_scan_jobs ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertEqual((status, counts["judge"]), ("done", 0))        # hint-yes.md has its verdict
+        self.assertEqual(self.calls(), [])
+        narrow = {"glob": "hint*", "all_documents": True}
+        done = self.jobs()
+        self.scan(**narrow)                                             # negative.md changed, outside this call
+        self.scan(**narrow, **{"continue": True})                       # failing.md failed, outside this call
+        self.db.execute("UPDATE doc_topic_docs SET verdict = 'pending' WHERE verdict = 'failed'")
+        self.db.commit()
+        self.scan(**narrow)
+        self.assertEqual(self.jobs(), done)                             # nothing of this call is left to judge
+
+    def test_passes_of_other_topics_and_projects_run_side_by_side(self):
+        with self.server(), mock.patch.dict(os.environ, {"FAKE_SCAN_SLEEP": "0.4", "KI_SCAN_JOBS": "1"}):
+            self.assertIn("is running", self.first(wait=0))
+            self.assertIn("1 documents say yes", self.first(project="other"))
+            self.assertIn("4 documents say yes", self.first(topic="another topic"))
+            self.end()
+
+    def test_a_verdict_that_finds_no_row_ends_the_pass(self):
+        real = cards_scan._judge_one
+
+        def judge(*args):
+            with pg.connect(schema=os.environ["KI_PG_SCHEMA"]) as db:
+                db.execute("DELETE FROM doc_topic_docs")
+            return real(*args)
+        with mock.patch.dict(os.environ, {"KI_SCAN_JOBS": "1"}), mock.patch.object(cards_scan, "_judge_one", judge):
+            out = self.first()
+        self.assertIn("failed: the candidates of this pass are gone", out)
+        self.assertEqual(self.db.execute("SELECT counts->>'judged' FROM doc_scan_jobs").fetchone()[0], "0")
+
     # ------------------------------------------------------------------ access, provenance, docs_filter
+    def test_each_project_gets_an_expansion_from_its_own_titles(self):
+        self.write("other", "secret.md", "# Zorblax takeover\nThe Licensor is most favored. MARK-YES\n")
+        self.sync()
+        asked = []
+        real = cards_scan.Pass.ask
+
+        def ask(me, ex, db, text):
+            if not text.startswith("A search must find"):
+                return real(me, ex, db, text)
+            titles = text.split("titles of the documents: ")[1].splitlines()[0]
+            asked.append(titles)
+            words = titles.split(";")[0].strip()
+            return json.dumps({"paraphrases": [f"as in {words}"], "patterns": [f"{words} clause"]}), {"in": 5, "out": 5}
+        with mock.patch.object(cards_scan.Pass, "ask", ask):
+            both = self.first(project="acme,other")
+        self.assertEqual(len(asked), 2)
+        self.assertEqual([("Zorblax" in t, "Hint" in t) for t in asked], [(False, True), (True, False)])
+        self.assertIn("as in Zorblax takeover", both)                 # a caller of both sees both
+        for args in ({"allowed": {"acme"}, "project": ""}, {"allowed": {"acme"}}):
+            out = self.scan(**args)
+            self.assertIn("paraphrase: as in ", out)
+            self.assertNotIn("Zorblax", out)
+
+    def test_an_expansion_of_an_older_version_is_not_shown_and_made_again(self):
+        self.first()
+        self.db.execute("UPDATE doc_topics SET expansion = %s", (json.dumps(
+            {"paraphrases": ["as in Zorblax takeover"], "patterns": ["zorblax"], "dropped": ["zorblax2: no"], "model": "m"}),))
+        self.db.commit()
+        self.assertNotIn("orblax", self.scan())
+        self.calls()
+        self.write("acme", "new.md", "# New\nThe most favored clause. MARK-YES\n")
+        self.sync()
+        out = self.scan()
+        self.assertIn("EXPAND", self.calls())
+        self.assertIn("paraphrase: No other sponsor", out)
+        self.assertNotIn("orblax", out)
+
     def test_a_caller_sees_only_its_projects(self):
         self.scan(project="acme,other", definition=DEFINITION, hints=[HINT])
         out = self.scan(project="acme,other")

@@ -12,15 +12,16 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
+import socket
 import tempfile
-import threading
 import unittest
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
-from _kitest import BIN
+from _kitest import BIN, serve
 
 import access
 import contracts
@@ -74,11 +75,6 @@ class FakeIdentity(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
-
-
-def serve(srv):
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv
 
 
 class OffByDefaultTests(unittest.TestCase):
@@ -654,6 +650,79 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(r.status, 401)
         self.assertEqual(r.getheader("Connection"), "close")
         c.close()
+
+    def raw(self, data: bytes) -> tuple[list[str], str]:
+        """What the server answers on one connection until it closes it -> (the status of each answer, everything)."""
+        with socket.create_connection(self.srv.server_address, 10) as s:
+            s.sendall(data)
+            s.settimeout(3)
+            out = b""
+            try:
+                while chunk := s.recv(65536):
+                    out += chunk
+            except TimeoutError:
+                out += b"\r\n[still open]"
+            except ConnectionResetError:     # closed with bytes of ours unread
+                pass
+        text = out.decode("latin-1")
+        return re.findall(r"HTTP/1\.1 (\d+)", text), text     # an answer may follow a body on the same line
+
+    HIDDEN = b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n"
+
+    def test_an_unread_body_is_never_the_next_request(self):
+        for method, path, status in ((b"GET", b"/healthz", "200"), (b"GET", b"/mcp", "405"), (b"PUT", b"/x", "404"),
+                                     (b"DELETE", b"/mcp", "405"), (b"POST", b"/x", "404")):
+            with self.subTest(method=method, path=path):
+                answers, text = self.raw(b"%s %s HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s"
+                                       % (method, path, len(self.HIDDEN), self.HIDDEN))
+                self.assertEqual(answers, [status])
+                self.assertIn("Connection: close", text)
+
+    def test_a_body_of_unknown_length_is_refused(self):
+        for extra in (b"Transfer-Encoding: chunked", b"Content-Length: 3\r\nTransfer-Encoding: chunked",
+                      b"Content-Length: 0\r\nContent-Length: %d" % len(self.HIDDEN)):
+            for method in (b"GET", b"POST"):
+                with self.subTest(extra=extra, method=method):
+                    answers, _ = self.raw(b"%s /mcp HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer fe\r\n%s\r\n\r\n%s"
+                                        % (method, extra, self.HIDDEN))
+                    self.assertEqual(answers, ["400"])
+
+    def test_a_malformed_header_line_is_refused(self):
+        """The parser of the standard library ends the headers there: a length after it would not be seen."""
+        n = len(self.HIDDEN)
+        for lines in (b"no colon here\r\nContent-Length: %d" % n, b"Content-Length : %d" % n,
+                      b"no colon here\r\nTransfer-Encoding: chunked", b"X: a\r\r\nContent-Length: %d" % n,
+                      b"X: a\r\rContent-Length: %d" % n, b": a\r\nContent-Length: %d" % n,
+                      b"Content-Type: multipart/form-data; boundary=q\r\nX: a\r\r--q\r\nContent-Length: %d" % n):
+            for method, path in ((b"GET", b"/healthz"), (b"POST", b"/mcp")):
+                with self.subTest(lines=lines, method=method):
+                    answers, text = self.raw(b"%s %s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer fe\r\n%s\r\n\r\n%s"
+                                             % (method, path, lines, self.HIDDEN))
+                    self.assertEqual(answers, ["400"])
+                    self.assertIn("malformed header", text)
+                    self.assertIn("Connection: close", text)
+
+    def test_a_multipart_header_is_not_malformed(self):
+        """The parser takes the end of the headers for a body without its parts and notes that as a defect."""
+        for kind in (b"multipart/form-data; boundary=q", b"multipart/form-data"):
+            answers, _ = self.raw(b"POST /nope HTTP/1.1\r\nHost: x\r\nContent-Type: %s\r\nContent-Length: 2\r\n\r\nhi" % kind)
+            self.assertEqual(answers, ["404"])
+
+    def test_the_port_of_a_forwarded_address_is_left_out(self):
+        handler = ki_http.Handler.__new__(ki_http.Handler)
+        handler.client_address = ("127.0.0.1", 5000)
+        for sent, ip in (("1.2.3.4:5011", "1.2.3.4"), ("9.9.9.9, 1.2.3.4:5012", "1.2.3.4"), ("1.2.3.4", "1.2.3.4"),
+                         ("[2001:db8::1]:4711", "2001:db8::1"), ("[2001:db8::1]", "2001:db8::1"),
+                         ("2001:db8::1", "2001:db8::1"), ("2001:db8::1:4711", "2001:db8::1:4711"),
+                         ("", "127.0.0.1"), ("unknown", "unknown"), ("name:80", "name:80")):
+            with self.subTest(sent):
+                handler.headers = {"X-Forwarded-For": sent}
+                self.assertEqual(handler._client_ip(), ip)
+
+    def test_requests_without_a_body_share_a_connection(self):
+        answers, text = self.raw(self.HIDDEN * 2 + self.HIDDEN.replace(b"Host: x", b"Host: x\r\nContent-Length: 0"))
+        self.assertEqual(answers, ["200"] * 3)
+        self.assertIn("[still open]", text)
 
     def test_get_405(self):
         status, headers, _ = self.req(method="GET")

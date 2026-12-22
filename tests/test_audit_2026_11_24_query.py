@@ -187,7 +187,7 @@ class ClassMember(unittest.TestCase):
             asked = []
             with mock.patch.object(ki_core.warm, "graph", lambda: None), \
                     mock.patch.object(ki_core.warm, "graph_once",
-                                      lambda argv, view: asked.append(argv[1]) or "All connections (0):"), \
+                                      lambda argv, view, asked=asked: asked.append(argv[1]) or "All connections (0):"), \
                     mock.patch.object(ki_core, "run", return_value="No node matching"):
                 out = ki_core.call_tool("graph_explain", {"symbol": term})
             self.assertEqual(asked, ["m1"], term)
@@ -342,6 +342,11 @@ class FilteredCopyFreshness(unittest.TestCase):
         self.assertNotEqual(access.view_key({"a", "b"}, True), access.view_key({"a+b"}, True))
         self.assertNotEqual(access.view_key({"a"}, True), access.view_key({"a"}, False))
         self.assertEqual(access.view_key({"b", "a"}, True), access.view_key(["a", "b"], True))
+
+    def test_a_copy_cut_by_an_older_rule_is_not_served(self):
+        now = access.view_key({"a"}, True)
+        with mock.patch.object(access, "FILTER_RULE", access.FILTER_RULE - 1):
+            self.assertNotEqual(access.view_key({"a"}, True), now)
 
 
 class WarmLocks(unittest.TestCase):

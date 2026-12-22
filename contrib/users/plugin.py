@@ -69,6 +69,7 @@ import hashlib
 import hmac
 import json
 import os
+import queue
 import re
 import secrets
 import sys
@@ -224,7 +225,9 @@ class Store:
             return self._load_pg()
         try:
             st = os.stat(self.path)
-        except OSError:
+        except OSError as e:
+            if not isinstance(e, FileNotFoundError):   # it may be there: an outage, not a server without users
+                raise Unreadable("the users file cannot be read") from None
             self._users, self._groups, self._stamp = {}, {}, None
             return self._users
         stamp = (st.st_ino, st.st_mtime_ns, st.st_size)  # a save makes a new file: a new inode
@@ -747,8 +750,8 @@ class Store:
         make every token check wait. The record is copied under the lock, hashed without it, and the lock
         is taken again to save; a password changed in between counts as a wrong password.
 
-        Wrong passwords count per name and client address (`ip`): five from one address shut that name for
-        that address only. A stranger who knows a name cannot keep its owner out.
+        Wrong passwords count per name and client address (`ip`; IPv6: its /64): five from one address
+        shut that name for that address only. A stranger who knows a name cannot keep its owner out.
 
         `purpose` "page" is a sign-in of the admin pages: its token counts against PAGE_KEEP, the others
         (an agent: OAuth, ki-login) against SIGNIN_KEEP. A flood of page sign-ins never ends an agent.
@@ -756,7 +759,7 @@ class Store:
         `passwords` False (KI_SSO_ONLY): only a token of the user works in the password field."""
         page = purpose == "page"
         name = (username or "").strip().lower()
-        who = (name, str(ip or ""))
+        who = (name, _address_key(str(ip or "")))
         with self._lock:
             now = self.now()
             hit = self._by_key(password)
@@ -1032,7 +1035,7 @@ def users_page(base: str, csrf: str, users: dict, projects: list[str], me: str, 
                                  'name="logins" placeholder="github:octocat gitlab:ann"></div>' if host is not None else "")
                               + f'<button class="primary">{"Add and send the mail" if mail else "Add and show the key"}</button>'
                               f'</form>')
-    users_panel = panel("Users", f'<p>The people who may use this knowledge base. A user name is the e-mail of the person. '
+    users_panel = panel("Users", '<p>The people who may use this knowledge base. A user name is the e-mail of the person. '
                                  + ('A new person gets a mail with a link and chooses a password; "Reset password" sends the '
                                     'mail again. ' if mail else 'This server sends no mail: give a new person the first key. ')
                                  + f'Signed in, the person makes the own tokens on "My tokens". "all" gives every project, '
@@ -1091,6 +1094,13 @@ def _pg_backend():
     default_path()                    # puts the core's bin/ on sys.path when it is not there yet
     import pg_users
     return pg_users
+
+
+def _address_key(ip: str) -> str:
+    """The client address as a limit counts it (bin/client_address.py): an IPv6 client by its /64."""
+    default_path()                    # puts the core's bin/ on sys.path when it is not there yet
+    import client_address
+    return client_address.limit_key(ip)
 
 
 def _host():
@@ -1613,7 +1623,6 @@ def _mail_later(s: Store, name: str, cfg: dict, audit) -> None:
     name: a talk with the mail server would show by its time that the name exists. A full queue (a flood)
     drops the request; the answer is the same."""
     global _MAIL_QUEUE
-    import queue
     with _MAIL_LOCK:
         if _MAIL_QUEUE is None:
             _MAIL_QUEUE = queue.Queue(maxsize=100)

@@ -13,7 +13,7 @@ from unittest import mock
 
 from _kitest import BIN  # noqa: F401  (puts bin/ on sys.path)
 from test_oauth import ki_http
-from test_pg_state import SKIP, InSchema, empty_tables
+from test_pg_state import SKIP, InSchema
 
 import ki_core
 

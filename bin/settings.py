@@ -63,7 +63,8 @@ REGISTRY: dict[str, Setting] = {s.key: s for s in (
             "Who sees the contracts between services (contracts_search, connections, contract docs, the "
             "http_request edges to other projects). own (the default): a user sees only the contracts that "
             "touch an allowed project; the other side shows as a bare endpoint (method and URI). all: every "
-            "signed-in user sees every contract, also of projects they may not see.",
+            "signed-in user sees every contract, also of projects they may not see. The map of the code (KI_MAP) "
+            "is written at build time: its pages follow with the next `ki update` or `ki docs`.",
             "KI_CONTRACTS", invalid="own"),
     Setting("code_lines_per_day", ("off", "500", "1000", "2000", "5000", "20000"), "off",
             "How many lines of source code one user may get per day through code_read, code_grep and the function "
@@ -121,10 +122,6 @@ _lock = threading.Lock()
 PG_TTL = 2.0   # seconds a reader trusts the values it read from Postgres before it asks again
 
 
-def _pg() -> bool:
-    return bool(os.environ.get("KI_DATABASE_URL", "").strip())
-
-
 def _pg_values() -> dict:
     """The rows of `settings`, cached for PG_TTL and then while the save counter stays the same."""
     import pg_state
@@ -167,7 +164,7 @@ def state_file() -> str:
 
 
 def _file_values() -> dict:
-    if _pg():
+    if ki_env.pg_configured():
         return _pg_values()
     path = state_file()
     try:
@@ -239,7 +236,7 @@ def set_value(key: str, value: str) -> None:
         value = _number(s, value)
     elif value not in s.choices:
         raise ValueError(f"{key}: one of {', '.join(s.choices)}")
-    if _pg():
+    if ki_env.pg_configured():
         import pg_state
         with _lock, pg_state.session() as db, db.transaction():
             pg_state.lock(db, "settings")
@@ -271,7 +268,7 @@ def generation() -> str:
     """A value that changes on every settings save and with the effective value of every setting (an env
     variable too). A cursor of ki_core keys its owner on it: a cursor made under one policy (contracts
     all) must not be read on under another (own)."""
-    if _pg():
+    if ki_env.pg_configured():
         values = ",".join(f"{k}={get(k)}" for k in sorted(REGISTRY) if REGISTRY[k].answers)
         cache = _cache.get("pg")
         return values + (f"@pg{cache[2]}" if cache else "@pg-down")

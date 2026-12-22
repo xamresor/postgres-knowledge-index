@@ -12,7 +12,6 @@ import importlib.util
 import io
 import json
 import os
-import stat
 import subprocess
 import sys
 import tempfile
@@ -21,7 +20,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from _kitest import BIN, load_script
+from _kitest import BIN, exe, load_script, node, run, save_graph, write
 
 import link_php_calls  # noqa: E402
 from lang import markdown  # noqa: E402
@@ -33,36 +32,9 @@ sys.modules["ki_extract_r3"] = extract
 _loader.exec_module(extract)
 
 
-def write(path: str, text: str) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(text)
-
-
-def exe(path: str, text: str) -> None:
-    write(path, text)
-    os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
-
-
-def run(script: str, *args: str) -> str:
-    p = subprocess.run([sys.executable, os.path.join(BIN, script), *args], capture_output=True, text=True)
-    assert p.returncode == 0, p.stderr
-    return p.stdout
-
-
-def save_graph(path: str, nodes: list[dict], links: list[dict] | None = None) -> None:
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump({"directed": False, "multigraph": False, "graph": {}, "nodes": nodes,
-                   "links": links or []}, fh)
-
-
 def load(path: str) -> dict:
     with open(path, encoding="utf-8") as fh:
         return json.load(fh)
-
-
-def node(nid: str, label: str, repo: str, sf: str, line: int = 1, **kw) -> dict:
-    return {"id": nid, "label": label, "repo": repo, "source_file": sf, "source_location": f"L{line}", **kw}
 
 
 # --- 1. Eloquent and $table per project -----------------------------------------------------------

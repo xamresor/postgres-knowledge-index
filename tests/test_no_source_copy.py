@@ -16,18 +16,13 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import tomllib
 import unittest
 
-from _kitest import BIN
+from _kitest import BIN, write
 
 HAS_GRAPHIFY = shutil.which("graphify") is not None
 MARKER = "zq-literal-5e81c0"     # a string literal in the code: never in a graph, so it must be nowhere
-
-
-def write(path: str, text: str) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
 
 
 def snapshot(root: str) -> dict[str, tuple]:
@@ -439,6 +434,40 @@ class Commands(Case):
         self.assertTrue(os.path.isdir(api))
 
 
+class RemoveFromTheConfig(Case):
+    """`ki remove` takes the whole project out of ki.projects.toml, and only that."""
+    BLOCK = '[[project]]\nname = "{0}"\ncode = ["/srv/{0}"]\n\n'
+    SUB = '[project.settings]\nscan_chars = {0}\n\n[[project.extra]]\nx = {0}\n\n'
+
+    def path(self) -> str:
+        return os.path.join(self.home, "ki.projects.toml")
+
+    def parsed(self) -> dict:
+        with open(self.path(), "rb") as f:
+            return tomllib.load(f)
+
+    def test_the_tables_of_the_project_go_with_it(self):
+        tail = '[[source]]\nname = "s"\n'
+        self.config(self.BLOCK.format("a") + self.SUB.format(1) + self.BLOCK.format("b") + self.SUB.format(2)
+                    + self.BLOCK.format("c") + self.SUB.format(3) + tail)
+        before = self.parsed()
+        self.ok(self.ki("remove", "b"))
+        self.assertEqual(self.parsed(), {**before, "project": [before["project"][0], before["project"][2]]})
+        self.ok(self.ki("remove", "a"))
+        self.ok(self.ki("remove", "c"))
+        self.assertEqual(self.parsed(), {"source": [{"name": "s"}]})
+
+    def test_a_result_that_is_not_right_is_not_written(self):
+        text = self.BLOCK.format("a") + '[[project]]\nname = "b"\nnested = [\n["x"],\n["y"]]\n'
+        self.config(text)
+        p = self.ki("remove", "b")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("was not changed", p.stderr)
+        with open(self.path()) as f:
+            self.assertEqual(f.read(), text)
+        self.assertFalse(os.path.exists(self.path() + ".new"))
+
+
 class CodeGrepInPlace(Case):
     def test_code_grep_searches_the_project_where_it_lives(self):
         api = os.path.join(self.d, "src", "api")
@@ -454,7 +483,7 @@ class CodeGrepInPlace(Case):
                     continue
             out = subprocess.run(["python3", "-c", script, MARKER], env=env, capture_output=True, text=True,
                                  timeout=60).stdout
-            self.assertIn(f"api:app/Http/Controllers/OrderController.php:6:", out, out)
+            self.assertIn("api:app/Http/Controllers/OrderController.php:6:", out, out)
             out = subprocess.run(["python3", "-c", script, "VendorLib|hunter2"], env=env, capture_output=True,
                                  text=True, timeout=60).stdout
             self.assertIn("(no matches)", out, out)              # the filter holds: vendor/, bootstrap/cache

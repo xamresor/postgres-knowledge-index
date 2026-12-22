@@ -71,7 +71,9 @@ class LocationTest(unittest.TestCase):
 
 class StageWebTest(unittest.TestCase):
     def test_in_a_checkout_staging_is_a_no_op(self):
-        self.assertEqual(paths.stage_web().resolve(), paths.web_source().resolve())
+        with mock.patch.dict(os.environ):
+            del os.environ["KI_HOME"]             # the tests have a home of their own; a checkout is its own home
+            self.assertEqual(paths.stage_web().resolve(), paths.web_source().resolve())
 
     def test_installed_the_shell_is_copied_next_to_the_data(self):
         """The page loads its data with relative <script src>, so shell and data must be siblings."""

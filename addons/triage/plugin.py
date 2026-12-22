@@ -62,6 +62,7 @@ TOOLS = [
                     "routes and controllers that lead there, the frontend code that calls those routes, "
                     "the domain, files that change together with them and their owners when known. "
                     "Reads PHP, Python, JS/TS, Java/Kotlin, C#, Go, Rust and Ruby traces.",
+     "annotations": {"readOnlyHint": True},
      "inputSchema": {"type": "object", "properties": {
          "text": {"type": "string", "description": "the stack trace, error text or Sentry event JSON"},
          "sentry": {"type": "string", "description": "instead of text: a Sentry issue id or issue URL "
@@ -72,6 +73,7 @@ TOOLS = [
                     "key. Answers with candidate endpoints, controllers, tables and frontend screens, "
                     "ranked, each with the words, paths or code names that matched. Works on English "
                     "words and code names; the ticket's own URLs and paths match routes directly.",
+     "annotations": {"readOnlyHint": True},
      "inputSchema": {"type": "object", "properties": {
          "text": {"type": "string", "description": "the ticket's title and text"},
          "jira": {"type": "string", "description": "instead of text: a Jira issue key or URL, e.g. SHOP-123 "
@@ -81,8 +83,8 @@ TOOLS = [
 
 
 # --- the caller's graph view ---------------------------------------------------------------------
-FIELDS = ("id", "label", "type", "repo", "source_file", "source_location", "domain", "community_name",
-          "owner", "owners")
+FIELDS = ("id", "label", "type", "repo", "source_file", "source_location", "domain", "community",
+          "community_name", "owner", "owners")
 _VIEWS: OrderedDict = OrderedDict()
 _FILE_GRAPH: dict = {}
 _lock = threading.Lock()

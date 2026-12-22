@@ -24,6 +24,7 @@ The counters live in the process, and with Postgres also in `state_kv`, so sever
 share them; two processes that write at the same moment may lose a few lines of count, never a refusal.
 """
 from __future__ import annotations
+import ki_env
 
 import contextlib
 import contextvars
@@ -103,17 +104,13 @@ def _hour(now: float) -> str:
     return time.strftime("%Y-%m-%dT%H", time.gmtime(now))
 
 
-def _pg() -> bool:
-    return bool(os.environ.get("KI_DATABASE_URL", "").strip())
-
-
 def _shared_lines(user: str, day: str, add: int) -> int:
     """The user's lines of the day across processes (Postgres), with `add` added; else this process."""
     key = (user, day)
     with _lock:
         _lines[key] = _lines.get(key, 0) + add
         local = _lines[key]
-    if not _pg():
+    if not ki_env.pg_configured():
         return local
     try:
         import pg_state
@@ -208,14 +205,14 @@ def alert(message: str) -> None:
                 f.write(line + "\n")
     except OSError:
         pass
-    if _pg():
+    if ki_env.pg_configured():
         with contextlib.suppress(Exception):
             change_pg_alerts(lambda last: last[-49:] + [line])
 
 
 def recent_alerts() -> list[str]:
     """The last alerts, newest last (for the admin pages)."""
-    if _pg():
+    if ki_env.pg_configured():
         with contextlib.suppress(Exception):
             import pg_state
             return json.loads(pg_state.kv_get(ALERTS_KEY) or "[]")

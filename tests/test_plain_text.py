@@ -3,7 +3,6 @@
 .ipynb, and .csv .tsv), and the build that hands them to the docs index."""
 from __future__ import annotations
 
-import io
 import json
 import os
 import shutil

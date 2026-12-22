@@ -6,13 +6,16 @@ from __future__ import annotations
 
 import os
 import shutil
+import time
 import unittest
 from unittest import mock
 
 import _pgtest
 import test_docs_brief
+from _kitest import SearchEngine
 from test_docs_grep import _Base, _Behaviour
 
+import docs_grep
 import ki_core
 
 try:
@@ -86,6 +89,48 @@ class PgFilesOnDisk(_PgBase, _Behaviour):
         self.assertIn("docs-text", out)
         self.assertIn("no document text", out)
 
+
+class PgFilesOnDiskRipgrep(SearchEngine, _PgBase, _Behaviour):
+    text_on = False
+    engine = "rg"
+
+
+class PgFilesOnDiskGrep(SearchEngine, _PgBase, _Behaviour):
+    text_on = False
+    engine = "grep"
+
+
+class _Sleepy:
+    """A connection whose search of the stored lines takes 20 seconds."""
+
+    def __init__(self, db):
+        self.db, self.transaction = db, db.transaction
+
+    def execute(self, sql, *args):
+        return self.db.execute(sql.replace("SELECT d.id, l.n,", "SELECT d.id, l.n + (SELECT 0 FROM pg_sleep(20)),"), *args)
+
+
+class OutOfTime(_PgBase):
+    """The time limit runs out while Postgres searches the stored text (not before the statement starts)."""
+
+    def test_the_statement_is_cancelled_and_the_connection_goes_on(self):
+        ids = [r[0] for r in self.db.execute("SELECT id FROM doc_documents ORDER BY id").fetchall()]
+        self.db.rollback()
+        started = time.monotonic()
+        self.assertIsNone(docs_grep.grep_stored(_Sleepy(self.db), ids, "escrow", False, started + 0.5))
+        self.assertGreaterEqual(time.monotonic() - started, 0.4)      # it ran, and was stopped
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertTrue(docs_grep.grep_stored(self.db, ids, "escrow", False, time.monotonic() + 30))
+        self.assertEqual(self.db.execute("SHOW statement_timeout").fetchone()[0], "0")
+        self.db.rollback()
+
+    def test_the_answer_says_that_nothing_was_searched(self):
+        real = docs_grep.grep_stored
+        with mock.patch.object(docs_grep, "grep_stored", lambda db, *a: real(_Sleepy(db), *a)), \
+                mock.patch.object(docs_grep, "timeout_seconds", lambda *_a: 0.5):
+            out = self.grep(pattern="escrow", project="legal")
+        self.assertIn("0 documents match, of 0 searched; 4 not searchable", out)
+        self.assertIn("the time budget ran out", out)
 
 
 if __name__ == "__main__":

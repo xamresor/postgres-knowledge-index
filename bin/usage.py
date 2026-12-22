@@ -71,7 +71,7 @@ class Usage:
     With KI_DATABASE_URL set, `Usage(path)` is a `pg_usage.PgUsage`: the same class, rows in Postgres."""
 
     def __new__(cls, *args, **kwargs):
-        if cls is Usage and os.environ.get("KI_DATABASE_URL", "").strip():
+        if cls is Usage and ki_env.pg_configured():
             import pg_usage
             return super().__new__(pg_usage.PgUsage)
         return super().__new__(cls)

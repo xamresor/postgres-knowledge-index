@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -19,7 +18,7 @@ import unittest
 from collections import Counter
 from unittest import mock
 
-from _kitest import BIN, load_script
+from _kitest import BIN, exe, load_script, read, write
 
 import parsers  # noqa: E402
 from parsers import office  # noqa: E402
@@ -28,22 +27,6 @@ label_namespaces = load_script("label_namespaces.py")
 render_viz = load_script("render_viz.py")
 
 ROOT = os.path.dirname(BIN)
-
-
-def write(path: str, text: str) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(text)
-
-
-def exe(path: str, text: str) -> None:
-    write(path, text)
-    os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
-
-
-def read(path: str) -> str:
-    with open(path, encoding="utf-8") as fh:
-        return fh.read()
 
 
 # cluster-only copies the graph that is served at that moment, so a test can see what readers saw.

@@ -109,20 +109,23 @@ class Base(PgCase):
 
     # what both transports must do; `send(message) -> answer`
     def flow(self, send):
+        # The environment stays as it is until the pass has ended: patch.dict empties and refills it on the way out, and
+        # a model command that starts in that moment fails with "Bad address" or runs without its variables (seen
+        # under load: the expansion call failed, the answer said so, and one candidate was not found).
         with mock.patch.dict(os.environ, SLOW):
             t0 = time.monotonic()
             made = send(scan_call())["result"]
             self.assertLess(time.monotonic() - t0, 2)          # no wait: KI_SCAN_WAIT is 30 here
-        self.assertEqual((made["resultType"], made["status"]), ("task", "working"))
-        self.assertNotIn("content", made)
-        self.assertGreaterEqual(len(made["taskId"]), 32)
-        self.assertIsInstance(made["ttlMs"], int)
-        self.assertIsInstance(made["pollIntervalMs"], int)
-        first = send(task_call("get", made["taskId"]))["result"]
-        self.assertEqual((first["resultType"], first["status"]), ("complete", "working"))
-        self.assertNotIn("result", first)
-        self.assertEqual((first["taskId"], first["createdAt"]), (made["taskId"], made["createdAt"]))
-        done, seen = self.until_done(send, made["taskId"])
+            self.assertEqual((made["resultType"], made["status"]), ("task", "working"))
+            self.assertNotIn("content", made)
+            self.assertGreaterEqual(len(made["taskId"]), 32)
+            self.assertIsInstance(made["ttlMs"], int)
+            self.assertIsInstance(made["pollIntervalMs"], int)
+            first = send(task_call("get", made["taskId"]))["result"]
+            self.assertEqual((first["resultType"], first["status"]), ("complete", "working"))
+            self.assertNotIn("result", first)
+            self.assertEqual((first["taskId"], first["createdAt"]), (made["taskId"], made["createdAt"]))
+            done, seen = self.until_done(send, made["taskId"])
         self.assertEqual(done["status"], "completed")
         self.assertIn("working", seen)
         self.assertGreaterEqual(datetime.fromisoformat(done["lastUpdatedAt"]), datetime.fromisoformat(done["createdAt"]))
@@ -212,6 +215,20 @@ class Stdio(Base):
         self.assertEqual(done["status"], "cancelled")
         self.assertNotIn("result", done)
         self.assertEqual(ki_mcp.handle(task_call("cancel", tid))["result"], {"resultType": "complete"})
+
+    def test_a_task_goes_on_answering_when_its_add_on_is_switched_off(self):
+        with mock.patch.dict(os.environ, SLOW), mock.patch.object(cards_scan, "BEAT", 0.2):
+            tid = ki_mcp.handle(scan_call())["result"]["taskId"]
+            with mock.patch.object(ki_core, "plugin_off", lambda n: "docs-cards" if n in ki_core.PLUGIN_TOOLS else None):
+                self.assertNotIn(EXT, ki_mcp.handle(message("server/discover"))["result"]["capabilities"]["extensions"])
+                self.assertEqual(ki_mcp.handle(task_call("get", tid))["result"]["status"], "working")
+                self.refused(ki_mcp.handle(task_call("get", "nope")))
+                self.assertEqual(ki_mcp.handle(task_call("cancel", tid))["result"], {"resultType": "complete"})
+                done, _seen = self.until_done(ki_mcp.handle, tid)
+                self.assertEqual(done["status"], "cancelled")
+                again = ki_mcp.handle(scan_call())["result"]         # no new work starts
+                self.assertTrue(again["isError"])
+                self.assertEqual(self.jobs(), 1)
 
     def test_cancel_after_the_end_changes_nothing(self):
         tid = ki_mcp.handle(scan_call())["result"]["taskId"]

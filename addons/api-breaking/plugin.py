@@ -11,7 +11,6 @@ what the diff takes away and searches the frontends for code that still uses it:
 """
 from __future__ import annotations
 
-import os
 import re
 import subprocess
 
@@ -36,8 +35,11 @@ TOOLS = [{
                    "touches API resources, form requests, models, controllers or route files.",
     "inputSchema": {"type": "object", "properties": {
         "diff": {"type": "string", "description": "unified diff text (git diff base...head)"},
-        "limit": {"type": "integer", "description": "frontend lines per finding (default 8)"}},
-        "required": ["diff"]}}]
+        "limit": {"type": "integer", "description": "frontend lines per finding (default 8, max 50)"}},
+        "required": ["diff"]},
+    "annotations": {"readOnlyHint": True}}]
+LIMIT, LIMIT_MAX = 8, 50
+LINES_MAX = 500               # source lines in one answer, over all its findings (as code_grep)
 
 
 def _removed(diff: str) -> tuple[dict[str, set[str]], list[tuple[str, str]]]:
@@ -73,6 +75,9 @@ SKIP_DIRS = ("node_modules", "vendor", "dist", "build", "graphify-out", ".git", 
              "coverage", ".turbo", ".cache", "storage")
 
 
+_HIT = re.compile(r"(.+?:\d+):(.*)", re.S)        # a line of `grep -n`
+
+
 def _frontends(core, allowed) -> tuple[list[tuple[str, str | None, str]], list[str]]:
     """Every project that calls an API (it shows up as a caller) -> ([(project, folder name, folder)],
     [callers with no code on disk]). The code is read where it lives: the core's code_roots gives the
@@ -84,17 +89,32 @@ def _frontends(core, allowed) -> tuple[list[tuple[str, str | None, str]], list[s
     return found, [p for p in repos if not roots.get(p)]
 
 
-def _uses(root: str, base: str | None, key: str, limit: int) -> list[str]:
+def _uses(root: str, base: str | None, key: str, limit: int) -> list[tuple[str, str]]:
+    """-> [("file:line", the text of that line)]"""
     pat = rf"(\.|\?\.|\[['\"]|['\"]){re.escape(key)}(\b|['\"])"
     p = subprocess.run(["grep", "-RnEI", "--include=*.ts", "--include=*.tsx", "--include=*.js", "--include=*.jsx",
                         "--include=*.vue", *(f"--exclude-dir={d}" for d in SKIP_DIRS), "-m", "5", "-e", pat, "."],
                        cwd=root, capture_output=True, text=True, errors="replace", timeout=20)
     lead = f"{base}/" if base else ""
-    return [(lead + ln.removeprefix("./"))[:200] for ln in p.stdout.splitlines()[:limit]]
+    rows = [_HIT.match(ln.removeprefix("./")) for ln in p.stdout.splitlines()[:limit]]
+    return [(lead + m.group(1), m.group(2)[:200]) for m in rows if m]
+
+
+def _source_refused() -> str:
+    """Why this caller gets no line of code now (bin/code_guard.py), "" when it does."""
+    import code_guard
+    try:
+        code_guard.check("api_breaking")
+    except code_guard.Refused as e:
+        return str(e)
+    return ""
 
 
 def call(name, args, allowed, core) -> str:
-    limit = int(args.get("limit") or 8)
+    import code_guard
+    limit = max(1, min(int(args.get("limit") or LIMIT), LIMIT_MAX))
+    refused = _source_refused()
+    printed: dict[str, int] = {}        # file -> lines of code in this answer
     keys, routes_gone = _removed(str(args["diff"]))
     fronts, missing = _frontends(core, allowed)
     names = sorted({p for p, _, _ in fronts})
@@ -102,10 +122,19 @@ def call(name, args, allowed, core) -> str:
            if missing else "")
     out = []
     for key, files in sorted(keys.items()):
-        hits = [f"{proj}:{ln}" for proj, base, root in fronts for ln in _uses(root, base, key, limit)][:limit]
+        hits = []
+        for where, text in [(f"{proj}:{at}", text) for proj, base, root in fronts
+                            for at, text in _uses(root, base, key, limit)][:limit]:
+            if refused or sum(printed.values()) >= LINES_MAX:
+                hits.append(where)
+                continue
+            hits.append(f"{where}:{text}")
+            file = where.rpartition(":")[0]
+            printed[file] = printed.get(file, 0) + 1
         if hits:
             out.append(f"- field `{key}` removed in {', '.join(sorted(f.rsplit('/', 1)[-1] for f in files))}; "
                        f"still read by the frontend:\n" + "\n".join(f"    {h}" for h in hits))
+    code_guard.charge(printed)
     if routes_gone:
         rows = core._visible_routes(allowed)
         for verb, uri in routes_gone:
@@ -119,4 +148,5 @@ def call(name, args, allowed, core) -> str:
         return f"(no breaking use found: {checked}, frontends searched: {', '.join(names) or 'none'}){gap}"
     head = (f"Possible breaking changes for the frontends ({', '.join(names)}). Field names are "
             "matched as text: a field of another object with the same name shows up too.")
-    return head + "\n" + "\n".join(out) + gap
+    note = f"\n(places without their code: {refused})" if refused and keys else ""
+    return head + "\n" + "\n".join(out) + note + gap

@@ -14,7 +14,6 @@ import contextlib
 import io
 import json
 import os
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -313,6 +312,8 @@ class SettingsStore(InSchema, unittest.TestCase):
                 addons._cache.clear()
                 os.environ.pop("KI_ADDONS", None)
                 self.assertEqual(addons.enabled(), set())
+                with mock.patch("plugins.is_access", lambda name: True), self.assertRaises(OSError):
+                    addons.enabled()                             # an access plugin is installed: never without it
             finally:
                 pg_state.drop_connections()
 
@@ -539,7 +540,6 @@ class OAuthTokensTable(InSchema, unittest.TestCase):
         self.assertEqual(self.server().resolve(new["access_token"]), self.UP)
 
     def test_a_row_of_a_client_this_server_does_not_know_is_never_deleted(self):
-        import oauth
         from psycopg.types.json import Jsonb
         with pg_state.session() as db:
             db.execute("INSERT INTO oauth_tokens VALUES ('refresh', 'key-of-another-server', %s)",
@@ -1690,6 +1690,27 @@ class ImportOnce(InSchema, unittest.TestCase):
         self.assertEqual(self.cli()[0], 0)
         self.delete_ann_and_the_client()
         self.assertEqual(self.cli("--again")[0], 0)
+        self.assertEqual(table("SELECT name FROM users"), [("ann",)])
+
+    def test_a_file_that_cannot_be_read_stops_the_import(self):
+        """A broken users.json was skipped without a word and the import marked as done."""
+        for name in ("users.json", "addons.json", os.path.join("logs", "oauth-clients.json")):
+            path = os.path.join(self.dir.name, name)
+            before = open(path, "rb").read() if os.path.exists(path) else None
+            with self.subTest(name):
+                with open(path, "w") as f:
+                    f.write('{"half": ')
+                code, err = self.cli()
+                self.assertEqual(code, 2)
+                self.assertIn(os.path.basename(name), err)
+                for left in ("state_import", "users", "oauth_clients", "oauth_tokens"):
+                    self.assertEqual(table(f"SELECT count(*) FROM {left}"), [(0,)], left)
+            if before is None:
+                os.unlink(path)
+            else:
+                with open(path, "wb") as f:
+                    f.write(before)
+        self.assertEqual(self.cli()[0], 0)                   # repaired: the next run does it all
         self.assertEqual(table("SELECT name FROM users"), [("ann",)])
 
     def test_a_failed_import_is_not_marked_done(self):

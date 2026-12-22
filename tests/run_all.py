@@ -22,6 +22,7 @@ What the runner prepares, so that nothing skips for a missing tool:
   * the sandbox: `npm ci` in sandbox/ when sandbox/node_modules is missing.
   * the embedding endpoint: when KI_EMBED_URL is not set, bin/embed_server.mjs is started for the run
     and stopped after it (--no-embed leaves it out; the tests that need it then count as skipped).
+  * the database: the schemas `ki_test_*_<pid>` of test processes that have ended are dropped.
 
   .venv/bin/python tests/run_all.py            # both modes
   .venv/bin/python tests/run_all.py --no-embed
@@ -175,6 +176,50 @@ def _with_embed(env: dict[str, str]) -> subprocess.Popen | None:
     return proc
 
 
+#: The schema of a test class: `ki_test_<class>_<pid>` (tests/_pgtest.py). Without a pid at the end it is left alone.
+_TEST_SCHEMA = re.compile(r"ki_test_(?:[a-z0-9_]+_)?(\d+)")
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (OSError, OverflowError):
+        return True           # another user's process, or no answer: not known to be dead
+    return True
+
+
+def dead_schemas(names: list[str]) -> list[str]:
+    """The test schemas whose process has ended: no process of this machine has the pid in the name. A pid that
+    was given to a new process keeps its schema until a later run."""
+    return [n for n in names if (m := _TEST_SCHEMA.fullmatch(n)) and not _alive(int(m.group(1)))]
+
+
+def drop_dead_schemas(url: str) -> list[str]:
+    """Drop what killed test runs left in the database. Only for a database of this machine: the pids of another
+    one say nothing here."""
+    try:
+        import psycopg
+        from psycopg import sql
+        host = psycopg.conninfo.conninfo_to_dict(url).get("host") or ""
+        if host not in ("", "localhost", "127.0.0.1", "::1") and not host.startswith("/"):
+            return []
+        dropped = []
+        with psycopg.connect(url, connect_timeout=5, autocommit=True) as db:
+            db.execute("SET lock_timeout = '5s'")
+            for name in dead_schemas([r[0] for r in db.execute("SELECT nspname FROM pg_namespace ORDER BY 1")]):
+                try:
+                    db.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(name)))
+                    dropped.append(name)
+                except psycopg.errors.LockNotAvailable:
+                    pass                                  # somebody reads it after all
+        return dropped
+    except Exception as e:  # noqa: BLE001 - a clean-up never stops the tests; the Postgres mode reports its own
+        print(f"run_all: dead test schemas not dropped ({type(e).__name__})", flush=True)
+        return []
+
+
 #: What a test module that can depend on the time zone has in its text: a git command (a commit has a date), a
 #: time function, a moment with its hour.
 _ZONE = re.compile(r"""\[["']git["'],|\bTZ\b|tzset|timezone|localtime|gmtime|mktime|str[fp]time|isoformat"""
@@ -237,6 +282,8 @@ def main(argv: list[str]) -> int:
     if not pg_env.get("KI_DATABASE_URL"):
         print("run_all: no KI_DATABASE_URL in .env.pg or the environment: the Postgres mode cannot run")
         return 1
+    if dropped := drop_dead_schemas(pg_env["KI_DATABASE_URL"]):
+        print(f"run_all: dropped {len(dropped)} test schemas of ended runs", flush=True)
     embed = None if "--no-embed" in argv else _with_embed(pg_env)
     file_env = {k: v for k, v in env.items() if k not in ("KI_DATABASE_URL", "KB_DATABASE_URL")}
     try:

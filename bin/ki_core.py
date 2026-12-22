@@ -28,6 +28,7 @@ import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 import contextlib
 import contextvars
 import fnmatch
+import functools
 import hashlib
 import hmac
 import json
@@ -190,6 +191,15 @@ DOC_PROJECTS = {n for n in PROJECTS if _has_docs(n)}
 # The MCP server is started by the consuming session, in that session's directory.
 HOME_PROJECTS = projects_for_dir(os.environ.get("KI_SESSION_DIR") or os.getcwd(), PROJECTS)
 _LOADED, _LOADED_STAMP = PROJECTS, _projects_stamp()
+_REFRESH_LOCK = threading.Lock()
+
+
+def _replace_in_place(kept, fresh) -> None:
+    """Make the dict or set `kept` equal to `fresh` while other threads read it: the new names come first, then
+    the old ones go, so a project that stays is there at every moment."""
+    kept.update(fresh)
+    for name in set(kept) - set(fresh):
+        kept.pop(name) if isinstance(kept, dict) else kept.discard(name)
 
 
 def _refresh_projects() -> None:
@@ -198,19 +208,17 @@ def _refresh_projects() -> None:
     global _LOADED_STAMP
     if PROJECTS is not _LOADED:
         return
-    stamp = _projects_stamp()
-    if stamp == _LOADED_STAMP:
+    if _projects_stamp() == _LOADED_STAMP:
         return
-    fresh = load_projects()
-    if not fresh:              # a config caught half-written or broken: keep what is known
+    with _REFRESH_LOCK:
+        stamp = _projects_stamp()
+        if stamp == _LOADED_STAMP:      # another request read the files while this one waited
+            return
+        fresh = load_projects()
+        if fresh:              # nothing: a config caught half-written or broken: keep what is known
+            _replace_in_place(PROJECTS, fresh)
+            _replace_in_place(DOC_PROJECTS, {n for n in fresh if _has_docs(n)})
         _LOADED_STAMP = stamp
-        return
-    PROJECTS.clear()
-    PROJECTS.update(fresh)
-    docs = {n for n in fresh if _has_docs(n)}
-    DOC_PROJECTS.clear()
-    DOC_PROJECTS.update(docs)
-    _LOADED_STAMP = stamp
 
 
 def resolve_collections(args: dict) -> tuple[list[str], str]:
@@ -1507,7 +1515,8 @@ def _code_lines(project: str, path: str, allowed: set[str] | None) -> list[str] 
 def code_grep(args: dict, allowed: set[str] | None, count: bool = False) -> str:
     """Exact text search over the indexed code, read where it lives (bin/project_files.py keeps the same
     files as the build), for what the graph does not hold: config keys, SQL, error messages, strings,
-    comments. ripgrep when installed, else grep -E. Only the projects the caller may see are searched."""
+    comments. ripgrep when installed, else grep -E with the pattern rewritten for it (docs_grep.ere).
+    Only the projects the caller may see are searched."""
     pattern = str(args["pattern"])
     if not pattern or len(pattern) > 500:
         raise ToolError("code_grep: 'pattern' must be 1-500 characters")
@@ -1532,14 +1541,19 @@ def code_grep(args: dict, allowed: set[str] | None, count: bool = False) -> str:
             cmd.append("-i")
         cmd += ["-g", "!bootstrap/cache/**"]          # Laravel's generated route/config caches
     else:
+        import docs_grep as dg  # noqa: PLC0415
+        try:
+            pattern, ignore_case = dg.ere(pattern, bool(args.get("ignore_case")))
+        except dg.BadPattern as e:
+            raise ToolError(f"code_grep: bad pattern: {e}") from None
         # grep reads hidden files (ripgrep does not): keep secrets and VCS data out
-        cmd = ["grep", *(["-rEcHI"] if count else ["-rEnHI", "-m", "20"]), "--exclude-dir=graphify-out",
+        cmd = ["grep", *(["-rEcHa"] if count else ["-rEnHa", "-m", "20"]), "--exclude-dir=graphify-out",
                "--exclude-dir=.git", "-e", pattern]
         if glob and "/" not in glob:  # grep's --include sees the file name only; a path glob is matched below
             cmd.append(f"--include={glob}")
         # after --include: with GNU grep the first of them decides what a file matching neither gets
         cmd.append("--exclude=.env*")
-        if args.get("ignore_case"):
+        if ignore_case:
             cmd.append("-i")
     path_glob = glob if glob and "/" in glob and not rg else ""
     import project_files  # noqa: PLC0415
@@ -1550,7 +1564,8 @@ def code_grep(args: dict, allowed: set[str] | None, count: bool = False) -> str:
         # backend sorts): with a limit, the config's order would cut other lines.
         for base, folder in sorted(folders, key=lambda bf: (bf[0] or "").encode("utf-8", "surrogateescape")):
             if base is None:   # an old stage folder
-                timed_out = _grep_root([*cmd, "--", "."], folder, name, path_glob, lines, limit) or timed_out
+                timed_out = _grep_root([*cmd, "--", "."], folder, name, path_glob, lines, limit,
+                                       plain_grep=not rg) or timed_out
             else:
                 # Run in the folder above the code folder with the folder's name as the path: the answer
                 # names files `<folder name>/...`, as the graph does. The filter's names are left out by
@@ -1561,7 +1576,7 @@ def code_grep(args: dict, allowed: set[str] | None, count: bool = False) -> str:
                 else:
                     extra = [f"--exclude-dir={n}" for n in sorted(project_files.EXCLUDE_NAMES)]
                 timed_out = _grep_root([*cmd, *extra, "--", base], os.path.dirname(folder.rstrip("/")) or "/",
-                                       name, path_glob, lines, limit,
+                                       name, path_glob, lines, limit, plain_grep=not rg,
                                        keep=lambda path: not project_files.excluded(path.split("/"))) or timed_out
             if len(lines) >= limit:
                 break
@@ -1759,7 +1774,7 @@ def code_read(args: dict, allowed: set[str] | None) -> str:
             text = text.rstrip("\n")
             out.append(f"{n}| {text[:READ_LINE_MAX]}{'…' if len(text) > READ_LINE_MAX else ''}")
             last = n
-    code_guard.charge({found: max(0, last - start + 1)})
+    code_guard.charge({f"{project}:{shown}": max(0, last - start + 1)})
     # 2026-12-17: `project:path`, as every other tool names a file (and as code_read takes it back), not
     # the folder on the server. A local server adds where the folders are (ki-mcp: local_paths_note).
     return f"{project}:{shown}:{start}-{last}\n" + "\n".join(out)
@@ -1823,14 +1838,27 @@ def _grep_hidden(path: str) -> bool:
     return ("/" + path).find("/bootstrap/cache/") >= 0 or os.path.basename(path).startswith(".env")
 
 
+def _is_binary(path: str) -> bool:
+    """A NUL byte near the start, the sign ripgrep goes by."""
+    try:
+        with open(path, "rb") as f:
+            return b"\0" in f.read(65536)
+    except OSError:
+        return False
+
+
 def _grep_root(cmd: list[str], root: str, name: str, path_glob: str, lines: list[str], limit: int,
-               keep=None) -> bool:
+               keep=None, plain_grep: bool = False) -> bool:
     """Add the matches under `root` to `lines` until `limit`; reading stops there and the process is
-    stopped. -> True when the search timed out. A bad pattern is a ToolError."""
+    stopped. -> True when the search timed out. A bad pattern is a ToolError. `plain_grep`: `cmd` is grep, which
+    reads letters by the locale and is told to read every file as text: by itself it also takes a file that is
+    not UTF-8 for a binary one and skips it without a word. Binary files are left out here, as ripgrep does."""
+    import docs_grep as dg  # noqa: PLC0415
     stopped = threading.Event()
+    binary = functools.lru_cache(maxsize=None)(lambda path: _is_binary(os.path.join(root, path)))
     with _Job(GRAPH_JOBS, "graph"), tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as err:
         proc = subprocess.Popen(cmd, cwd=root, stdout=subprocess.PIPE, stderr=err, text=True,
-                                errors="replace")
+                                errors="replace", env=dg.grep_env() if plain_grep else None)
 
         def stop() -> None:
             stopped.set()
@@ -1848,6 +1876,8 @@ def _grep_root(cmd: list[str], root: str, name: str, path_glob: str, lines: list
                 if path_glob and not fnmatch.fnmatch(path, path_glob.removeprefix("./")):
                     continue
                 if rest == "0":          # `grep -c` also names the files without a match
+                    continue
+                if plain_grep and binary(path):
                     continue
                 lines.append(f"{name}:{path}:{rest[:300]}")
                 if len(lines) >= limit:
@@ -2388,8 +2418,46 @@ PAGE_CHARS = int(tuning.value("page_chars"))
 PAGE_MIN, PAGE_MAX = 1000, 50_000
 UNPAGED = {"version"}
 SELF_PAGED = {"search"}
-# External add-ons (bin/plugins.py): their tools join the list while they are installed and on.
+# Tools of add-ons outside the core (bin/plugins.py): name -> the plugin's module. A tool joins when its add-on
+# is first seen on, at the start or later (_sync_plugin_tools), and stays known; `tool_on` decides at each call
+# whether it is offered, so a switch takes effect at once both ways.
 PLUGIN_TOOLS: dict[str, object] = {}
+
+# The values a missing optional argument takes, written into the schemas so a client shows and
+# pre-fills them. `project` has none to write: without it the session's projects are used.
+DEFAULTS = {
+    "search": {"domain": "both", "mode": "auto", "limit": 5, "expand_aliases": True, "explain": False,
+               "refuse": True, "budget": PG_CODE_BUDGET if pg_backend.on() else CODE_BUDGET, "functions": 2},
+    "graph_routes": {"k": 3, "project": "all"},
+    "graph_path": {"project": "all"},
+}
+
+
+def _with_common_args(tool: dict) -> dict:
+    """Write into the schema of `tool` what every tool takes: the page arguments, `provenance`, the defaults."""
+    props = tool["inputSchema"].setdefault("properties", {})
+    if tool["name"] not in UNPAGED:
+        props["page"] = {"type": "integer", "description": "page of a long answer (default 1)"}
+        props["cursor"] = {"type": "string", "description": "the cursor a long answer ends with: alone, the next page"}
+        props["page_length"] = {
+            "type": "integer", "description": f"characters per page ({PAGE_MIN}-{PAGE_MAX}, default {PAGE_CHARS})"}
+    props["provenance"] = {     # what else to say about the sources of the answer, in `_meta`
+        "type": "string",
+        "description": "more about the answer's sources in the result's _meta, one or several with commas, or "
+                       "'all': 'git' = the last commit of each file (date, claimed author, signature), 'blame' = "
+                       "the commit of each line, 'file' = size, time and sha256, all where the server holds the "
+                       "file; 'index' = the KI version and the time of the last build"}
+    for key, value in DEFAULTS.get(tool["name"], {}).items():
+        props[key]["default"] = value
+    if "page" in props:
+        props["page"]["default"] = 1
+        props["page_length"]["default"] = PAGE_CHARS
+    return tool
+
+
+for _t in TOOLS:
+    _with_common_args(_t)
+TOOLS_BY_NAME = {t["name"]: t for t in TOOLS}
 
 
 def register_plugin_tool(mod, tool: dict, tools: list | None = None) -> bool:
@@ -2399,51 +2467,86 @@ def register_plugin_tool(mod, tool: dict, tools: list | None = None) -> bool:
     tools = TOOLS if tools is None else tools
     if not tool.get("name") or any(x["name"] == tool["name"] for x in tools):
         return False
-    tools.append({**tool, "inputSchema": json.loads(json.dumps(tool.get("inputSchema") or {"type": "object"}))})
+    entry = _with_common_args({**tool, "inputSchema": json.loads(json.dumps(tool.get("inputSchema") or
+                                                                           {"type": "object"}))})
     PLUGIN_TOOLS[tool["name"]] = mod
     if getattr(mod, "LEDGER", False) is True:
         LEDGER_TOOLS.add(tool["name"])
+    tools.append(entry)
     return True
 
 
-try:
-    import plugins as _plugins
-    for _mod in _plugins.active(addons.enabled()):
-        for _t in getattr(_mod, "TOOLS", []):
-            register_plugin_tool(_mod, _t)
-except Exception as _e:  # noqa: BLE001 — a broken plugin never takes the core down
-    sys.stderr.write(f"ki: plugins not loaded: {_e}\n")
-for _t in TOOLS:
-    if _t["name"] not in UNPAGED:
-        _t["inputSchema"].setdefault("properties", {})["page"] = {
-            "type": "integer", "description": "page of a long answer (default 1)"}
-        _t["inputSchema"]["properties"]["cursor"] = {
-            "type": "string", "description": "the cursor a long answer ends with: alone, the next page"}
-        _t["inputSchema"]["properties"]["page_length"] = {
-            "type": "integer", "description": f"characters per page ({PAGE_MIN}-{PAGE_MAX}, default {PAGE_CHARS})"}
-for _t in TOOLS:   # every tool: what else to say about the sources of the answer (provenance, in `_meta`)
-    _t["inputSchema"].setdefault("properties", {})["provenance"] = {
-        "type": "string",
-        "description": "more about the answer's sources in the result's _meta, one or several with commas, or "
-                       "'all': 'git' = the last commit of each file (date, claimed author, signature), 'blame' = "
-                       "the commit of each line, 'file' = size, time and sha256, all where the server holds the "
-                       "file; 'index' = the KI version and the time of the last build"}
-# The values a missing optional argument takes, written into the schemas so a client shows and
-# pre-fills them. `project` has none to write: without it the session's projects are used.
-DEFAULTS = {
-    "search": {"domain": "both", "mode": "auto", "limit": 5, "expand_aliases": True, "explain": False,
-               "refuse": True, "budget": PG_CODE_BUDGET if pg_backend.on() else CODE_BUDGET, "functions": 2},
-    "graph_routes": {"k": 3, "project": "all"},
-    "graph_path": {"project": "all"},
-}
-for _t in TOOLS:
-    _props = _t["inputSchema"].get("properties", {})
-    for _key, _value in DEFAULTS.get(_t["name"], {}).items():
-        _props[_key]["default"] = _value
-    if "page" in _props:
-        _props["page"]["default"] = 1
-        _props["page_length"]["default"] = PAGE_CHARS
-TOOLS_BY_NAME = {t["name"]: t for t in TOOLS}
+_PLUGIN_LOCK = threading.Lock()
+_REFUSED: set[tuple[object, int]] = set()     # (plugin module, place in its TOOLS; -1 = the list): said once
+
+
+def _refuse_tool(mod, place: int, why: object) -> None:
+    if (mod, place) not in _REFUSED:
+        _REFUSED.add((mod, place))
+        what = "tools" if place < 0 else f"tool {place + 1}"
+        sys.stderr.write(f"ki: plugin {getattr(mod, 'NAME', None) or mod.__name__}: {what} not loaded: {why}\n")
+
+
+def _new_plugin_tools(mods: list) -> list[tuple]:
+    """(module, place, tool) of every tool that is not in the list yet and was not refused before. A tool with the
+    name of a tool of the core or of another plugin is refused here."""
+    out = []
+    for mod in mods:
+        try:
+            for i, t in enumerate(mod.TOOLS):
+                if (mod, i) in _REFUSED:
+                    continue
+                name = t.get("name") if isinstance(t, dict) else None
+                if name not in TOOLS_BY_NAME:
+                    out.append((mod, i, t))
+                elif PLUGIN_TOOLS.get(name) is not mod:
+                    _refuse_tool(mod, i, f"{name} is the name of another tool")
+        except Exception as e:  # noqa: BLE001 — a broken plugin takes neither the core nor another plugin down
+            _refuse_tool(mod, -1, e)
+    return out
+
+
+def _sync_plugin_tools() -> None:
+    """The tools of the add-ons that are on now join the list. Cheap when nothing is new: the active plugins
+    are cached (plugins.hooks)."""
+    try:
+        import plugins  # noqa: PLC0415
+        mods = plugins.hooks("TOOLS")
+    except Exception as e:  # noqa: BLE001 — as above
+        sys.stderr.write(f"ki: plugins not loaded: {e}\n")
+        return
+    if not _new_plugin_tools(mods):
+        return
+    with _PLUGIN_LOCK:
+        fresh: list[dict] = []
+        for mod, i, tool in _new_plugin_tools(mods):      # again: another thread may have added them meanwhile
+            try:
+                if not register_plugin_tool(mod, tool, fresh):
+                    _refuse_tool(mod, i, "it has no name, or the name of another tool")
+            except Exception as e:  # noqa: BLE001 — as above
+                _refuse_tool(mod, i, f"{type(e).__name__}: {e}")
+        TOOLS_BY_NAME.update({t["name"]: t for t in fresh})
+        TOOLS.extend(fresh)      # last: whoever reads the list finds the rest in place
+
+
+_sync_plugin_tools()
+
+
+def known_tool(name: str) -> bool:
+    """Is there a tool of this name, on or off? An add-on that was switched on a moment ago counts."""
+    if name not in TOOLS_BY_NAME:
+        _sync_plugin_tools()
+    return name in TOOLS_BY_NAME
+
+
+def plugin_off(name: str) -> str | None:
+    """The add-on of this plugin tool when it is off now, else None."""
+    import plugins  # noqa: PLC0415
+    mod = PLUGIN_TOOLS.get(name)
+    owner = plugins.name_of(mod) if mod is not None else None
+    return owner if owner and mod not in plugins.hooks("TOOLS") else None
+
+
 # Arguments a setting offers: (tool, argument) -> the setting (bin/tuning.py, on/off). While it is off the
 # argument is not in the published schema, and a call with it is refused as an unknown argument.
 SWITCHED_ARGS = {("grep", "docs"): "docs_check", ("docs_grep", "docs"): "docs_check",
@@ -2503,7 +2606,7 @@ def switched_off(name: str) -> str | None:
 
 def tool_on(name: str) -> bool:
     import code_guard  # noqa: PLC0415
-    if switched_off(name):
+    if switched_off(name) or plugin_off(name):
         return False
     if name in DISK_TOOLS and not code_guard.source_allowed():
         return False    # a user with no source code: the tools that print it are not offered
@@ -2536,6 +2639,7 @@ def tools(projects: list[str] | None = None) -> list[dict]:
     ones and those of the add-ons that are on, without the ones that cannot answer for what the projects
     hold (bin/surface.py; the setting tools_by_content=off lists them all)."""
     import surface  # noqa: PLC0415
+    _sync_plugin_tools()
     out = [({**t, "_meta": {**(t.get("_meta") or {}), "anthropic/alwaysLoad": True}}
             if t["name"] in ALWAYS_LOAD else t) for t in map(_published, TOOLS)
            if tool_on(t["name"]) and not (t["name"] == "docs_grep" and tool_on("grep"))
@@ -2680,7 +2784,7 @@ def warm_qmd() -> None:
                     db.execute("SELECT 1")
                 emb = pg_docs.embedder() if DOCS_MODE != "bm25" else None
                 if emb is not None:
-                    emb.embed_queries(["warmup"])
+                    emb.embed_docs([("warmup", None)])      # the long timeout: a cold model may load for a while
             except Exception:  # noqa: BLE001 — best effort, as below
                 pass
         threading.Thread(target=_prime_pg, daemon=True).start()
@@ -2890,6 +2994,7 @@ def search_docs(args: dict, allowed: set[str] | None = None, paths: bool = True)
     `contracts: all`) the collections of the other projects for their contract docs. Every hit is
     checked by the path qmd itself reports, before any text is made of it (see _docs_allowed)."""
     q = args["q"]
+    args = {**args, "_vectors": {}}      # the searches of this call share the vectors of the question
     note = ""
     if args.get("expand_aliases", True):
         expanded = expand_aliases(q, ALIASES)
@@ -3037,6 +3142,8 @@ def _docs_allowed(args: dict, q: str, allowed: set[str], groups: list[tuple[list
             continue
         notes.append(note)
         found += [h for h in hits if access.doc_allowed(warm.hit_path(h), allowed)]
+    if not _full(allowed):
+        found = [_without_keyword_scores(h) for h in found]
     if not found:
         if failed and not notes:
             return failed if failed.startswith("(") else "(docs search failed: qmd gave no readable answer)"
@@ -3044,6 +3151,14 @@ def _docs_allowed(args: dict, q: str, allowed: set[str], groups: list[tuple[list
     found.sort(key=lambda h: -warm._num(h.get("score")))   # stable: the own collections first on a tie
     note = next((n for n in notes if n), "")
     return (note + warm.format_hits(_note_hits(_locate_hits(found[:keep]))))[:MAX_OUT]
+
+
+def _without_keyword_scores(hit: dict) -> dict:
+    """A hit whose score trace (`explain`) leaves out the raw keyword scores: they count how many documents of
+    the whole index hold a word, so they move with documents a limited caller may not see."""
+    if not isinstance(hit.get("explain"), dict):
+        return hit
+    return {**hit, "explain": {k: v for k, v in hit["explain"].items() if k != "ftsScores"}}
 
 
 def _empty(out: str) -> bool:
@@ -3172,6 +3287,40 @@ def _docs_cli(args: dict, q: str, timeout: int) -> str:
     return run([*cmd, "--format", "json"], cwd=KI, timeout=timeout, limit=None)
 
 
+def _log_error(what: str, e: Exception) -> None:
+    text = " ".join(str(e).split())[:500]
+    sys.stderr.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} ki: {what}: {type(e).__name__}: {text}\n")
+    sys.stderr.flush()
+
+
+def _short_reason(what: str, e: Exception) -> str:
+    """Why a docs read failed, for the caller. The error of the embedding client or of the database driver names
+    internal hosts, so it goes to the log only; our own refusals (a query that cannot be searched, another
+    vector key) are said as they are."""
+    if isinstance(e, (ValueError, pg_docs.vector_key.VectorKeyError)):
+        return str(e)
+    if not isinstance(e, pg_docs.embed_client.NotAsked):      # the failure itself is in the log already
+        _log_error(what, e)
+    if isinstance(e, pg_docs.embed_client.EmbedError):
+        return e.reason
+    return "a database or server error, see the log of the server"
+
+
+def _question_vectors(args: dict, searches: list[dict], emb) -> dict:
+    """pg_docs.question_vectors once per call: a limited caller's search runs once per group of collections, and
+    a server that failed for the first group is not asked again for the second."""
+    done = args.get("_vectors", {})
+    key = tuple(s["query"] for s in searches if s["type"] != "lex")
+    if key not in done:
+        try:
+            done[key] = pg_docs.question_vectors(searches, emb)
+        except pg_docs.embed_client.EmbedError as e:
+            done[key] = e
+    if isinstance(done[key], Exception):
+        raise done[key]
+    return done[key]
+
+
 def _docs_hits(args: dict, q: str) -> tuple[list[dict] | None, str, str]:
     """One docs search -> (qmd's hits or None, a note for the answer, qmd's raw text when no hits).
 
@@ -3182,34 +3331,35 @@ def _docs_hits(args: dict, q: str) -> tuple[list[dict] | None, str, str]:
         searches, _intent = _searches(args, q)
         note = ("[KI_DOCS_MODE=full: the reranker is not supported by the Postgres backend yet; "
                 "the results below are not reranked]\n\n") if DOCS_MODE == "full" else ""
-        wants_vec = any(s["type"] != "lex" for s in searches)
-
-        def found(db, ss, emb):
-            return pg_docs.search(db, ss, resolve_collections(args)[0], args.get("limit") or 5,
-                                  args.get("min_score") or 0.0, bool(args.get("explain")), None, emb)
+        collections = resolve_collections(args)[0]
+        emb, vectors, weak = None, {}, ""
 
         def dropped() -> str:
             words = list(dict.fromkeys(pg_docs.last_dropped_words() + getattr(_SPLIT, "dropped", [])))
             return (f"[the keyword query keeps {pg_docs.max_words(_projects(args))} words (KI_DOCS_MAX_WORDS); left out: "
                     f"{', '.join(words)}]\n\n") if words else ""
         try:
-            with _Job(DOCS_JOBS, "docs"), pg_docs.conn() as db:
-                try:
-                    hits = found(db, searches, pg_docs.embedder() if wants_vec else None)
-                    return hits, note + dropped(), ""
+            if any(s["type"] != "lex" for s in searches):
+                emb = pg_docs.embedder()
+                try:      # before the job slot, the connection and the time budget: it can take seconds
+                    vectors = _question_vectors(args, searches, emb)
                 except pg_docs.embed_client.EmbedError as e:
-                    lex = [s for s in searches if s["type"] == "lex"]
-                    if args.get("mode", "auto") != "auto" or not lex:
-                        return None, "", f"(docs search failed: {e})"
-                    why = "timed out" if e.timeout else f"unavailable ({e})"
-                    hits = found(db, lex, None)
-                    return hits, f"{note}{dropped()}[semantic search {why} — keyword (BM25) results below]\n\n", ""
+                    why = _short_reason("docs search, embedding", e)
+                    searches = [s for s in searches if s["type"] == "lex"]
+                    if args.get("mode", "auto") != "auto" or not searches:
+                        return None, "", f"(docs search failed: {why})"
+                    weak = (f"[semantic search {'timed out' if e.timeout else f'unavailable ({why})'} — keyword (BM25) "
+                            "results below]\n\n")
+            with _Job(DOCS_JOBS, "docs"), pg_docs.conn() as db:
+                hits = pg_docs.search(db, searches, collections, args.get("limit") or 5,
+                                      args.get("min_score") or 0.0, bool(args.get("explain")), None, emb, vectors)
+            return hits, note + dropped() + weak, ""
         except pg_docs.TimedOut as e:
             return None, "", f"({e})"
         except ToolError:
             raise
         except Exception as e:  # noqa: BLE001 — a database or query error is the answer, not a crash
-            return None, "", f"(docs search failed: {e})"
+            return None, "", f"(docs search failed: {_short_reason('docs search', e)})"
     hits = _docs_warm(args, q)
     if hits is not None:
         return hits, "", ""
@@ -3768,6 +3918,8 @@ def _search_code_pg(args: dict, allowed: set[str] | None) -> str:
         except code_guard.Refused:
             functions = 0      # no source access, or the quota used up: the symbols and the graph stay
         more = {"docs": docs, "functions": functions, "seen": lambda r: note_source(r["project"], r["src"], r["line"]),
+                "visible": None if _full(allowed) else set(allowed),
+                "contract_edges": access.KEEP_CONTRACTS and access.contracts_open(),
                 "budget": 4 * max(300, min(int(args.get("budget") or PG_CODE_BUDGET), CODE_BUDGET_MAX))}
         out = code_search.search(db, build, idx, args["q"], projects, roots, **more)
         if out is None and auto:
@@ -4013,9 +4165,10 @@ def docs_get(path: str, allowed: set[str] | None = None, args: dict | None = Non
     if pg_docs.enabled():   # the same text as `qmd get`, from the docs tables
         try:
             with pg_docs.conn() as db:
-                out = pg_docs.get(db, path, KI)[:DOC_READ_MAX] or "(no results)"
+                out = pg_docs.get(db, path, KI, None if allowed is None else
+                                  lambda p: access.doc_allowed(p, allowed))[:DOC_READ_MAX] or "(no results)"
         except Exception as e:  # noqa: BLE001
-            out = f"(error: {e})"
+            out = f"(error: {_short_reason('docs_get', e)})"
     else:
         out = run(["qmd", "get", path], cwd=KI, timeout=TIMEOUT_DOCS, limit=DOC_READ_MAX)
     # qmd resolves ids and partial paths fuzzily, so check the resolved path in the answer's first
@@ -4454,13 +4607,23 @@ def _call_tool(name: str, args: dict, allowed: set[str] | None = None, caller: s
     `allowed` = the projects the caller may see; None = everything (local use). `caller` names who
     asks (the shared server's user): a cursor is only valid for the caller and the projects that made it."""
     args = dict(args or {})
+    try:
+        addons.enabled()
+    except OSError:      # the add-on that guards or logs this call may be one of them (bin/addons.py)
+        raise ToolError("this server cannot read which add-ons are on, so it answers nothing until its owner repairs "
+                        "that: `ki addon list` on the server says what is wrong") from None
+    known = known_tool(name)
     if READ_ONLY.get() and writes(name):
         raise ToolError(f"{name}: this key only reads")
     _refresh_projects()
     if (off := switched_off(name)):
         raise ToolError(off)
-    if name in TOOLS_BY_NAME and not tool_on(name):
+    if known and not tool_on(name):
         import code_guard  # noqa: PLC0415
+        if (owner := plugin_off(name)):
+            if owner in addons.enabled() and (why := addons.gate(owner, switching_on=False)):
+                raise ToolError(f"unknown tool: {name} ({why})")      # switched on, and the license is missing
+            raise ToolError(f"unknown tool: {name} (the '{owner}' add-on is off: ki addon on {owner})")
         if name in DISK_TOOLS and not code_guard.source_allowed():
             raise ToolError(f"{name}: your access to this server has no source code. Ask with search, "
                             "graph_explain, graph_affected or contracts_search instead.")
@@ -4468,7 +4631,7 @@ def _call_tool(name: str, args: dict, allowed: set[str] | None = None, caller: s
             raise ToolError(f"unknown tool: {name} (the code is not on this server)")
         raise ToolError(f"unknown tool: {name} (the '{addons.TOOLS[name]}' add-on is off: ki addon install "
                         f"{addons.TOOLS[name]})")
-    if name in TOOLS_BY_NAME:
+    if known:
         import surface  # noqa: PLC0415
         refused = surface.refusal(name, allowed)
         if refused:       # a tool the caller's projects cannot answer (a code tool over documents only)
@@ -4554,12 +4717,14 @@ def _ledger_copy(led: dict | None) -> dict | None:
 
 def _cursor_owner(caller, allowed: set[str] | None) -> tuple:
     """Who may read a cursor: the caller, its projects, the kind of grant (a list of names or every
-    project), the contracts mode and the settings generation. A change of any of them (a new grant, a
-    switch of `contracts`, any settings save) makes the old cursors "expired" instead of serving text
-    cut under the old policy."""
+    project), the contracts mode, the access to source code and the settings generation. A change of any of
+    them (a new grant, source access taken away, a switch of `contracts`, any settings save) makes the old
+    cursors "expired" instead of serving text cut under the old policy."""
+    import code_guard  # noqa: PLC0415
     gen = getattr(settings, "generation", None)   # missing in a copy without it
     return (caller, frozenset(allowed) if allowed is not None else None,
-            isinstance(allowed, AllProjects), access.contract_mode(), gen() if callable(gen) else None)
+            isinstance(allowed, AllProjects), access.contract_mode(), code_guard.source_allowed(),
+            gen() if callable(gen) else None)
 
 
 def _whole(text: str, page: int | None, length: int | None) -> str:

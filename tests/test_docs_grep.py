@@ -11,10 +11,11 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+import time
 import unittest
 from unittest import mock
 
-import _kitest  # noqa: F401  (bin/ on the path)
+from _kitest import SearchEngine, exe
 
 import docs_grep
 import ki_core
@@ -218,6 +219,168 @@ class FileMode(_Base, _Behaviour):
     def test_no_documents_says_so(self):
         out = self.grep(pattern="escrow", project="legal", glob="*.nothing")
         self.assertIn("0 documents match, of 0 searched", out)
+
+
+class FileModeRipgrep(SearchEngine, _Base, _Behaviour):
+    engine = "rg"
+
+    def test_this_engine_runs(self):
+        self.assertTrue(docs_grep._cmd("x", False)[0].endswith("rg"))
+
+
+class FileModeGrep(SearchEngine, _Base, _Behaviour):
+    engine = "grep"
+
+    def test_this_engine_runs(self):
+        self.assertEqual(docs_grep._cmd("x", False)[0], "grep")
+
+
+#: What an agent writes: words, classes, groups, borders, letters with accents, a long line, no match.
+PATTERNS = ["escrow", "Escrow fees", "escrow|Latvia", "[Ee]scrow (agent|fees)", "^# ", "yearly\\.$", r"\bhere\b", "Rīga", "Riga",
+            "S[a-i]gned", "a(greement|gent)", "e{2}s", "l[^ ]+w", "needle", "(source|escrow) code", r"\(c\)", "nothing-like-it",
+            r"\w+ office", r"\s+agent", "[0-9]+ days", "colou?r"]
+
+
+class Engines(unittest.TestCase):
+    """ripgrep and `grep -E` over the same files: the same documents, lines and shown text. (`code_grep` has its
+    parity test in tests/test_pg_code.py.)"""
+
+    TEXTS = {**DOCS["legal"], "long.md": "word " * 100 + "needle " + "word " * 100 + "\nthe colour and the color\n",
+             "crlf.md": "first\r\nescrow with a carriage return\r\n(c) 30 days\r\n", "no-newline.md": "escrow at the end",
+             "a:12:b.md": "escrow in a file with colons\n"}
+
+    def found(self, engine: str, pattern: str, ignore_case: bool) -> dict:
+        case = type("Engine", (SearchEngine, unittest.TestCase), {"engine": engine, "runTest": lambda self: None})()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        try:
+            docs_grep.check_pattern(pattern, ignore_case)
+            got, late = docs_grep.grep_files(self.files, pattern, ignore_case, time.monotonic() + 30)
+            text = docs_grep.grep_text(DOCS["legal"]["escrow.md"], pattern, ignore_case, time.monotonic() + 30)
+        finally:
+            case.doCleanups()
+        self.assertEqual(late, set())
+        return {**{os.path.basename(f): v for f, v in got.items()}, "<text>": text}
+
+    def setUp(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.files = []
+        for rel, text in self.TEXTS.items():
+            self.files.append(os.path.join(folder, os.path.basename(rel)))
+            with open(self.files[-1], "wb") as f:
+                f.write(text.encode())
+
+    def test_the_same_lines(self):
+        for pattern in PATTERNS:
+            for ignore_case in (False, True):
+                for fold in (False, True):
+                    asked = docs_grep.fold_diacritics(pattern) if fold else pattern
+                    with self.subTest(pattern=pattern, ignore_case=ignore_case, fold=fold):
+                        self.assertEqual(self.found("grep", asked, ignore_case), self.found("rg", asked, ignore_case))
+
+    def test_the_class_of_digits_works_in_both(self):
+        """`\\d` is ripgrep's syntax, which the tool promises; `grep -E` has no such class."""
+        self.assertEqual(self.found("rg", r"\d+ days", False)["crlf.md"][0][0], 3)
+        self.assertEqual(self.found("grep", r"\d+ days", False), self.found("rg", r"\d+ days", False))
+
+    def test_what_grep_does_not_know_is_rewritten(self):
+        path = os.path.join(os.path.dirname(self.files[0]), "signs.md")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("a.b-c\nx^y\nq[1]\nback\\slash\ntab\there\nЦена 5\nWORD\nword\n{brace}\n\"it's\"\nddd\n===\n")
+        self.files.append(path)
+        for pattern in (r"\D\d", r"[\d]+ days", r"[^\w\s]", r"[\w.-]+-c", r"[\]\[]", r"[\^]", r"[\^\-]", r"[^^a-z]", r"[]x]",
+                        r"[\\]", r"\\s", r"\t", r"[\t]", r"\x41|\x{426}", r"\p{Cyrillic}+", "[а-я]{3}", "[ -я]+ 5", r"\p{Latin}+-c", r"\p{Lu}{3}", r"\P{L}\d", r"(?:Es|es)crow",
+                        r"(?i)word", r"(?i:W)ord", r"(?P<n>word)", r"es.+?ow", r"colou??r", r"e{2}?s", r"\{b", r"\'s", r"it\'",
+                        r"\Aword\z", r"\<word\>", r"[[:digit:]]\b", r"d{3}", r"[\x41-\x5a]{4}", r"\-c", r"\bagent\b"):
+            for ignore_case in (False, True):
+                with self.subTest(pattern=pattern, ignore_case=ignore_case):
+                    want = self.found("rg", pattern, ignore_case)
+                    self.assertGreater(len(want), 1)                    # more than the empty "<text>"
+                    self.assertEqual(self.found("grep", pattern, ignore_case), want)
+
+    def test_what_cannot_be_rewritten_is_an_error_and_not_an_empty_answer(self):
+        for pattern in (r"\p{Thai}", r"(?=x)", r"(a)\1", r"[\D]", r"[a&&b]", r"(?x) a b", r"\n", r"\h", r"\b{start}x",
+                        r"[+--]", r"[[:^digit:]]", r"\p{Han}", "[я-а]", "[ -я]" * 99):
+            with self.subTest(pattern=pattern), self.assertRaises(docs_grep.BadPattern):
+                self.found("grep", pattern, False)
+
+    def test_a_line_that_is_not_utf8_is_shown_by_both(self):
+        """ripgrep gives such a line as base64 (`bytes`, not `text`): the document matched with an empty line."""
+        path = os.path.join(os.path.dirname(self.files[0]), "latin.md")
+        with open(path, "wb") as f:
+            f.write(b"caf\xe9 escrow in latin-1\n")
+        self.files = [path]
+        for engine in ("grep", "rg"):
+            with self.subTest(engine=engine):
+                self.assertIn("escrow in latin-1", self.found(engine, "escrow", False)["latin.md"][0][1])
+
+    def test_a_bad_pattern_is_refused_by_both(self):
+        for engine in ("rg", "grep"):
+            for pattern in ("(unclosed", "[a-"):
+                with self.subTest(engine=engine, pattern=pattern), self.assertRaises(docs_grep.BadPattern):
+                    self.found(engine, pattern, False)
+
+
+SLOW = """#!/bin/sh
+# {program} that answers at once for the check of the pattern and for a first batch, then hangs
+case "$*" in *late-*) exec sleep 30 ;; esac
+exec {real} "$@"
+"""
+
+
+class _OutOfTime(SearchEngine, unittest.TestCase):
+    """The time limit runs out while the program searches (not before the first file, as with a limit of 0)."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        real = shutil.which(self.engine)
+        exe(os.path.join(self.folder, "bin", self.engine), SLOW.format(program=self.engine, real=real))
+        p = mock.patch.dict(os.environ, {"PATH": os.path.join(self.folder, "bin") + os.pathsep + os.environ["PATH"]})
+        p.start()
+        self.addCleanup(p.stop)
+        self.files = []
+        for name in ("first.md", "late-1.md", "late-2.md"):
+            self.files.append(os.path.join(self.folder, name))
+            with open(self.files[-1], "w") as f:
+                f.write("escrow\n")
+
+    def test_what_was_found_stays_and_the_rest_is_late(self):
+        started = time.monotonic()
+        with mock.patch.object(docs_grep, "BATCH", 1):
+            found, late = docs_grep.grep_files(self.files, "escrow", False, started + 1.5)
+        self.assertLess(time.monotonic() - started, 10)             # the program was stopped, not waited for
+        self.assertEqual(found, {self.files[0]: [(1, "escrow")]})
+        self.assertEqual(late, set(self.files[1:]))
+
+    def test_one_text_out_of_time_is_not_a_text_without_a_match(self):
+        with mock.patch.object(docs_grep, "_cmd", lambda *a: [self.engine, "late-"]):
+            self.assertIsNone(docs_grep.grep_text("escrow\n", "escrow", False, time.monotonic() + 0.5))
+
+    def test_the_answer_names_the_documents_that_were_not_searched(self):
+        blocks = [{"name": "legal", "docs": self.folder}]
+        with mock.patch.object(ki_core, "PROJECTS", {"legal": []}), mock.patch.object(ki_core, "HOME_PROJECTS", []), \
+                mock.patch.object(ki_core, "_project_blocks", lambda cfg=None: blocks), \
+                mock.patch.object(ki_core, "KI", self.folder), mock.patch.object(docs_grep, "BATCH", 1), \
+                mock.patch.object(ki_core.pg_docs, "enabled", lambda: False), \
+                mock.patch.object(docs_grep, "timeout_seconds", lambda *_a: 1.5):
+            ki_core._HANDLES.clear()
+            out = ki_core.call_tool("docs_grep", {"pattern": "escrow", "project": "legal"}, None)
+        self.assertIn("1 document match, of 1 searched; 2 not searchable", out)
+        self.assertIn("not searched: the time budget ran out: qmd://ki-legal/late-1.md", out)
+
+
+class RipgrepOutOfTime(_OutOfTime):
+    engine = "rg"
+
+
+class GrepOutOfTime(_OutOfTime):
+    engine = "grep"
+
+
+del _OutOfTime      # a base class: the loader must not run it
 
 
 _BLANK_PDF = (b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"

@@ -5,10 +5,11 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+import time
 import unittest
 from unittest import mock
 
-from _kitest import BIN  # noqa: F401
+from _kitest import exe
 
 import ki_core
 
@@ -82,9 +83,61 @@ class CodeGrep(unittest.TestCase):
             self.grep(pattern="(unclosed")
         self.assertIn("(no matches)", self.grep(pattern="--version"))   # a pattern, never an option
 
+    def test_the_pattern_means_the_same_without_ripgrep(self):
+        """`grep -E` reads `\\d` as the letter d and `(?:` as something else, and says nothing: "(no matches)"."""
+        rg = shutil.which("rg") or os.environ.get("KI_TEST_RG")
+        if not rg:
+            self.skipTest("ripgrep is not on PATH (or set KI_TEST_RG to its binary)")
+        p = os.path.join(self.tmp.name, "repos", "web", "src", "signs.ts")
+        for name, data in (("latin.ts", b"caf\xe9 = 'latin-1';\n"), ("logo.ts", b"\0\0 latin-1 port = 8080;\n")):
+            with open(os.path.join(os.path.dirname(p), name), "wb") as f:
+                f.write(data)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("const port = 8080;\nconst id = 'a.b-c';\nЦена 5\nddd\ntab\there\nx^y [1] back\\slash\n{brace}\nWORD\n"
+                    "foo(bar, baz)\nĀbols\n")
+        for pattern in (r"\d{4}", r"port = \d+", r"[\d]+;", r"\D\d", r"[^\w\s]b", r"(?:port|id) =", r"co.+?t", r"(?i)word",
+                        r"(?P<n>port)", r"\t", r"\x41|\x{426}", r"\p{Cyrillic}+", r"\p{Lu}\w+", r"\bid\b", r"\{b", r"[\]\[]", r"[\\^]",
+                        r"\\s", r"foo\([^)]*\)", r"BILLING_\w+", r"\W5", "Ц", "ābols", r"\s+here", "x|ddd", "latin-1"):
+            for args in ({}, {"ignore_case": True}, {"glob": "*.ts"}):
+                for count in (False, True):
+                    with self.subTest(pattern=pattern, count=count, **args):
+                        with mock.patch.object(ki_core.shutil, "which", lambda name: rg):
+                            want = ki_core.code_grep({"pattern": pattern, **args}, None, count)
+                        with mock.patch.object(ki_core.shutil, "which", lambda name: None):
+                            got = ki_core.code_grep({"pattern": pattern, **args}, None, count)
+                        self.assertEqual(sorted(got.splitlines()), sorted(want.splitlines()))
+                        if pattern != "ābols" or args.get("ignore_case"):
+                            self.assertNotIn("(no matches)", got)
+
+    def test_what_grep_cannot_search_is_an_error_and_not_an_empty_answer(self):
+        for pattern in (r"\p{Thai}", r"(a)\1", r"[\D]", r"[a&&b]", r"(?x) a b", r"\h", "(?=x)", "(unclosed"):
+            with self.subTest(pattern=pattern), mock.patch.object(ki_core.shutil, "which", lambda name: None), \
+                    self.assertRaisesRegex(ki_core.ToolError, "code_grep: bad pattern: "):
+                self.grep(pattern=pattern)
+
     def test_without_ripgrep(self):
         with mock.patch.object(ki_core.shutil, "which", lambda name: None):
             self.assertIn("api:config/billing.php", self.grep(pattern="BILLING_SECRET"))
+
+
+    def test_a_search_that_runs_out_of_time_keeps_its_matches_and_says_so(self):
+        """The program is stopped while it runs: it gave one line and hangs. The other project is searched."""
+        real = shutil.which("grep")
+        for program in ("rg", "grep"):
+            folder = os.path.join(self.tmp.name, "slow-" + program)
+            exe(os.path.join(folder, program), "#!/bin/sh\ncase \"$PWD\" in */api) "
+                "echo './config/billing.php:1:BILLING_SECRET'; exec sleep 30 ;; esac\n"
+                f"exec {real} -rEnH -e BILLING_SECRET .\n")
+            which = lambda name, *_a, _p=program, _f=folder, **_k: os.path.join(_f, name) if name == _p else None  # noqa: E731
+            started = time.monotonic()
+            with self.subTest(program=program), mock.patch.object(ki_core.shutil, "which", which), \
+                    mock.patch.object(ki_core, "GREP_TIMEOUT", 1), \
+                    mock.patch.dict(os.environ, {"PATH": folder + os.pathsep + os.environ["PATH"]}):
+                out = self.grep(pattern="BILLING_SECRET")
+                self.assertLess(time.monotonic() - started, 10)
+                self.assertIn("api:config/billing.php:1:BILLING_SECRET", out)
+                self.assertIn("api: (search timed out", out)
+                self.assertIn("web:src/pay.ts:1:", out)
 
 
 class CodeGrepOffByDefault(unittest.TestCase):

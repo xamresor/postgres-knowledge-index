@@ -14,10 +14,11 @@ the real schema (`ki`) and in the throwaway schema of a test.
 CLI: `pg.py migrate` (create or upgrade the schema), `pg.py status`.
 """
 from __future__ import annotations
-import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
+import ki_env  # the old KB_* names still work: bin/ki_env.py
 
 import os
 import re
+import select
 import sys
 
 try:
@@ -26,6 +27,7 @@ except ImportError:  # the file backend runs without it
     psycopg = None
 
 SCHEMA = os.environ.get("KI_PG_SCHEMA", "ki")
+CONNECT_TIMEOUT = 5  # seconds a connect may take, unless PGCONNECT_TIMEOUT or the URL says another number
 LIVE_SCHEMA = "ki"   # the default schema of a running server; a test process may not open it (KI_TEST_GUARD)
 
 MIGRATIONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pg_migrations")
@@ -43,6 +45,9 @@ def migrations() -> list[tuple[str, str]]:
     return out
 
 
+configured = ki_env.pg_configured   # KI_DATABASE_URL is set
+
+
 def available() -> bool:
     return psycopg is not None
 
@@ -54,7 +59,7 @@ def driver_problem() -> str | None:
     a unit started with the system python3 looks healthy and answers from stale files. The entry points
     (ki-api, ki-http, ki-mcp, bin/ki, bin/ki-refresh) stop on it instead. A database that does not answer
     is not this case: they start, and each call meets the outage."""
-    if not os.environ.get("KI_DATABASE_URL", "").strip() or psycopg is not None:
+    if not configured() or psycopg is not None:
         return None
     return (f"KI_DATABASE_URL is set, but this Python ({sys.executable}) cannot import psycopg, so the "
             "Postgres backend cannot run and the file backend would answer instead. Start it with the "
@@ -92,6 +97,31 @@ def rename_legacy_schema(db, schema: str, old: str | None = None) -> bool:
     return False
 
 
+def _timeout(url: str) -> dict:
+    """The connect_timeout to add to this URL: without one, a host that swallows packets holds the caller for
+    minutes. PGCONNECT_TIMEOUT and `connect_timeout` in the URL win."""
+    if os.environ.get("PGCONNECT_TIMEOUT"):
+        return {}
+    try:
+        given = psycopg.conninfo.conninfo_to_dict(url)
+    except psycopg.Error:      # a URL that cannot be read: connect() says so
+        return {}
+    return {} if "connect_timeout" in given else {"connect_timeout": CONNECT_TIMEOUT}
+
+
+def quiet(db) -> bool:
+    """May this idle connection be used again? Nobody asked it anything, so its socket is silent; bytes or an
+    end of file there mean that the server closed it (a restart, an ended session). Costs no round trip."""
+    if db.closed or db.broken:
+        return False
+    try:
+        poll = select.poll()
+        poll.register(db.fileno(), select.POLLIN)
+        return not poll.poll(0)
+    except (OSError, ValueError, psycopg.Error):
+        return False
+
+
 def connect(url: str | None = None, schema: str | None = None):
     """A connection whose `search_path` starts with the schema (created when missing)."""
     schema = schema or SCHEMA
@@ -104,10 +134,10 @@ def connect(url: str | None = None, schema: str | None = None):
                            "works in a schema of its own (tests/_kitest.py, KI_TEST_GUARD)")
     if psycopg is None:
         raise RuntimeError("the Postgres backend needs psycopg: pip install 'psycopg[binary]'")
-    url = url or os.environ.get("KI_DATABASE_URL")
+    url = (url or os.environ.get("KI_DATABASE_URL") or "").strip()
     if not url:
         raise RuntimeError("KI_DATABASE_URL is not set")
-    db = psycopg.connect(url)
+    db = psycopg.connect(url, **_timeout(url))
     rename_legacy_schema(db, schema)
     if db.execute("SELECT 1 FROM pg_namespace WHERE nspname = %s", (schema,)).fetchone() is None:
         # Several processes may start on an empty database at once (replicas): two CREATE SCHEMA IF NOT

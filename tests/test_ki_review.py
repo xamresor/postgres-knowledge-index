@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _kitest import BIN  # noqa: E402
+from _kitest import BIN  # noqa: E402, F401  (bin/ on the path)
 
 loader = importlib.machinery.SourceFileLoader("ki_review", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "addons", "review", "ki-review"))
 spec = importlib.util.spec_from_loader(loader.name, loader)

@@ -190,16 +190,12 @@ def covers(lic: dict, addon: str) -> bool:
 
 
 # ---------------------------------------------------------------------------------- storage
-def _pg() -> bool:
-    return bool(os.environ.get("KI_DATABASE_URL", "").strip())
-
-
 def _file(name: str) -> str:
     return os.path.join(str(paths.data_home()), "license.txt" if name == "license" else f"{name}.txt")
 
 
 def _read(name: str) -> str | None:
-    if _pg():
+    if ki_env.pg_configured():
         import pg_state
         with pg_state.session() as db:
             row = db.execute("SELECT value FROM settings WHERE key = %s", (name,)).fetchone()
@@ -212,7 +208,7 @@ def _read(name: str) -> str | None:
 
 
 def _write(name: str, value: str | None) -> None:
-    if _pg():
+    if ki_env.pg_configured():
         import pg_state
         with pg_state.session() as db:
             if value is None:
@@ -297,7 +293,7 @@ def active_users() -> int | None:
     """How many active (not disabled) users the users store holds: the table `users` with Postgres, else
     `<data>/users.json` of the users plugin. None when there is no users store."""
     try:
-        if _pg():
+        if ki_env.pg_configured():
             import pg_users
             users = pg_users.load()[1]
         else:

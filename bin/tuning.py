@@ -466,6 +466,16 @@ REGISTRY: dict[str, Tunable] = {t.key: t for t in (
             "Memory: at worst jobs x `KI_EXTRACT_MAX_MEM_MB`; CPU cores.",
             minimum=1, auto="half the cores, at most 4", build_tool=True,
             measured="a 34-page scan: 492 s with 1 job, 171 s with 4"),
+    Tunable("embed_query_timeout", "KI_EMBED_QUERY_TIMEOUT", "number", "10", "server", "at once",
+            "Seconds a docs search waits for the vector of the question. Past it the answer comes from keywords and "
+            "says so. A server that is down is then left alone for 30 s: searches answer from keywords at once; one "
+            "that is only slow is asked again, until three questions in a row had no answer in time. At most 4 "
+            "questions are sent side by side; one that finds no place in half of this time is answered from keywords. A build "
+            "waits `KI_EMBED_TIMEOUT` (60 s) per request and sends as many texts at once as the server does in 0.3 of "
+            "this time, 8 at most.",
+            "Too short for a model that is loaded at the first question: it answers from keywords until the model is "
+            "in memory.",
+            minimum=1, backend="postgres"),
     Tunable("embed_release", "KI_EMBED_RELEASE", "text", "auto", "server", "at once",
             "After a build embedded new text: `auto` restarts `ki-embed.service` to free its memory only when it "
             "runs, serves `KI_EMBED_URL` and belongs to this instance; `off` never; a unit name restarts that "
@@ -916,16 +926,12 @@ def _sig_file() -> str:
     return os.path.join(str(paths.data_home()), "cache", "build-settings.json")
 
 
-def _pg() -> bool:
-    return bool(os.environ.get("KI_DATABASE_URL", "").strip())
-
-
 SIG_TTL = 10.0   # seconds an answering process trusts the stored signatures it read
 
 
 def stored(project: str, fresh: bool = False) -> dict | None:
     """The signature the last build stored for the project; None when it stored none (an older build)."""
-    if _pg():
+    if ki_env.pg_configured():
         key = ("pg-sig", project)
         with _lock:
             hit = _cache.get(key)
@@ -957,7 +963,7 @@ def _json(path: str) -> tuple[dict, str | None]:
 def mark_built(projects) -> None:
     """Store the build signature of these projects (the end of a docs build)."""
     sigs = {p: signature(p) for p in projects}
-    if _pg():
+    if ki_env.pg_configured():
         import pg_state  # noqa: PLC0415
         for p, sig in sigs.items():
             pg_state.kv_set(f"build_settings:{p}", json.dumps(sig, sort_keys=True))

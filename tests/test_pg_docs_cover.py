@@ -20,7 +20,6 @@ from test_docs_cards import ALPHA, BETA, FAKE as FAKE_CARDS, SCHEMA
 
 import cards_build  # noqa: E402  (addons/docs-cards, on the path through test_docs_cards)
 import cards_cover  # noqa: E402
-import cards_scan  # noqa: E402
 
 DEPOSIT = "The program text is left with a neutral keeper who hands it over when the vendor fails."
 ASK = "The source code is deposited with a third party and released to the licensee on set events."

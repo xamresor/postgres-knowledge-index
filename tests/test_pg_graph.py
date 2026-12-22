@@ -105,7 +105,7 @@ class PgGraph(unittest.TestCase):
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
             f.write('{"nodes": [{"id": "a"}, {"id": "a"}], "links": []}')   # one id twice: the load fails
         try:
-            with self.assertRaises(Exception):
+            with self.assertRaises(pg.psycopg.errors.UniqueViolation):
                 pg_graph.load(self.db, f.name)
         finally:
             os.unlink(f.name)

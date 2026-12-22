@@ -10,13 +10,16 @@ batch limits, the admission of bearer tokens, the lifetime of an OAuth access to
 """
 from __future__ import annotations
 
+import contextlib
 import http.client
+import io
 import json
 import os
 import shutil
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -26,7 +29,7 @@ import urllib.parse
 from http.server import ThreadingHTTPServer
 from unittest import mock
 
-from _kitest import BIN  # noqa: F401
+from _kitest import BIN, serve, stop  # noqa: F401
 
 import addons
 import admin
@@ -40,17 +43,6 @@ from test_users import users
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ACCESS_SRC = "NAME = 'x'\ndef login(body, core):\n    return 401, {}\n\ndef permissions(token, projects, core):\n    return 401, {}\n"
-
-
-def serve(srv):
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv
-
-
-def stop(*servers):
-    for s in servers:
-        s.shutdown()
-        s.server_close()
 
 
 class DataHome(unittest.TestCase):
@@ -240,7 +232,111 @@ class SignInsInProgressUnderAFlood(unittest.TestCase):
         self.assertLessEqual(sum(1 for t in self.srv.txns.values() if t["ip"] == "6.6.6.6"), oauth.TXNS_PER_ADDRESS)
 
 
+    def test_the_addresses_of_one_ipv6_network_are_one(self):
+        mine = self.srv.start(self.q(self.client), "2001:db8:1:1::1")
+        for i in range(100):
+            self.srv.start(self.q(self.flood), f"2001:db8:2:2::{i:x}")
+        self.assertIn(mine, self.srv.txns)
+        self.assertEqual(len(self.srv.txns), oauth.TXNS_PER_ADDRESS + 1)
+
+
 # ------------------------------------------------------------------------------------------ 6
+class DamagedAddonFile(DataHome):
+    """addons.json that exists and cannot be read is not "every add-on is off": a change must not replace it."""
+
+    def test_a_change_leaves_the_file_as_it_is(self):
+        for text in ('["users","metrics",\n', '{"users": true}', "\xff"):
+            with self.subTest(text):
+                with open(addons.state_file(), "w", encoding="latin-1") as f:
+                    f.write(text)
+                for on in (True, False):
+                    with self.assertRaises(OSError):
+                        addons.set_enabled("metrics", on)
+                status, note, done = admin.change_setting({"name": "metrics", "on": "1"})
+                self.assertEqual((status, done), (500, ""))
+                self.assertIn("addons.json", note)
+                p = subprocess.run([sys.executable, os.path.join(BIN, "addons.py"), "on", "metrics"],
+                                   capture_output=True, text=True, timeout=60)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("cannot be read", p.stderr)
+                self.assertNotIn("Traceback", p.stderr)
+                with open(addons.state_file(), encoding="latin-1") as f:
+                    self.assertEqual(f.read(), text)
+
+    DAMAGED = ('["users","metrics",\n', '{"users": true}', "\xff")
+
+    def damage(self, text: str) -> None:
+        with open(addons.state_file(), "w", encoding="latin-1") as f:
+            f.write(text)
+
+    def test_with_an_access_plugin_nothing_is_answered_before_a_list_was_read(self):
+        """"No add-on is on" would be a server without the plugin that guards it, and without its audit log."""
+        self.plugin("users")
+        for text in self.DAMAGED:
+            with self.subTest(text):
+                self.damage(text)
+                for ask in (addons.enabled, lambda: ki_http.make_server(port=0), lambda: plugins.hooks("on_event")):
+                    with self.assertRaises(addons.Unreadable):
+                        ask()
+                with self.assertRaises(ki_core.ToolError) as e:      # any tool of the core, on any server
+                    ki_core.call_tool("version", {})
+                self.assertIn("cannot read which add-ons are on", str(e.exception))
+                self.assertEqual(admin.change_setting({"name": "users", "on": "0"})[0], 500)
+                reply = mcp_rpc.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                                               call=ki_core.call_tool, instructions=lambda: "", log=lambda line: None)
+                self.assertIn("error", reply)
+
+    def test_ki_http_does_not_start_without_its_access_plugin(self):
+        """KI_PERMISSION_URL names another system here: before, the server started and asked only that one."""
+        self.plugin("users")
+        self.damage(self.DAMAGED[0])
+        env = {**os.environ, "KI_SERVER": "on", "KI_PERMISSION_URL": "http://127.0.0.1:1/permissions", "KI_PORT": "0",
+               "KI_HTTP_PORT": "0"}
+        try:
+            p = subprocess.run([sys.executable, os.path.join(BIN, "ki-http")], env=env, capture_output=True, text=True,
+                               timeout=20)
+        except subprocess.TimeoutExpired as e:
+            self.fail(f"it serves: {e.stderr!r}")
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn("addons.json cannot be read", p.stderr)
+        self.assertNotIn("Traceback", p.stderr)
+
+    def test_a_running_server_keeps_the_last_list_it_read(self):
+        self.plugin("users")
+        self.write(["users", "metrics"])
+        self.assertEqual(addons.enabled(), {"users", "metrics"})
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            for text in self.DAMAGED:
+                self.damage(text)
+                for _ in range(3):
+                    self.assertEqual(addons.enabled(), {"users", "metrics"})
+        self.assertIn("the list read before stays in use", said.getvalue())
+        self.assertLessEqual(len(said.getvalue().splitlines()), len(self.DAMAGED))
+        self.write(["users"])                       # repaired: followed at once
+        self.assertEqual(addons.enabled(), {"users"})
+
+    def test_a_switch_is_a_list_that_was_read(self):
+        """The file is damaged right after a switch from the page, before the next read."""
+        self.plugin("users")
+        self.write(["users"])
+        addons.set_enabled("metrics", True)
+        self.damage(self.DAMAGED[0])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(addons.enabled(), {"users", "metrics"})
+
+    def test_the_last_list_is_the_one_of_this_file(self):
+        self.write(["metrics"])
+        self.assertEqual(addons.enabled(), {"metrics"})
+        with tempfile.TemporaryDirectory() as other, mock.patch.dict(os.environ, {"KI_HOME": other}), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.damage(self.DAMAGED[0])
+            self.assertEqual(addons.enabled(), set())       # no access plugin there: as before, and said
+
+    def test_a_missing_file_is_an_empty_list(self):
+        self.assertFalse(os.path.exists(addons.state_file()))
+        self.assertEqual(addons.set_enabled("metrics", True), {"metrics"})
+
+
 class AddonCacheUnderThreads(DataHome):
     def test_reads_and_writes_at_once_never_fail(self):
         self.write(["metrics"])
@@ -257,11 +353,16 @@ class AddonCacheUnderThreads(DataHome):
         threads = [threading.Thread(target=read) for _ in range(8)]
         for t in threads:
             t.start()
-        for i in range(300):
-            addons.set_enabled("audit", i % 2 == 0)
-        done.set()
-        for t in threads:
-            t.join()
+        try:
+            # each write syncs to the disk: on a slow one 300 took minutes. Three seconds of them, and never few.
+            started, writes = time.monotonic(), 0
+            while writes < 300 and (writes < 30 or time.monotonic() - started < 3):
+                addons.set_enabled("audit", writes % 2 == 0)
+                writes += 1
+        finally:
+            done.set()
+            for t in threads:
+                t.join()
         self.assertEqual(errors, [])
 
 

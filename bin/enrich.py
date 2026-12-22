@@ -106,7 +106,6 @@ def main() -> int:
     graph_path, repos_dir = sys.argv[1], sys.argv[2]
     g = graph.load(graph_path)
     N, L = g["nodes"], g["links"]
-    by_id = {n["id"]: n for n in N}
 
     from collections import Counter
     MIN_DOMAIN = 5  # entity domains smaller than this fold into a coarse layer bucket

@@ -7,7 +7,6 @@ import json
 import os
 import re
 import tempfile
-import threading
 import unittest
 import urllib.error
 import urllib.parse
@@ -15,23 +14,13 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from unittest import mock
 
-from _kitest import BIN  # noqa: F401
+from _kitest import BIN, NoRedirect, serve  # noqa: F401
 
 from html import escape as html_escape
 
 import admin
 import ki_core
 from test_oauth import TOKEN, FakeApi, ki_http  # the same fake webhooks: password, then a code
-
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a, **kw):
-        return None
-
-
-def serve(srv):
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv
 
 
 class Admin(unittest.TestCase):
@@ -82,6 +71,13 @@ class Admin(unittest.TestCase):
                 return resp.status, dict(resp.headers), resp.read().decode()
         except urllib.error.HTTPError as e:
             return e.code, dict(e.headers), e.read().decode()
+
+    def test_the_session_cookie_is_secure_when_the_public_address_is_https(self):
+        for public, secure in (("https://ki.example.com", True), ("http://ki.example.com", False), ("", False)):
+            with self.subTest(public), mock.patch.dict(os.environ, {"KI_PUBLIC_URL": public}):
+                _, headers, _ = self.sign_in(self.client(), self.base)     # no X-Forwarded-Proto
+                self.assertIn("HttpOnly", headers["Set-Cookie"])
+                self.assertEqual("; Secure" in headers["Set-Cookie"], secure)
 
     def sign_in(self, opener, base, code="123456"):
         self.req(opener, "POST", f"{base}/admin/login", {"username": "ann", "password": "pw"})

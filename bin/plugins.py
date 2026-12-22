@@ -334,7 +334,7 @@ def hooks(attr: str) -> list:
         key = (enabled, _license()._stored(), os.environ.get("KI_LICENSE_PERSONAL", ""), folder())
     except Exception:  # noqa: BLE001
         key = (enabled, None, None, folder())
-    hit = _HOOKS
+    hit = dict(_HOOKS)      # a copy: another thread may clear it between two reads
     now = time.monotonic()
     if hit.get("key") == key and now - hit.get("at", -1e9) < HOOKS_TTL:
         mods = hit["mods"]

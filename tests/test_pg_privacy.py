@@ -132,6 +132,18 @@ class PgRetention(InSchema, unittest.TestCase):
             self.assertEqual(left[key], [], key)
         self.assertEqual(len(privacy.export("bob")["tool_calls"]), 1)
 
+    def test_admin_actions_that_name_the_account_in_postgres(self):
+        import privacy
+        with pg_state.session() as db:
+            for i, (user, action, detail) in enumerate((("boss", "user save", "Ann"), ("boss", "setting", "ann"),
+                                                        ("boss", "user add", "anna"))):
+                db.execute('INSERT INTO usage_events (store, ts, "user", action, detail) VALUES (%s, %s, %s, %s, %s)',
+                           ("usage", time.time() + i, user, action, detail))
+        self.assertEqual([(e["action"], e["account"]) for e in privacy.export("ann")["admin_actions_on_account"]],
+                         [("user save", "Ann")])
+        self.assertEqual(privacy.erase("ann")["names_in_admin_actions"], 1)
+        self.assertEqual(table("SELECT detail FROM usage_events ORDER BY ts"), [("[erased]",), ("ann",), ("anna",)])
+
     def test_a_failing_stage_is_named_and_the_rest_still_runs(self):
         import privacy
         self.fill()

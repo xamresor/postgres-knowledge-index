@@ -1444,34 +1444,47 @@ print(f"added {name} ({'git' if is_git else 'path'}: {src}) to {cfg}; run `ki up
 PY
 }
 
-# `ki remove <name>`: its [[project]] block leaves ki.projects.toml, and what the KI built for it goes
-# (its graph, git mirror and checkouts, route table, SCIP index, old copies). The project itself is not
-# touched; the merged graph and the database lose it at the next build.
+# `ki remove <name>`: its [[project]] block and the [project.*] tables under it leave ki.projects.toml,
+# and what the KI built for it goes (its graph, git mirror and checkouts, route table, SCIP index, old copies). The
+# project itself is not touched; the merged graph and the database lose it at the next build.
 project_remove() {
   local name="${1:-}"
   [ -n "$name" ] || { echo "usage: ki remove <name>" >&2; exit 1; }
   [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || { echo "error: bad project name '$name'" >&2; exit 1; }
   "$PY" - "$CFG" "$name" <<'PY'
-import re, sys
+import os, re, sys, tomllib
 cfg, name = sys.argv[1], sys.argv[2]
 try:
-    text = open(cfg, encoding="utf-8").read()
-except OSError as e:
+    with open(cfg, encoding="utf-8") as fh:
+        text = fh.read()
+    want = tomllib.loads(text)
+except (OSError, ValueError) as e:
     sys.exit(f"error: {cfg}: {e}")
-# Split at each table header; drop the [[project]] block whose name is this one.
+# Split at each table header; drop the [[project]] block whose name is this one, and the [project.*] tables that
+# follow it: they belong to it, and left behind they would go to the project before it.
 parts = re.split(r"(?m)^(?=\s*\[)", text)
-keep, gone = [], 0
+keep, gone, dropping = [], 0, False
 for part in parts:
-    if re.match(r"\s*\[\[project\]\]", part) and re.search(
-            r"""(?m)^\s*name\s*=\s*["']""" + re.escape(name) + r"""["']\s*(#.*)?$""", part):
-        gone += 1
-        continue
-    keep.append(part)
+    if re.match(r"\s*\[\[\s*project\s*\]\]", part):
+        dropping = bool(re.search(r"""(?m)^\s*name\s*=\s*["']""" + re.escape(name) + r"""["']\s*(#.*)?$""", part))
+        gone += dropping
+    elif part.strip() and not re.match(r"\s*\[{1,2}\s*project\s*\.", part):
+        dropping = False
+    if not dropping:
+        keep.append(part)
 if not gone:
     sys.exit(f"error: no project {name!r} in {cfg}")
+text = "".join(keep).rstrip("\n") + "\n"
+# The new file must say what the old one said, without this project; else it is not written.
+want["project"] = [p for p in want.get("project", []) if p.get("name") != name]
+try:
+    same = {"project": [], **tomllib.loads(text)} == want
+except tomllib.TOMLDecodeError:
+    same = False
+if not same:
+    sys.exit(f"error: {cfg} was not changed: the block of {name!r} cannot be cut out safely. Remove it by hand")
 with open(cfg + ".new", "w", encoding="utf-8") as fh:
-    fh.write("".join(keep).rstrip("\n") + "\n")
-import os
+    fh.write(text)
 os.replace(cfg + ".new", cfg)
 PY
   drop_build_data "$name"

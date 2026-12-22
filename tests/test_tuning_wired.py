@@ -75,6 +75,8 @@ class EnvReadsAsBefore(Home):
         ("KI_CARDS_BUDGET", "lots", "cards_budget", "3000000"),
         ("KI_OCR_JOBS", "0", "ocr_jobs", "1"), ("KI_OCR_JOBS", "x", "ocr_jobs", "auto"),
         ("KI_EMBED_RELEASE", " off ", "embed_release", "off"),
+        ("KI_EMBED_QUERY_TIMEOUT", "0", "embed_query_timeout", "1"),
+        ("KI_EMBED_QUERY_TIMEOUT", "x", "embed_query_timeout", "10"),
     ]
 
     def test_cases(self):

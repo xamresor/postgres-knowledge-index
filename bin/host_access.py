@@ -143,10 +143,6 @@ def stamp_path() -> str:
     return os.path.join(str(paths.data_home()), "logs", "host-access.stamp")
 
 
-def _pg() -> bool:
-    return bool(os.environ.get("KI_DATABASE_URL", "").strip())
-
-
 def _empty() -> dict:
     return {"version": VERSION, "ran": None, "projects": {}}
 
@@ -159,7 +155,7 @@ def _check(data) -> dict:
 
 def read_snapshot() -> dict:
     """The snapshot; an empty one when there is none yet. Raises OSError or ValueError when it cannot be read."""
-    if _pg():
+    if ki_env.pg_configured():
         import pg_state
         raw = pg_state.kv_get(KV_KEY)
         return _check(json.loads(raw)) if raw else _empty()
@@ -172,7 +168,7 @@ def read_snapshot() -> dict:
 
 def write_snapshot(data: dict) -> None:
     text = json.dumps(data, indent=1, sort_keys=True)
-    if _pg():
+    if ki_env.pg_configured():
         import pg_state
         pg_state.kv_set(KV_KEY, text)
         return
@@ -201,7 +197,7 @@ def current() -> dict | None:
     """The snapshot for a permission check, read again when it changed. None when there is none yet or it
     cannot be read: then no host grant, and in `host-only` mode every synced project is closed."""
     try:
-        if _pg():
+        if ki_env.pg_configured():
             if _CACHE.get("pg") and time.monotonic() - _CACHE.get("at", 0) < PG_RECHECK:
                 return _CACHE["data"]
             data = read_snapshot()
@@ -596,7 +592,7 @@ PG_LOCK = "ki-host-access:"
 def _lock():
     """One run at a time. Postgres mode: an advisory lock of the database, so replicas with their own
     disks do not overlap (an older run would write its answer over a newer one). Else a file lock."""
-    if _pg():
+    if ki_env.pg_configured():
         import pg_state
         with pg_state.session() as db:
             db.execute("SELECT pg_advisory_lock(hashtext(%s || current_schema()))", (PG_LOCK,))

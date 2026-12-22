@@ -301,7 +301,8 @@ same version gives `EXTRACTED`, another version `INFERRED` (score 0.9). What wor
    `<data>/scip/<project>.<name>.scip` (`<project>.scip` for PHP). The next build reuses it while the
    code does not change. No indexer installed: the language is skipped without a word.
 2. Every ready index at `<data>/scip/<project>.scip` or `<data>/scip/<project>.<name>.scip` (from an
-   earlier run, or put there by CI). Any SCIP indexer will do: `scip-java`, `scip-ruby`, `scip-dotnet`,
+   earlier run, or put there by CI; the index of an earlier run is left out when the indexer now fails on
+   changed code). Any SCIP indexer will do: `scip-java`, `scip-ruby`, `scip-dotnet`,
    `rust-analyzer scip`, `scip-clang`.
 3. Without any of them, a ready `index.scip` in the project root.
 

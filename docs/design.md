@@ -250,6 +250,10 @@ contract 2 (`api_contract` in `version`); call `search` with `domain: docs` or `
 this project is that the corpus never leaves your server; an index published to the network without
 auth would be the leak it exists to prevent. For remote use, put a TLS proxy in front, or tunnel over SSH.
 
+**`ki-api` refuses a POST from a page of another site.** A browser names the page in the `Origin` header: it must
+be a loopback name, and a JSON route then also needs `Content-Type: application/json`. `curl`, scripts and MCP
+clients send no `Origin`, so nothing changes for them.
+
 ## Design rules that hold this together
 
 Not aspirations — these are the properties the code already has, kept explicit so a future change

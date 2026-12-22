@@ -6,10 +6,11 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
-from _kitest import BIN
+from _kitest import BIN  # noqa: F401  (bin/ on the path)
 
 import ki_core
 import warm
@@ -29,6 +30,23 @@ class Formatting(unittest.TestCase):
         self.assertIn({"type": "vec", "query": "order status buttons"}, searches)
         self.assertIn({"type": "lex", "query": "order"}, searches)
         self.assertEqual(intent, "order status buttons")
+
+
+class Warmup(unittest.TestCase):
+    def test_postgres_mode_loads_the_model_as_a_build_does(self):
+        """A cold model takes longer than a question may wait: asked as a question, the warm-up would end in a
+        timeout and hold the questions back."""
+        emb, done = mock.Mock(), threading.Event()
+        emb.embed_docs.side_effect = lambda items: done.set()
+        emb.embed_queries.side_effect = lambda *a, **k: done.set()
+        with mock.patch.object(ki_core.pg_docs, "enabled", return_value=True), \
+                mock.patch.object(ki_core.pg_docs, "conn", mock.MagicMock()), \
+                mock.patch.object(ki_core.pg_docs, "embedder", return_value=emb), \
+                mock.patch.object(ki_core, "DOCS_MODE", "light"), mock.patch.object(warm, "ENABLED", False):
+            ki_core.warm_qmd()
+            self.assertTrue(done.wait(10))
+        emb.embed_docs.assert_called_once()
+        emb.embed_queries.assert_not_called()
 
 
 class Fallback(unittest.TestCase):

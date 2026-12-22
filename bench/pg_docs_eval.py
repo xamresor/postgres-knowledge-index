@@ -106,7 +106,7 @@ def run_qmd(qdir: str, out_path: str, files: list[str]) -> int:
         for q in load(files):
             t = time.perf_counter()
             raw = text_of(q["query"])
-            text = ki_core._judge({"q": q["query"]}, q["query"], raw, lambda extra: text_of(q["query"], True), None)
+            text = ki_core._judge({"q": q["query"]}, q["query"], raw, lambda extra, q=q: text_of(q["query"], True), None)
             rows.append(judge(q, text, time.perf_counter() - t))
     json.dump(rows, open(out_path, "w"), indent=1, ensure_ascii=False)
     print(f"{len(rows)} questions -> {out_path}")
@@ -135,8 +135,8 @@ def report(specs: list[str]) -> int:
     width = max(map(len, runs))
     first = next(iter(runs.values()))
     groups = [("ALL", lambda r: True)]
-    groups += [(f"part {p}", (lambda p: lambda r: r["part"] == p)(p)) for p in dict.fromkeys(r["part"] for r in first)]
-    groups += [(f"type {t}", (lambda t: lambda r: r["type"] == t)(t)) for t in dict.fromkeys(r["type"] for r in first)]
+    groups += [(f"part {p}", lambda r, p=p: r["part"] == p) for p in dict.fromkeys(r["part"] for r in first)]
+    groups += [(f"type {t}", lambda r, t=t: r["type"] == t) for t in dict.fromkeys(r["type"] for r in first)]
     for title, keep in groups:
         print(f"\n== {title} ({sum(1 for r in first if keep(r))} questions)")
         for name, rows in runs.items():
