@@ -40,7 +40,8 @@ SNAPSHOT_SECONDS = 5  # a snapshot is reused this long: /metrics scrapes and pag
 # arguments without the paging and option ones.
 MAIN_ARGS = {"search": ("q",), "contracts_search": ("query",), "code_grep": ("pattern",),
              "graph_explain": ("symbol",), "graph_affected": ("symbol",), "graph_path": ("from", "to"),
-             "graph_routes": ("from", "to"), "docs_get": ("path",), "connections": ("service",)}
+             "graph_routes": ("from", "to"), "docs_get": ("path",), "connections": ("service",),
+             "inbox_put": ("name",)}   # contrib/inbox: the name of the file, never its text
 NOT_THE_QUESTION = {"project", "page", "page_length", "cursor", "limit", "budget", "domain", "scope", "mode",
                     "min_score", "k", "glob", "diff", "files", "code", "calls"}
 

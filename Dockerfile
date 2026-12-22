@@ -55,11 +55,13 @@ LABEL org.opencontainers.image.title="knowledge-index" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later" \
       io.modelcontextprotocol.server.name="io.github.xamresor/postgres-knowledge-index"
 # rsync puts the docs into the temporary folder the doc index reads, git lets ki-refresh read the HEADs of the read-only checkouts,
-# ripgrep makes code_grep fast. EXTRA_PACKAGES adds Debian packages, e.g. the docs extractors:
-#   docker build --build-arg EXTRA_PACKAGES="poppler-utils pandoc tesseract-ocr" .
+# ripgrep makes code_grep fast. EXTRACTORS read the text of PDF (poppler), office files (pandoc) and scans
+# (tesseract, English); an empty value leaves them out. EXTRA_PACKAGES adds Debian packages, e.g. OCR languages:
+#   docker build --build-arg EXTRA_PACKAGES="tesseract-ocr-deu tesseract-ocr-fra" .
+ARG EXTRACTORS="poppler-utils pandoc tesseract-ocr"
 ARG EXTRA_PACKAGES=""
 RUN apt-get update \
- && apt-get install -y --no-install-recommends rsync git ripgrep ca-certificates libstdc++6 $EXTRA_PACKAGES \
+ && apt-get install -y --no-install-recommends rsync git ripgrep ca-certificates libstdc++6 $EXTRACTORS $EXTRA_PACKAGES \
  && rm -rf /var/lib/apt/lists/* \
  && git config --system safe.directory '*'
 COPY --from=node /usr/local/bin/node /usr/local/bin/node

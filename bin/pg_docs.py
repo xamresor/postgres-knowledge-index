@@ -43,6 +43,7 @@ import math
 import os
 import re
 import sys
+import time
 import threading
 import unicodedata
 
@@ -1135,18 +1136,55 @@ def _embed_missing(conn, wanted: dict[str, tuple[str, str]], emb, log) -> dict[s
         if have.get(h) == len(chunks):
             continue
         todo += [(h, seq, pos, text, title) for seq, (text, pos) in enumerate(chunks)]
-    if not todo:
-        return {}
-    try:
-        vectors = [vector_key.rotate(v) for v in
-                   emb.embed_docs([(text, title) for _h, _s, _p, text, title in todo])]
-    except embed_client.EmbedError as e:
-        log(f"    warning: no vectors this time ({e}); keyword search still works")
-        return {}
+    return _embed_in_steps(conn, todo, emb, log)
+
+
+PROGRESS_SECONDS = 15.0   # a long embedding run says how far it is this often
+
+
+def _embed_in_steps(conn, todo: list[tuple], emb, log) -> dict[str, list]:
+    """The vectors of `todo` ((hash, seq, pos, text, title), ...; the chunks of a hash side by side), a
+    batch at a time. A document's vectors are stored as soon as all of them are there, so a build that is
+    stopped goes on where it was, and a slow one shows how far it is."""
     out: dict[str, list] = {}
-    for (h, seq, pos, _t, _title), v in zip(todo, vectors):
-        out.setdefault(h, []).append((seq, pos, v))
-    return out
+    left: dict[str, int] = {}
+    for row in todo:
+        left[row[0]] = left.get(row[0], 0) + 1
+    start = said = time.monotonic()
+    done = 0
+    for i in range(0, len(todo), embed_client.BATCH):
+        part = todo[i:i + embed_client.BATCH]
+        try:
+            vectors = [vector_key.rotate(v) for v in emb.embed_docs([(text, title) for _h, _s, _p, text, title in part])]
+        except embed_client.EmbedError as e:
+            log(f"    warning: {len(todo) - done} of {len(todo)} chunks got no vectors this time ({e}); "
+                "keyword search still works, the next build goes on from here")
+            break
+        ready = []
+        for (h, seq, pos, _t, _title), v in zip(part, vectors):
+            out.setdefault(h, []).append((seq, pos, v))
+            left[h] -= 1
+            if left[h] == 0:
+                ready.append(h)
+        with conn.transaction():
+            for h in ready:
+                conn.execute("INSERT INTO doc_content (hash, doc) VALUES (%s, '') ON CONFLICT (hash) DO NOTHING", (h,))
+                _store_vectors(conn, h, out[h], emb.model)
+        done += len(part)
+        now = time.monotonic()
+        if now - said >= PROGRESS_SECONDS and done < len(todo):
+            said = now
+            rest = (now - start) / done * (len(todo) - done)
+            log(f"    embeddings: {done} of {len(todo)} chunks, about {max(1, round(rest / 60))} min left")
+    return {h: rows for h, rows in out.items() if left[h] == 0}
+
+
+def _store_vectors(conn, h: str, rows: list, model: str) -> None:
+    """Replace the vectors of one content hash."""
+    conn.execute("DELETE FROM doc_chunks WHERE hash = %s", (h,))
+    with conn.cursor().copy("COPY doc_chunks (hash, seq, pos, model, embedding) FROM STDIN") as copy:
+        for seq, pos, v in rows:
+            copy.write_row((h, seq, pos, model, "[" + ",".join(repr(float(x)) for x in v) + "]"))
 
 
 def sync_project(conn, collections: list[tuple[str, str, bool]], emb=None, log=print) -> dict:
@@ -1210,11 +1248,6 @@ def sync_project(conn, collections: list[tuple[str, str, bool]], emb=None, log=p
                 with conn.cursor().copy("COPY doc_words (collection, word) FROM STDIN") as copy:
                     for w in sorted(words):
                         copy.write_row((name, w))
-        for h, rows in vectors.items():
-            conn.execute("DELETE FROM doc_chunks WHERE hash = %s", (h,))
-            with conn.cursor().copy("COPY doc_chunks (hash, seq, pos, model, embedding) FROM STDIN") as copy:
-                for seq, pos, v in rows:
-                    copy.write_row((h, seq, pos, emb.model, "[" + ",".join(repr(float(x)) for x in v) + "]"))
     return stats
 
 
@@ -1240,7 +1273,7 @@ def sync_stage(conn, stage: str, contract_stage: str | None = None, emb=None, lo
     cnames = sorted(n for n in os.listdir(contract_stage) if not n.startswith(".")
                     and os.path.isdir(os.path.join(contract_stage, n))) \
         if contract_stage and os.path.isdir(contract_stage) else []
-    out, keep = {}, set()
+    out, keep, plan, words = {}, set(), [], {}
     for n in sorted(set(names) | set(cnames)):
         colls = []
         if n in names:
@@ -1248,7 +1281,24 @@ def sync_stage(conn, stage: str, contract_stage: str | None = None, emb=None, lo
         if n in cnames:
             colls.append((f"{contract_prefix()}{n}", os.path.join(contract_stage, n), False))
         keep |= {c[0] for c in colls}
+        plan.append((n, colls))
+    # Projects that are new to the index: their words first, for all of them, then the vectors, which take
+    # minutes to hours on a CPU. Keyword search answers meanwhile.
+    if emb is not None:
+        for n, colls in plan:
+            known = conn.execute("SELECT 1 FROM doc_documents WHERE collection = ANY(%s) LIMIT 1",
+                                 ([c[0] for c in colls],)).fetchone()
+            conn.rollback()
+            if not known:
+                words[n] = sync_project(conn, colls, None, log)
+        if words:
+            log(f"  {sum(w['indexed'] for w in words.values())} new documents answer keyword search now; "
+                "their vectors come next")
+    for n, colls in plan:
         out[n] = sync_project(conn, colls, emb, log)
+        if n in words:
+            out[n]["indexed"] += words[n]["indexed"]
+            out[n]["unchanged"] -= words[n]["indexed"]
     with conn.transaction():
         conn.execute("DELETE FROM doc_collections WHERE (starts_with(name, %s) OR starts_with(name, %s)) "
                      "AND NOT name = ANY(%s)", (f"{prefix()}-", contract_prefix(), sorted(keep)))
@@ -1386,6 +1436,11 @@ def open_index(collections: list[str] | None = None, skip_prefix: str = "") -> P
 
 
 # ============================================================================ CLI
+def _say(line: str) -> None:
+    """Progress and warnings go to stderr: `ki update` drops the stdout of this step, its log keeps stderr."""
+    print(line, file=sys.stderr, flush=True)
+
+
 def main() -> int:
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd == "sync" and len(sys.argv) in (3, 4):
@@ -1393,7 +1448,7 @@ def main() -> int:
         emb = embedder()
         if emb is not None:
             emb.timeout = max(emb.timeout, 600.0)   # a build waits; a search does not
-        res = sync_stage(conn, sys.argv[2], sys.argv[3] if len(sys.argv) == 4 else None, emb)
+        res = sync_stage(conn, sys.argv[2], sys.argv[3] if len(sys.argv) == 4 else None, emb, _say)
         for name, st in res.items():
             print(f"  [{name}] {st['indexed']} new, {st['updated']} changed, {st['unchanged']} unchanged, "
                   f"{st['removed']} removed, {st['embedded']} chunks embedded")
