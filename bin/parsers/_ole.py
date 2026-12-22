@@ -1,4 +1,4 @@
-"""The OLE compound file (the container of .msg), read with the standard library: a small file system of
+"""The OLE compound file (the container of .msg and .xls), read with the standard library: a small file system of
 512- or 4096-byte sectors, chained through an allocation table. [MS-CFB]. Every chain is bounded by the
 size of the file, so a damaged or hostile one ends."""
 from __future__ import annotations
@@ -19,7 +19,8 @@ class Ole:
         try:
             self._open()
         except (struct.error, IndexError, ValueError) as e:
-            raise ExtractError(f"{name}: damaged OLE file ({e})") from e
+            why = e if isinstance(e, ValueError) else "it is cut, or its tables are wrong"
+            raise ExtractError(f"{name}: damaged OLE file ({why})") from e
 
     def _open(self) -> None:
         d = self.data

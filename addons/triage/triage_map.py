@@ -21,7 +21,9 @@ import re
 from bisect import bisect_right
 from collections import defaultdict, deque
 
+import code_search
 import contracts
+import query_build
 import review
 
 SYMBOL_TYPES = review.SYMBOL_TYPES
@@ -385,7 +387,6 @@ def callers_in_graph(view: View, seeds: list[str]) -> list[tuple[str, str, str]]
 # --- tickets ---------------------------------------------------------------------------------------
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:[.:\\][A-Za-z_][A-Za-z0-9_]*)*")
 _PATH = re.compile(r"(?:(?P<verb>GET|POST|PUT|PATCH|DELETE)\s+)?(?:https?://[^/\s]+)?(?P<path>/[\w{}:.\-/]*[\w}])", re.I)
-_CAMEL = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
 
 
 def stem(w: str) -> str:
@@ -400,13 +401,13 @@ def stem(w: str) -> str:
 
 
 def words_of(text: str) -> list[str]:
-    """CamelCase, snake_case, kebab-case and plain words -> lower-case stems, no stop words."""
+    """CamelCase, snake_case, kebab-case and plain words -> lower-case stems, no stop words. Accents are folded
+    and other scripts split alike, by the split of the code search (bin/code_search.py)."""
     out = []
-    for tok in re.findall(r"[A-Za-z][A-Za-z0-9]*", str(text or "")):
-        for part in _CAMEL.findall(tok) or [tok]:
-            p = part.lower()
-            if len(p) >= 3 and p not in STOP and not p.isdigit():
-                out.append(stem(p))
+    for part in code_search.pieces(code_search.fold(str(text or ""))):
+        p = part.lower()
+        if len(p) >= 3 and p not in STOP and p not in query_build.RU_STOP and not p.isdigit():
+            out.append(stem(p))
     return out
 
 
@@ -425,12 +426,14 @@ def ticket_terms(text: str) -> tuple[dict[str, int], set[str], list[tuple[str, s
         segs = ["{}" if re.fullmatch(r"\d+|[0-9a-f-]{16,}|[0-9A-Z]{20,}", s, re.I) else s for s in p.split("/")]
         paths.append(((m["verb"] or "").upper(), contracts.norm_uri("/".join(segs))))
     idents = set()
-    for tok in _IDENT.findall(text):
+    whole, shape = code_search.shaped(text)       # an identifier in any script, kept as it is spelled
+    for m in _IDENT.finditer(shape):
+        tok = m.group()
         last = re.split(r"[.:\\]", tok)[-1]
         # code-looking: CamelCase with two humps, snake_case, or a dotted/namespaced name
         if (re.search(r"[a-z][A-Z]", last) and last[:1].isupper()) or "_" in last.strip("_") or tok != last:
             if len(last) >= 4:
-                idents.add(last.lower())
+                idents.add(whole[m.end() - len(last):m.end()].lower())
     counts: dict[str, int] = defaultdict(int)
     # the words of a URL (host, `api`, `auth`) are matched as a path above, not again as words
     prose = re.sub(r"(?:\b(?:GET|POST|PUT|PATCH|DELETE)\s+)?(?:https?://\S+|(?<![\w/])/[\w{}:.\-/]+)", " ", text)

@@ -66,6 +66,15 @@ class Pages(unittest.TestCase):
         self.assertIn("certificate", words)
         self.assertIn("## Calls into other domains\n- Vehicle: Vehicle.find()", self.page)
 
+    def test_names_with_other_letters(self):
+        g = graph()
+        g["nodes"]["d1"]["label"] = "Cenrādis un ēka"
+        g["nodes"]["x1"]["label"] = "CenrādisParser"
+        page = dict(pm.pages(g)["api"])["cenrādis-un-ēka.md"]
+        words = next(line for line in page.splitlines() if line.startswith("Words: "))
+        self.assertIn(" cenrādis", words)
+        self.assertEqual(pm._slug("Склад"), "склад")           # two domains in Cyrillic had one file, `domain.md`
+
     def test_write_keeps_a_copy_and_stages_one(self):
         with tempfile.TemporaryDirectory() as tmp:
             out, stage = os.path.join(tmp, "map"), os.path.join(tmp, "stage")

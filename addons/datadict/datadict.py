@@ -42,8 +42,10 @@ import tomllib
 BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "bin")
 if BIN not in sys.path:   # the core next to addons/
     sys.path.insert(0, BIN)
+import code_search  # noqa: E402
 import ki_env  # noqa: E402,F401  (the old KB_* names still work: bin/ki_env.py)
 import paths  # noqa: E402
+import query_build  # noqa: E402
 
 FIELDS = {"name": str, "term": str, "grain": str, "notes": str,
           "summable": list, "not_summable": list, "synonyms": list}
@@ -239,7 +241,7 @@ def problems(graph: str, allowed: set[str] | None = None, known_projects=None) -
 
 
 # --- matching a question ---------------------------------------------------------------------------
-_WORD = re.compile(r"[a-z0-9]+")
+_WORD = re.compile(r"[^\W_]+")
 STOP = {
     "a", "an", "the", "of", "for", "per", "in", "on", "at", "by", "to", "and", "or", "with", "from",
     "which", "what", "where", "who", "how", "is", "are", "was", "be", "do", "does", "did", "it", "its",
@@ -259,8 +261,10 @@ def _norm(w: str) -> str:
 
 
 def words(text: str) -> list[str]:
-    """Lower-case content words, snake_case split, plural `s` dropped: `order_items` -> order, item."""
-    return [_norm(w) for w in _WORD.findall(text.lower()) if w not in STOP]
+    """Lower-case content words, snake_case split, plural `s` dropped: `order_items` -> order, item. Letters of
+    any script; accents folded as the code search folds them (`Cenrādis` and `cenradis` are one word)."""
+    return [_norm(w) for w in _WORD.findall(code_search.fold(text).lower())
+            if w not in STOP and w not in query_build.RU_STOP]
 
 
 def _phrase_in(phrase: list[str], seq: list[str]) -> bool:

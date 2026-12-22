@@ -12,6 +12,18 @@ A `plugin.py` defines:
   DESCRIPTION = "…"                         # one line for `ki addon list`
   TOOLS = [{"name": …, "description": …, "inputSchema": {…}}]   # MCP tool schemas, as in ki_core
   def call(name, args, allowed, core) -> str     # answer one of its tools; `core` is ki_core
+  LONG = ("tool",)                          # tools whose call can take minutes: ki-mcp answers other calls
+                                            # meanwhile; the tool says how far it is with core.tell_progress(text),
+                                            # which gives False when the client has left
+  TASKS = ("tool",)                         # those of them that can answer with an MCP task (bin/mcp_tasks.py).
+                                            # In such a call core.task_call() is not None. When the work goes on
+                                            # after the answer, the tool stores `key`, `who` and `args` of that
+                                            # object with the work and sets `made`. With `record` set, the call
+                                            # reads the result of finished work: answer from it, start nothing
+  def task(key, core, cancel=False) -> dict | None   # the state of such work, None = no such key: status
+                                            # ("working" | "completed" | "cancelled"), message, created, updated
+                                            # (datetimes), who, projects (all it works on), tool, args, record.
+                                            # The core checks the caller. cancel: ask the work to stop first
   def build(core) -> None                        # optional: run at the end of `ki update`
   BSL = True                                # a paid add-on (addons/): needs a license or a personal-use
                                             # declaration to be switched on and to load (bin/license.py)

@@ -65,6 +65,22 @@ file on the server; PDF and office files are read from their text layer, never b
 `docs_get`. Use it for "find every document that mentions X"; use `search` for "what does the document say
 about X". On 510 contracts four patterns gave the same document sets as `grep -rilE`, 0.2-0.5 s a call.
 
+**Short answers.** `detail: false` on `search`, `grep`, `docs_grep`, `docs_filter` and `docs_scan` gives the
+short form, `detail: true` the full one; `KI_DOCS_BRIEF=on` (or the profile `contracts`) makes the short form
+the default. In the short form a document is named by its file name, which `docs_get` takes too, also as
+`name:line`; an ambiguous name lists its candidates. A `search` hit is one line: name, line, section and the
+best matching line, with a short passage for the first hit. For code, `grep` prints `project:path` once and
+then `  12: match`; pass `project:path:12` to `code_read`. `code_grep` always answers in its full form.
+
+**Many documents in one call.** `docs: [names]` on `grep`, `docs_grep` and `docs_filter` answers one line per
+listed document: the matching line with its number, or `no match`. Use it for "does each of these documents
+say X" instead of one `docs_get` per document. `KI_DOCS_CHECK=off` removes the argument.
+
+**A long call.** A client that declares the MCP tasks extension (`io.modelcontextprotocol/tasks`, 2026-07-28)
+gets a task handle from `docs_scan` and reads the result with `tasks/get`, for 24 hours. Other clients wait
+`KI_SCAN_WAIT` seconds and are told once when to call again. Over stdio the server sends progress while a call
+waits; over HTTP only with `KI_HTTP_PROGRESS=on`.
+
 A documents-only server describes itself as a search over its documents and lists no graph or route tools
 (`tools_by_content`, [configuration](configuration.md)).
 
@@ -208,7 +224,7 @@ Off until you install them; an add-on that is off adds no tool, page or route.
 | `metrics` | `GET /metrics` for Prometheus, Grafana or PMM | — |
 | `audit` | an Audit tab: sign-ins, admin actions, every tool call with user and argument | the admin pages |
 | `scip` | precise `calls`, `references` and `implements` edges from SCIP indexes at each `ki update`, in any language | a SCIP indexer (`scip-typescript`, `scip-python`, `scip-go`, `scip-php`) or a ready `index.scip` |
-| `docs-cards` | Postgres only: `docs_filter` lists every document whose index card matches a filter. The count comes first, then each document's path and the matched values with their line and quote. Values whose quote was not found in the text are marked unverified. Called without `where`, it shows the fields and checklist items and how many documents have each. A card value is a lead: confirm it with `docs_get`. Cards help only with topics the schema names. `docs_scan` covers a topic no card field names: give `topic`, a `definition` in plain words and optional regex `hints`. It finds candidates wide (vectors for the definition and for paraphrases a model writes, `docs_grep` with the hints and the model's patterns), then a model reads the passages of each candidate and answers yes, no or unsure with a line and a quote; the quote is checked against the text. The answer gives the counts first, then every yes (marked unverified when its quote is not in the text), then every document it did not judge and why. A pass runs in the background: the call answers with the progress within `KI_SCAN_WAIT` seconds, and the same call again gives the result. `dry_run` counts candidates and estimates tokens, `continue` resumes after a limit, `cancel` stops. The verdicts are kept: the same topic again costs nothing, a changed or new document is judged at the next call, and `docs_filter` takes `{"topic": name}`. Its list is candidates to confirm with `docs_get`, not a final answer | a card schema `<config>/cards/<project>.toml` and a model (`KI_CARDS_CMD` or `KI_CARDS_URL`) |
+| `docs-cards` | Postgres only: `docs_filter` lists every document whose index card matches a filter. The count comes first, then each document's path and the matched values with their line and quote. Values whose quote was not found in the text are marked unverified. Called without `where`, it shows the fields and checklist items and how many documents have each. A card value is a lead: confirm it with `docs_get`. Cards help only with topics the schema names. `docs_scan` covers a topic no card field names (a topic that a check of the card schema already covers, also under another name, is answered from the cards at once: the answer names the check, and `force: true` runs a pass all the same): give `topic`, a `definition` in plain words and optional regex `hints`. It finds candidates wide (vectors for the definition and for paraphrases a model writes, `docs_grep` with the hints and the model's patterns), then a model reads the passages of each candidate and answers yes, no or unsure with a line and a quote; the quote is checked against the text. The answer gives the counts first, then every yes (marked unverified when its quote is not in the text), then every document it did not judge and why. A pass runs in the background: the call answers with the progress within `KI_SCAN_WAIT` seconds, and the same call again gives the result. `dry_run` counts candidates and estimates tokens, `continue` resumes after a limit, `cancel` stops. The verdicts are kept: the same topic again costs nothing, a changed or new document is judged at the next call, and `docs_filter` takes `{"topic": name}`. Its list is candidates to confirm with `docs_get`, not a final answer | a card schema `<config>/cards/<project>.toml` and a model (`KI_CARDS_CMD` or `KI_CARDS_URL`) |
 | `datadict` | the meaning of each table (term, grain, columns to sum) in `search`, `graph_explain` and `problems`: [data dictionary](data-dictionary.md) | a `datadict/<project>.toml` file |
 | `triage` (install with `ki addon install <package>/addons/triage`) | `triage_error`: a stack trace, error text or Sentry issue mapped to methods, routes, controllers, frontend callers, domain and owners; `triage_ticket`: a ticket's likely endpoints, controllers, tables and screens. For people and agents without the code: [triage](triage.md) | `KI_SENTRY_*` / `KI_JIRA_*` only to fetch by id |
 

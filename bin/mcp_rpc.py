@@ -18,6 +18,7 @@ from http.server import ThreadingHTTPServer
 
 import ki_core
 import mcp_skills
+import mcp_tasks
 
 SUPPORTED_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 MAX_BATCH = 50                      # messages in one batch
@@ -42,6 +43,13 @@ class QuietServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+def progress_token(params) -> str | int | None:
+    """The progressToken of a request, when it has one of an allowed type."""
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    token = meta.get("progressToken") if isinstance(meta, dict) else None
+    return token if isinstance(token, (str, int)) and not isinstance(token, bool) else None
+
+
 def rpc_result(mid, result: dict) -> dict:
     return {"jsonrpc": "2.0", "id": mid, "result": result}
 
@@ -55,7 +63,7 @@ def _log(msg: str) -> None:
 
 
 def handle_message(msg, *, call, instructions, extra_tools=(), extra_calls=None, on_call=None,
-                   on_initialize=None, log=_log, provenance=None, tools=None) -> dict | None:
+                   on_initialize=None, log=_log, provenance=None, tools=None, caller=None) -> dict | None:
     """One JSON-RPC message -> answer (None for a notification). Never raises.
 
     `call(name, args) -> text` runs a core tool (ToolError = an error answer). `instructions()` is the
@@ -64,10 +72,14 @@ def handle_message(msg, *, call, instructions, extra_tools=(), extra_calls=None,
     `provenance(text, want, ledger) -> dict | None` (`want`: the call's argument `provenance`; `ledger`:
     what the tools of the call reported, ki_core.sources_ledger) names the sources of a core tool's answer for the result's `_meta`
     (ki_core.provenance with the caller's projects); without it the result carries none. `tools()` is the
-    core tool list of the caller (ki_core.tools with the caller's projects); without it, every project's."""
-    try:
-        return _handle(msg, call, instructions, extra_tools, extra_calls or {}, on_call, on_initialize, log,
+    core tool list of the caller (ki_core.tools with the caller's projects); without it, every project's.
+    `caller`: (its projects or None = every one, its name or None = local) for calls as tasks
+    (bin/mcp_tasks.py); without it this server has no tasks."""
+    def one(m) -> dict | None:
+        return _handle(m, call, instructions, extra_tools, extra_calls or {}, on_call, on_initialize, log,
                        provenance, tools or ki_core.tools)
+    try:
+        return mcp_tasks.answer(msg, *caller, one) if caller else one(msg)
     except Exception as e:  # noqa: BLE001 — one bad message must not drop the connection
         log(f"rpc: internal error {type(e).__name__}: {str(e)[:200]}")
         if not isinstance(msg, dict) or "id" not in msg:
@@ -149,6 +161,8 @@ def handle_payload(payload, one) -> tuple[int, dict | list | None]:
         return 400, rpc_error(None, -32600, "invalid request: an empty batch")
     if isinstance(payload, dict):
         answer = one(payload)
+        if answer is not None and (answer.get("error") or {}).get("code") == mcp_tasks.MISSING_CAPABILITY:
+            return 400, answer      # MCP 2026-07-28 names this status
         return (200, answer) if answer is not None else (202, None)
     if not isinstance(payload, list):
         return 400, rpc_error(None, -32600, "invalid request")

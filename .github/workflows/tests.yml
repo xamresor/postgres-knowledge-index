@@ -43,7 +43,7 @@ jobs:
           node-version: "24"
 
       - name: System packages
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep rsync poppler-utils
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep rsync poppler-utils catdoc
 
       # tests/test_pg_backup.py runs pg_dump and pg_restore against the Postgres 17 service: the client must be
       # 17 or newer, and the runner's own is older.

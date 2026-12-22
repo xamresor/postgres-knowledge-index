@@ -9,6 +9,10 @@ runs and joins them by test id:
   file      every tests/test_*.py without KI_DATABASE_URL
   postgres  tests/test_pg*.py and tests/test_core_is_index.py with the variables of .env.pg
 
+On a machine whose time zone is not UTC, the test modules that work with git, dates or time zones run once
+more with TZ=UTC (`zone_modules`; about a minute): CI and most servers run in UTC, and git and
+Python write a UTC time in another form (`Z`, `+00:00`).
+
 A test counts as run when one mode ran it. The exit code is 1 when a test failed or when a test was
 skipped in every mode it appeared in; the skipped ones are listed with their reason.
 
@@ -29,6 +33,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -170,6 +175,29 @@ def _with_embed(env: dict[str, str]) -> subprocess.Popen | None:
     return proc
 
 
+#: What a test module that can depend on the time zone has in its text: a git command (a commit has a date), a
+#: time function, a moment with its hour.
+_ZONE = re.compile(r"""\[["']git["'],|\bTZ\b|tzset|timezone|localtime|gmtime|mktime|str[fp]time|isoformat"""
+                   r"""|\bdatetime\b|20\d\d-\d\d-\d\d[T ]\d\d:""")
+#: Left out of the second run: a minute or more each, and no answer of theirs shows a local time.
+ZONE_SLOW = ("test_no_source_copy.py", "test_pg_state.py", "test_sync_sources.py")
+
+
+def zone_modules() -> dict[str, list[str]]:
+    """mode -> the test modules to run again with TZ=UTC. Found by their text, so a new module is not missed."""
+    found: dict[str, list[str]] = {"file": [], "postgres": []}
+    for path in sorted(glob.glob(os.path.join(HERE, "test_*.py"))):
+        name = os.path.basename(path)
+        with open(path, encoding="utf-8") as f:
+            if name not in ZONE_SLOW and _ZONE.search(f.read()):
+                found["postgres" if name.startswith("test_pg") else "file"].append(name)
+    return found
+
+
+def _zone_is_utc() -> bool:
+    return not time.daylight and time.timezone == 0
+
+
 def _run(name: str, pattern: str, env: dict[str, str]) -> dict[str, list[str]]:
     fd, out = tempfile.mkstemp(prefix=f"ki-run-all-{name}-", suffix=".json")
     os.close(fd)
@@ -213,6 +241,11 @@ def main(argv: list[str]) -> int:
     file_env = {k: v for k, v in env.items() if k not in ("KI_DATABASE_URL", "KB_DATABASE_URL")}
     try:
         runs = {"file": _run("file", "test_*.py", file_env), "postgres": _run("postgres", "test_pg*.py,test_core_is_index.py", pg_env)}
+        if not _zone_is_utc():
+            for mode, mode_env in (("file", file_env), ("postgres", pg_env)):
+                started = time.monotonic()
+                runs[f"{mode}, TZ=UTC"] = _run(f"{mode}-utc", ",".join(zone_modules()[mode]), {**mode_env, "TZ": "UTC"})
+                print(f"run_all: {mode} with TZ=UTC took {time.monotonic() - started:.0f} s", flush=True)
     finally:
         if embed is not None:
             embed.terminate()

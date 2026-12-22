@@ -3,14 +3,15 @@
 model is called.
 
 The expansion prompt ("A search must find EVERY document") gets two paraphrases and three patterns, one
-of them not a valid regular expression. A judging prompt is answered by the markers in its passages:
+of them not a valid regular expression. The comparison with the index cards ("Is one item the same thing") gets
+the answer FAKE_SCAN_MATCH, "<item>|<relation>" (default: none; "garbage": no JSON). A judging prompt is answered by the markers in its passages:
   MARK-YES      yes, quoting the line with the marker (the quote is in the text: verified)
   MARK-MADEUP   yes, with a quote that is not in the text (unverified)
   MARK-UNSURE   unsure, quoting the line
   MARK-FAIL     exits with an error (a failed call)
   else          no
 The answers come in the JSON wrapper with token usage that cards_build.py reads from a command.
-FAKE_SCAN_LOG: a file that gets one line per call (EXPAND, or the document name).
+FAKE_SCAN_LOG: a file that gets one line per call (EXPAND, MATCH, or the document name).
 FAKE_SCAN_SLEEP: seconds each judging call waits (a long pass).
 """
 import json
@@ -39,6 +40,15 @@ if "A search must find EVERY document" in prompt:
     answer({"paraphrases": ["The supplier shall not charge the buyer more than any other customer.",
                             "No other sponsor shall receive any benefit of greater value."],
             "patterns": [r"best\s+price", r"lowest\s+(price|fee)", r"((unclosed"]})
+    sys.exit(0)
+
+if "Is one item the same thing" in prompt:
+    log("MATCH")
+    item, _, relation = os.environ.get("FAKE_SCAN_MATCH", "none|none").partition("|")
+    if item == "garbage":
+        print("I would say it is the same.")
+    else:
+        answer({"item": item, "relation": relation, "reason": "compared"})
     sys.exit(0)
 
 m = re.search(r"of the document \S+?/(\S+?)\.md\. ", prompt)

@@ -2175,6 +2175,8 @@ TOOLS = [
          "min_score": {"type": "number", "description": "docs: drop hits below this score"},
          "expand_aliases": {"type": "boolean", "description": "expand old names (default true)"},
          "explain": {"type": "boolean", "description": "add score traces"},
+         "detail": {"type": "boolean", "description": "docs: true = path, title, score and context of each hit; "
+                                                     "false = one line per hit"},
          "refuse": {"type": "boolean",
                     "description": "docs: say 'not found' when the best hit holds too few of the words (default true)"},
          "budget": {"type": "integer", "description": "code: answer size in tokens (default 1500, "
@@ -2302,7 +2304,7 @@ TOOLS = [
                     "cheap path, search then read the part. Without them a short document comes whole and a "
                     "long one as its headings with line numbers and its first lines; whole=true gives all of it.",
      "inputSchema": {"type": "object", "properties": {
-         "path": {"type": "string", "description": "qmd path or id from a search hit; a hit's path:line "
+         "path": {"type": "string", "description": "qmd path, file name or id from a search hit; a hit's path:line "
                                                    "(or path:first-last) reads from that line"},
          "line": {"type": "integer", "description": "first line to read (lines as docs_get numbers them)"},
          "lines": {"type": "integer", "description": f"how many lines (default 40, max {READ_MAX})"},
@@ -2325,8 +2327,13 @@ TOOLS = [
                                                     "document (default false: one line per document)"},
          "limit": {"type": "integer", "description": "with lines: matching lines shown per document "
                                                     "(default 5, max 100); the rest is counted"},
+         "docs": {"type": "array", "items": {"type": "string"},
+                  "description": "check these documents only (names as answers print them, up to 200): one line "
+                                 "for each, the matching line with its number or 'no match'. Cheaper than a "
+                                 "docs_get per document"},
+         "detail": {"type": "boolean", "description": "true = path and title of each document; false = short names"},
          "glob": {"type": "string", "description": "only documents whose indexed path matches, e.g. '*.md' "
-                                                  "or 'contracts/**'"},
+                                                  "or 'contracts/**', or one document's name"},
          "path": {"type": "string", "description": "only this folder (same as glob '<folder>/**')"},
          "project": {"type": "string", "description": "limit to these project(s): a name, several "
                                                      "comma-separated, or 'all'. Default: all the caller may see"}},
@@ -2421,6 +2428,30 @@ for _t in TOOLS:
         _props["page"]["default"] = 1
         _props["page_length"]["default"] = PAGE_CHARS
 TOOLS_BY_NAME = {t["name"]: t for t in TOOLS}
+# Arguments a setting offers: (tool, argument) -> the setting (bin/tuning.py, on/off). While it is off the
+# argument is not in the published schema, and a call with it is refused as an unknown argument.
+SWITCHED_ARGS = {("grep", "docs"): "docs_check", ("docs_grep", "docs"): "docs_check",
+                 ("docs_filter", "docs"): "docs_check"}
+
+
+def _arg_on(tool: str, arg: str) -> bool:
+    key = SWITCHED_ARGS.get((tool, arg))
+    return key is None or tuning.value(key) == "on"
+
+
+def _published(tool: dict) -> dict:
+    """The tool as this server offers it now: without the arguments a setting keeps back, and with the
+    description its plugin gives it for brief answers when they are the default (BRIEF_DESCRIPTIONS)."""
+    name = tool["name"]
+    off = [a for t, a in SWITCHED_ARGS if t == name and not _arg_on(t, a)]
+    props = tool["inputSchema"].get("properties", {})
+    if any(a in props for a in off):
+        tool = {**tool, "inputSchema": {**tool["inputSchema"],
+                                        "properties": {k: v for k, v in props.items() if k not in off}}}
+    text = (getattr(PLUGIN_TOOLS.get(name), "BRIEF_DESCRIPTIONS", None) or {}).get(name)
+    if text and docs_brief_listed():
+        tool = {**tool, "description": text}
+    return tool
 
 
 # Claude Code shows a tool with this mark from the start instead of behind its tool search, which cost a
@@ -2458,7 +2489,7 @@ def tools(projects: list[str] | None = None) -> list[dict]:
     hold (bin/surface.py; the setting tools_by_content=off lists them all)."""
     import surface  # noqa: PLC0415
     out = [({**t, "_meta": {**(t.get("_meta") or {}), "anthropic/alwaysLoad": True}}
-            if t["name"] in ALWAYS_LOAD else t) for t in TOOLS
+            if t["name"] in ALWAYS_LOAD else t) for t in map(_published, TOOLS)
            if tool_on(t["name"]) and not (t["name"] == "docs_grep" and tool_on("grep"))]
     return surface.compose(out, projects) if surface.by_content() else out
 
@@ -2485,7 +2516,7 @@ def validate(name: str, args: dict, require: bool = True) -> None:
         if args.get(key) in (None, ""):
             raise ToolError(f"{name}: '{key}' is required")
     for key, value in args.items():
-        spec = props.get(key)
+        spec = props.get(key) if _arg_on(name, key) else None
         if spec is None:
             raise ToolError(f"{name}: unknown argument '{key}'")
         expected = _JSON_TYPES.get(spec.get("type", ""))
@@ -2823,8 +2854,26 @@ def search_docs(args: dict, allowed: set[str] | None = None, paths: bool = True)
         out = _judge(args, q, out, lambda extra: _docs_scoped({**args, **extra}, q, allowed)[1], allowed,
                      words_only=pg_backend.on() and not _pg_keywords_counted())
     if paths:
-        out = _doc_paths(out, q)
+        out = _doc_brief(out, q, allowed) if _search_brief(args) else _doc_paths(out, q)
     return note + head + out
+
+
+def docs_brief(args: dict, projects=()) -> bool:
+    """Setting `docs_brief` (KI_DOCS_BRIEF, per project): the short form of an answer over documents. The
+    call's `detail` wins: true = the full form, false = the short one. Plugins ask here too."""
+    if args.get("detail") is not None:
+        return not args["detail"]
+    return tuning.value_for("docs_brief", projects) == "on"
+
+
+def docs_brief_listed() -> bool:
+    """Are short answers the default of this server's documents? What the tool list and the instructions
+    say: true when every project with documents has them on (its own setting, its profile or the server's)."""
+    return tuning.value_for("docs_brief", sorted(DOC_PROJECTS)) == "on"
+
+
+def _search_brief(args: dict) -> bool:
+    return not args.get("explain") and docs_brief(args, _projects(args))      # score traces are detail
 
 
 def _pg_keywords_counted() -> bool:
@@ -2953,11 +3002,13 @@ def _empty(out: str) -> bool:
 
 
 def _projects(args: dict) -> list[str]:
-    """The projects a docs search covers, for the per-project settings (bin/tuning.py); [] = all."""
+    """The projects a docs search covers, for the per-project settings (bin/tuning.py). A search over every
+    collection covers the projects that have documents: a profile they share holds for it too."""
     try:
-        return tuning.projects_of(resolve_collections(args)[0])
+        collections = resolve_collections(args)[0]
     except ToolError:
         return []
+    return tuning.projects_of(collections) if collections else sorted(DOC_PROJECTS)
 
 
 def lex_split(projects=()) -> bool:
@@ -3379,38 +3430,186 @@ def _doc_paths(out: str, q: str) -> str:
         if not text:
             continue
         rows = text.split("\n")       # numbered as docs_get numbers them
-        skip = 0
-        if rows and rows[0].strip() == "---":     # the provenance header of an extracted file
-            skip = next((i + 1 for i in range(1, len(rows)) if rows[i].strip() == "---"), 0)
         extracted = not path.lower().endswith(".md")
-        # a line scores by the question's words it holds, each weighted by how rare it is in this
-        # document: in a contract "agreement" is on every line, "california" on the one that answers
-        found = []
-        for n, t in enumerate(rows[skip:], skip + 1) if qw else ():
-            have = qw & set(code_search.words(t))
-            if have:
-                found.append((n, t.strip(), have))
-        df: dict[str, int] = {}
-        for _n, _t, have in found:
-            for w in have:
-                df[w] = df.get(w, 0) + 1
-        size = len(rows) - skip
-        best = [(-sum(math.log((1 + size) / df[w]) for w in have), n, t) for n, t, have in found]
-        top = sorted(best)[:DOC_SNIPPET_LINES]
+        best, _weights = _best_lines(rows, qw)
+        top = best[:DOC_SNIPPET_LINES]
         hit = line.strip()
         at = int(hit[m.end(2) + 1:m.end()])
         if at <= 1 and top:
             at = top[0][1]
             lines[-2] = f"qmd://{m.group(1)}/{m.group(2)}:{at}{hit[m.end():]}"
         if _docs_hit_section(tuning.project_of_collection(m.group(1))):
-            found = doc_parts.section_at(rows, at)
-            # a section that is most of a long document (a contract's title line in capitals) says nothing
-            if found and ((found[2] - found[1] + 1) * 2 <= len(rows) or len(rows) <= 2 * DOC_SECTION_ANY):
+            found = _telling_section(rows, at)
+            if top and found and not any(found[1] <= n <= found[2] for _s, n, _t in top):
+                found = _telling_section(rows, top[0][1])    # the section of the lines shown, not of another chunk
+            if found:
                 lines.append(f"Section: {doc_parts.shown_path(found[0])} (lines {found[1]}-{found[2]})")
         for _, n, t in sorted(top, key=lambda x: x[1]):
             mark = "~" if extracted else f"{n}:"     # an extracted text has no line numbers of the file
             lines.append(f"  {mark} {t[:DOC_LINE_MAX]}{'…' if len(t) > DOC_LINE_MAX else ''}")
     return "\n".join(lines)
+
+
+def _best_lines(rows: list[str], qw: set[str]) -> tuple[list[tuple[float, int, str]], dict[str, float]]:
+    """The lines of a document that hold words of the question, best first: [(-score, line number, text)], and
+    the weight of each word. A line scores by the words it holds, each weighted by how rare it is in this
+    document: in a contract "agreement" is on every line, "california" on the one that answers."""
+    import code_search  # noqa: PLC0415
+    skip = 0
+    if rows and rows[0].strip() == "---":     # the provenance header of an extracted file
+        skip = next((i + 1 for i in range(1, len(rows)) if rows[i].strip() == "---"), 0)
+    found = []
+    for n, t in enumerate(rows[skip:], skip + 1) if qw else ():
+        have = qw & set(code_search.words(t))
+        if have:
+            found.append((n, t.strip(), have))
+    df: dict[str, int] = {}
+    for _n, _t, have in found:
+        for w in have:
+            df[w] = df.get(w, 0) + 1
+    weights = {w: math.log((1 + len(rows) - skip) / n) for w, n in df.items()}
+    return sorted((-sum(weights[w] for w in have), n, t) for n, t, have in found), weights
+
+
+def _telling_section(rows: list[str], line: int):
+    """doc_parts.section_at, without a section that is most of a long document (a contract's title line in
+    capitals): it says nothing."""
+    import doc_parts  # noqa: PLC0415
+    found = doc_parts.section_at(rows, line)
+    if found and ((found[2] - found[1] + 1) * 2 <= len(rows) or len(rows) <= 2 * DOC_SECTION_ANY):
+        return found
+    return None
+
+
+BRIEF_LINE, BRIEF_PASSAGE, BRIEF_SECTION = 160, 400, 60    # characters of a brief hit
+BRIEF_REST = 0.25      # the share of the question (by weight) a first line may leave out before a second is shown
+
+
+def _window(text: str, weights: dict[str, float], width: int) -> str:
+    """At most `width` characters of a line: the stretch with the most of the question's words."""
+    import code_search  # noqa: PLC0415
+    text = " ".join(text.split())
+    if len(text) <= width:
+        return text
+    at = [(m.start(), m.end(), w) for m in re.finditer(r"(?:[^\W_]|[\u0300-\u036f])+", text)
+          for w in set(code_search.words(m.group(0))) if w in weights]
+    start, best = 0, 0.0
+    for i, (a, _e, _w) in enumerate(at):
+        inside = [x for x in at[i:] if x[1] <= a + width]
+        score = sum(weights[w] for w in {x[2] for x in inside})
+        if inside and score > best + 1e-9:
+            room = width - (inside[-1][1] - a)
+            start, best = max(0, a - room // 2), score
+    start = min(start, len(text) - width)
+    if start:
+        start = text.find(" ", start, start + 20) + 1 or start      # begin at a word
+    cut = text[start:start + width].strip()
+    return ("…" if start else "") + cut + ("…" if start + width < len(text) else "")
+
+
+def _passage(rows: list[str], best: list[tuple[float, int, str]], line: int, qw: set[str],
+             weights: dict[str, float]) -> list[str]:
+    """About BRIEF_PASSAGE characters of the document, numbered: the lines around `line`. When what fits of that
+    line leaves out a good part of the question (it names the parties, the question also asks for the governing
+    law), the room is shared with the place that holds most of the rest, in this line or another."""
+    import code_search  # noqa: PLC0415
+    lead = _window(rows[line - 1], weights, BRIEF_PASSAGE // 2 - 40)
+    have = set(code_search.words(lead))
+    rest = {w: x for w, x in weights.items() if w not in have}
+    if best and sum(rest.values()) >= BRIEF_REST * sum(weights.values()):
+        score, other = max((sum(rest.get(w, 0.0) for w in qw & set(code_search.words(t))), -n) for _s, n, t in best)
+        if score > 0:
+            more = _window(rows[-other - 1], rest, BRIEF_PASSAGE // 2 + 40)
+            if -other == line:
+                return [f"  {line}: {lead}", f"  {line}: {more}"]
+            shown = {line: lead, -other: more}
+            return [f"  {n}: {shown[n]}" for n in sorted(shown)]
+    first = last = line
+    size = len(rows[line - 1].strip())
+    while size < BRIEF_PASSAGE:
+        below = last < len(rows) and size + len(rows[last].strip()) <= BRIEF_PASSAGE
+        above = first > 1 and size + len(rows[first - 2].strip()) <= BRIEF_PASSAGE
+        if below and (not above or last - line <= line - first):
+            last += 1
+            size += len(rows[last - 1].strip())
+        elif above:
+            first -= 1
+            size += len(rows[first - 1].strip())
+        else:
+            break
+        if last - first >= 12:
+            break
+    return [f"  {n}: {_window(rows[n - 1], weights, BRIEF_PASSAGE)}" for n in range(first, last + 1)
+            if rows[n - 1].strip()]
+
+
+def _hit_rows(coll: str, rel: str, budget: _ExtractBudget) -> list[str]:
+    """The lines of the document behind a hit, numbered as docs_get numbers them: the text the index keeps
+    (add-on `docs-text`), else the file on this server. [] when neither can be read."""
+    path = _doc_file(coll, rel)
+    text = None
+    if path is None or path.lower().endswith(EXTRACTED_FORMATS + SCAN_FORMATS):
+        if pg_docs.enabled() and pg_docs.keep_text():
+            try:
+                with pg_docs.conn() as db:
+                    text = pg_docs.stored_text(db, coll, rel)
+            except Exception:  # noqa: BLE001 — the hit's own snippet stands in
+                text = None
+        elif path and not _index_keeps_text() and not path.lower().endswith(SCAN_FORMATS):
+            text = _read_doc_state(path, DOC_READ_MAX, budget=budget)[0]
+    else:
+        text = _read_doc(path, DOC_READ_MAX)
+    return text.split("\n") if text else []
+
+
+def _doc_brief(out: str, q: str, allowed: set[str] | None) -> str:
+    """The brief form of a docs answer (setting `docs_brief`): what stands above the hits as it is, then one
+    line per hit, `name:line [section] the best line`. The first hit of a plain question also shows the
+    passage around that line, so that a point question can be answered from this one call."""
+    import code_search  # noqa: PLC0415
+    import doc_names  # noqa: PLC0415
+    import doc_parts  # noqa: PLC0415
+    head: list[str] = []
+    hits: list[tuple[re.Match, list[str]]] = []
+    for line in out.splitlines():
+        m = _DOC_HIT.match(line)
+        if m:
+            hits.append((m, []))
+        elif hits:
+            hits[-1][1].append(line)
+        else:
+            head.append(line)
+    if not hits:
+        return out
+    table = doc_names.names(allowed)
+    qw = set(code_search.query_words(q))
+    plain = len(query_build.terms(q)) > 1 and not query_build.has_syntax(q) \
+        and not any(x.startswith(docs_grade.REFUSED_MARK) for x in head)
+    budget = _ExtractBudget(projects=sorted({p for p in (tuning.project_of_collection(m.group(1)) for m, _b in hits)
+                                             if p}))
+    rows_out = []
+    for k, (m, body) in enumerate(hits):
+        coll, rel = m.group(1), m.group(2)
+        name, at = table.short(coll, rel), int(m.group(0).rsplit(":", 1)[1])
+        rows = _hit_rows(coll, rel, budget)
+        if not rows:       # no text to read here: the snippet the search itself gave
+            shown = [x.strip() for x in body if x.strip() and not re.match(r"(?:Title|Score|Context): |@@ ", x.strip())]
+            best, weights = _best_lines(shown, qw)
+            text = best[0][2] if best else (shown[0] if shown else "")
+            rows_out.append(f"{name}:{at} {_window(text, weights, BRIEF_LINE)}".rstrip())
+            continue
+        best, weights = _best_lines(rows, qw)
+        at = best[0][1] if best else min(max(1, at), len(rows))
+        found = _telling_section(rows, at) if _docs_hit_section(tuning.project_of_collection(coll)) else None
+        where = f"{name}:{at}"
+        if found:
+            title = doc_parts.shown_path(found[0])
+            where += f" [{title if len(title) <= BRIEF_SECTION else title[:BRIEF_SECTION].rstrip() + '…'}]"
+        if k == 0 and plain:
+            rows_out += [where, *_passage(rows, best, at, qw, weights)]
+        else:
+            rows_out.append(f"{where} {_window(rows[at - 1], weights, BRIEF_LINE)}".rstrip())
+    return "\n".join([*head, *rows_out])
 
 
 def _locate_hits(hits: list[dict]) -> list[dict]:
@@ -3590,6 +3789,10 @@ def search(args: dict, allowed: set[str] | None = None) -> str:
         args = {**args, "limit": max(1, min(int(args["limit"]), SEARCH_LIMIT_MAX))}
     domain = args.get("domain", "both")
     skipped = _docs_skipped(args, allowed) if domain == "both" else None
+    if domain == "both" and _search_brief(args):
+        import surface  # noqa: PLC0415
+        if surface.by_content() and surface.served(allowed) == surface.DOCS:
+            domain = "docs"       # no code to search: no empty code half in a brief answer
     if domain == "docs":
         return _inert(search_docs(args, allowed))
     if domain == "code":
@@ -3670,7 +3873,7 @@ def _budget_end(lines: list[str], start: int, end: int, budget: int) -> int:
     return end
 
 
-_DOC_RANGE = re.compile(r"^(.*\.\w+):(\d+)(?:[-:](\d+))?$")
+_DOC_RANGE = re.compile(r"^(.+?):(\d+)(?:[-:](\d+))?$")      # a short name has no extension
 _NUMBERED_LINE = re.compile(r"^(\d+): ?(.*)$", re.S)
 
 
@@ -3750,6 +3953,12 @@ def docs_get(path: str, allowed: set[str] | None = None, args: dict | None = Non
     caller: a `qmd://` path of a project it may not see is refused before qmd runs; a fuzzy id or partial
     path is checked on the path qmd resolved."""
     path, args = _doc_range(path, dict(args or {}))
+    if not path.strip().startswith(("qmd:", "/", "~", "#", ".")):     # a name, as a brief answer prints it
+        import doc_names  # noqa: PLC0415
+        try:
+            path = doc_names.names(allowed).resolve(path) or path
+        except doc_names.Ambiguous as e:
+            return f"({e})"
     if allowed is not None and path.strip().startswith("qmd://") and not access.doc_allowed(path, allowed):
         return "(document not found in your projects)"
     if pg_docs.enabled():   # the same text as `qmd get`, from the docs tables
@@ -3856,9 +4065,6 @@ def _docs_listed(names: list[str]) -> list[dict]:
             for i, c, p, t, s in rows]
 
 
-_PROVENANCE = re.compile(r"extracted_(?:from|by|tool|at): |confidence: (?:EXTRACTED|OCR)$|<!-- Generated from .*Do not edit")
-
-
 def _docs_grep_lines(d: dict) -> list[str] | None:
     """The lines of a document docs_grep just searched, numbered as its answer numbers them."""
     if d["stored"]:
@@ -3880,6 +4086,7 @@ def docs_grep(args: dict, allowed: set[str] | None) -> str:
     document (or its matching lines), complete and sorted by path. The text is the stored text of the
     add-on `docs-text`, else the file on this server as docs_get reads it; a document with neither is
     counted apart and named at the end."""
+    import doc_names  # noqa: PLC0415
     import docs_grep as dg  # noqa: PLC0415
     import pg_code  # noqa: PLC0415
     pattern = str(args.get("pattern") or "")
@@ -3892,18 +4099,26 @@ def docs_grep(args: dict, allowed: set[str] | None) -> str:
     lines_mode = bool(args.get("lines"))
     around = int(args.get("context") or 0) if lines_mode else 0     # only from bin/grep_tool.py
     per_doc = max(1, min(int(args.get("limit") or dg.lines_per_doc(names)), dg.LINES_MAX))
+    brief = docs_brief(args, names)
+    asked = _asked_docs("docs_grep", args["docs"], allowed) if args.get("docs") is not None else None
+    if asked is not None:      # the listed documents, wherever they are among the caller's projects
+        names = sorted(PROJECTS) if allowed is None else sorted(set(PROJECTS) & set(allowed))
+    chars = dg.line_chars(names) if asked is None else dg.CHECK_CHARS
     rx = dg.fold_diacritics(pattern) if fold else pattern
     try:
         dg.check_pattern(rx, ignore_case)
     except dg.BadPattern as e:
         raise ToolError(f"docs_grep: bad pattern: {e}") from None
     glob = _grep_glob(args)
-    want = pg_code.Glob(glob) if glob else None
     deadline = time.monotonic() + dg.timeout_seconds(names)
     with _Job(DOCS_JOBS, "docs"):
         docs = _docs_listed(names)
-        docs = [d for d in docs if (want is None or want.matches(d["path"], False))
-                and (allowed is None or access.doc_allowed(f"qmd://{d['coll']}/{d['path']}", allowed))]
+        docs = [d for d in docs if allowed is None or access.doc_allowed(f"qmd://{d['coll']}/{d['path']}", allowed)]
+        if asked is not None:
+            uris = {uri for _name, uri, _why in asked}
+            docs = [d for d in docs if f"qmd://{d['coll']}/{d['path']}" in uris]
+        elif glob:
+            docs = doc_names.narrow(docs, glob, str(args.get("glob") or args.get("path")))
         docs.sort(key=lambda d: (d["coll"], pg_code.sort_key(d["path"])))
         found: dict[int, list] = {}            # index in docs -> [(line, text)]
         holes: dict[str, list[str]] = {}
@@ -3911,7 +4126,7 @@ def docs_grep(args: dict, allowed: set[str] | None) -> str:
         if stored:
             try:
                 with pg_docs.conn() as db:
-                    got = dg.grep_stored(db, [docs[k]["id"] for k in stored], rx, ignore_case, deadline)
+                    got = dg.grep_stored(db, [docs[k]["id"] for k in stored], rx, ignore_case, deadline, chars)
             except dg.BadPattern as e:
                 raise ToolError(f"docs_grep: bad pattern: {e}") from None
             if got is None:
@@ -3928,7 +4143,7 @@ def docs_grep(args: dict, allowed: set[str] | None) -> str:
                 holes.setdefault(dg.MISSING, []).append(k)
             elif path.lower().endswith(_DOCS_EXTRACTED):
                 text, why = dg.text_layer(path, deadline)
-                rows = dg.grep_text(text, rx, ignore_case, deadline) if text is not None else None
+                rows = dg.grep_text(text, rx, ignore_case, deadline, chars) if text is not None else None
                 if text is not None and rows is None:
                     why = dg.LATE
                 if why:
@@ -3940,7 +4155,7 @@ def docs_grep(args: dict, allowed: set[str] | None) -> str:
                 on_disk[path] = k
                 d["file"] = path
         if on_disk:
-            got, late = dg.grep_files(list(on_disk), rx, ignore_case, deadline)
+            got, late = dg.grep_files(list(on_disk), rx, ignore_case, deadline, chars)
             found.update({on_disk[f]: v for f, v in got.items() if f in on_disk})
             if late:
                 holes.setdefault(dg.LATE, []).extend(on_disk[f] for f in late)
@@ -3948,10 +4163,11 @@ def docs_grep(args: dict, allowed: set[str] | None) -> str:
         return (f"[projects: {label}]\n\n(no document text on this server: the document files are not here and the "
                 "add-on `docs-text` is off, so nothing can be searched. To keep the text in the index: "
                 "ki addon install docs-text, then ki build)")
-    # The header KI writes over an extracted document (parsers.with_provenance) is not its text: its date and
-    # path matched every PDF (2026-12-22: a search for dates gave 36 of 36 documents).
-    found = {k: v for k, rows in found.items() if (v := [r for r in rows if not (r[0] <= 10 and _PROVENANCE.match(r[1]))])}
-    for k in found:                            # titles of the matches (file mode reads them from the text)
+    if asked is not None:
+        return f"[projects: {label}]\n\n" + _checked_docs(
+            asked, docs, found, holes, max(1, min(int(args.get("limit") or 1), dg.LINES_MAX)))
+    short = doc_names.names(allowed).short if brief else None
+    for k in found if short is None else ():   # titles of the matches (file mode reads them from the text)
         d = docs[k]
         if d["title"] is None:
             text = d.get("text")
@@ -3961,26 +4177,27 @@ def docs_grep(args: dict, allowed: set[str] | None) -> str:
     missing = sum(len(v) for v in holes.values())
     total_lines = sum(len(v) for v in found.values())
     rows = [dg.summary(len(found), len(docs) - missing, {r: v for r, v in holes.items()}, lines_mode,
-                       total_lines, per_doc)]
+                       total_lines, per_doc, brief)]
     for k in sorted(found):
         d, hits = docs[k], found[k]
         uri = f"qmd://{d['coll']}/{d['path']}"
         n = len(hits)
+        shown = short(d["coll"], d["path"]) if short else uri
         if not lines_mode:
             _note_doc(uri)
-            rows.append(f"{uri}  {n} line{'s' if n != 1 else ''}  \"{d['title']}\"")
+            rows.append(f"{shown} ({n})" if short else f"{uri}  {n} line{'s' if n != 1 else ''}  \"{d['title']}\"")
             continue
         more = f", {n - per_doc} more not shown (raise 'limit', up to {dg.LINES_MAX})" if n > per_doc else ""
-        rows.append(f"{uri}: {n} line{'s' if n != 1 else ''}{more}")
+        rows.append(f"{shown}: {n} line{'s' if n != 1 else ''}{more}")
         if around and (full := _docs_grep_lines(d)) is not None:
             import grep_tool as gt  # noqa: PLC0415
-            shown, last = dict(hits[:per_doc]), None
-            for line, hit, text in gt.windows(full, list(shown), around):
+            at, last = dict(hits[:per_doc]), None
+            for line, hit, text in gt.windows(full, list(at), around):
                 if last is not None and line > last + 1:
                     rows.append("  --")
                 last = line
                 _note_doc(uri, line)
-                rows.append(f"  L{line}: {shown[line]}" if hit else f"  L{line}- {text.strip()[:dg.LINE_CHARS]}")
+                rows.append(f"  L{line}: {at[line]}" if hit else f"  L{line}- {text.strip()[:chars]}")
             continue
         for line, text in hits[:per_doc]:
             _note_doc(uri, line)
@@ -3989,8 +4206,67 @@ def docs_grep(args: dict, allowed: set[str] | None) -> str:
         rows.append("")
         rows.append(f"Not searchable ({missing}):")
         for why in sorted(holes):
-            rows += [f"{why}: qmd://{docs[k]['coll']}/{docs[k]['path']}" for k in sorted(holes[why])]
+            rows += [f"{why}: " + (short(docs[k]["coll"], docs[k]["path"]) if short else
+                                   f"qmd://{docs[k]['coll']}/{docs[k]['path']}") for k in sorted(holes[why])]
     return f"[projects: {label}]\n\n" + "\n".join(rows)
+
+
+def _asked_docs(tool: str, wanted, allowed: set[str] | None) -> list[tuple[str, str | None, str]]:
+    """The document names a call lists in `docs` -> [(the name as written, its qmd path or None, why not)],
+    each document once."""
+    import doc_names  # noqa: PLC0415
+    import docs_grep as dg  # noqa: PLC0415
+    if not isinstance(wanted, list) or not 1 <= len(wanted) <= dg.CHECK_MAX \
+            or not all(isinstance(x, str) and 0 < len(x) <= 500 for x in wanted):
+        raise ToolError(f"{tool}: 'docs' is a list of 1-{dg.CHECK_MAX} document names")
+    table = doc_names.names(allowed)
+    out: list[tuple[str, str | None, str]] = []
+    seen: set[str] = set()
+    for name in wanted:
+        name = " ".join(name.split())
+        why = ""
+        try:
+            uri = table.resolve(name)
+            why = "" if uri else "no document of this name"
+        except doc_names.Ambiguous as e:
+            uri, why = None, str(e)
+        key = uri or name
+        if key not in seen:
+            seen.add(key)
+            out.append((name, uri, why))
+    return out
+
+
+def _checked_docs(asked: list, docs: list[dict], found: dict[int, list], holes: dict[str, list], per_doc: int) -> str:
+    """The answer of docs_grep with `docs`: one line per listed document, in the order asked."""
+    import doc_names  # noqa: PLC0415
+    import docs_grep as dg  # noqa: PLC0415
+    at = {f"qmd://{d['coll']}/{d['path']}": k for k, d in enumerate(docs)}
+    not_read = {k: why for why, ks in holes.items() for k in ks}
+    rows, matched, unread, unknown = [], 0, 0, 0
+    for name, uri, why in asked:
+        k = at.get(uri) if uri else None
+        if k is None:
+            unknown += 1
+            rows.append(f"- {json.dumps(name, ensure_ascii=False)}: {why or 'no document of this name'}")
+            continue
+        shown = doc_names.bare(docs[k]["path"]).rsplit("/", 1)[-1] if uri == name else name
+        if k in not_read:
+            unread += 1
+            rows.append(f"- {shown}: not searched ({not_read[k]})")
+            continue
+        hits = found.get(k)
+        if not hits:
+            _note_doc(uri)
+            rows.append(f"- {shown}: no match")
+            continue
+        matched += 1
+        for line, _text in hits[:per_doc]:
+            _note_doc(uri, line)
+        rest = [str(line) for line, _t in hits[per_doc:]]
+        more = f"  (also L{', L'.join(rest[:5])}{f' and {len(rest) - 5} more' if len(rest) > 5 else ''})" if rest else ""
+        rows.append(f"- {shown}: " + " | ".join(f"L{line}: {text}" for line, text in hits[:per_doc]) + more)
+    return "\n".join([dg.check_summary(len(asked), matched, unread, unknown), *rows])
 
 
 # --- what leaves the server: one pass over every tool answer (2026-12-17) -------------------------------
@@ -4346,6 +4622,8 @@ def paginate(text: str, page: int, size: int | None = None, cursor: str | None =
         total = total[:-1] if total.endswith("]") else total
     pages, rest = [], text
     while rest:
+        if total and pages:
+            rest = grep_tool.header_above(pages[-1], rest, size // 4) + rest
         if len(rest) <= size:
             pages.append(rest)
             break
@@ -4544,6 +4822,41 @@ def batch(calls: list, allowed: set[str] | None, caller: str | None) -> str:
         answers = list(pool.map(lambda job: job[0].run(one, job[1]), jobs))
     return "\n\n".join(f"=== [{i}] {c['tool']} {json.dumps(c.get('args') or {}, ensure_ascii=False)} ===\n{a}"
                          for i, (c, a) in enumerate(zip(calls, answers), 1))
+
+
+# A call that takes minutes says how far it is: the transport sets a function that takes one line of text
+# (bin/ki-mcp sends it as an MCP progress notification), a tool calls tell_progress.
+PROGRESS: contextvars.ContextVar = contextvars.ContextVar("ki_progress", default=None)
+
+
+# A long tool that a plugin names in TASKS may answer with an MCP task: bin/mcp_tasks.py sets this to the call's
+# mcp_tasks.Task when the client takes one, the tool reads it with task_call().
+TASK: contextvars.ContextVar = contextvars.ContextVar("ki_task", default=None)
+
+
+def task_call():
+    """The mcp_tasks.Task of the running call, or None: its client wants the answer in this call."""
+    return TASK.get()
+
+
+def tell_progress(message: str) -> bool:
+    """One line on how far a long call is. Nothing when the transport takes none; never a reason to fail.
+    False: the client is gone, nobody waits for the answer."""
+    tell = PROGRESS.get()
+    if tell is not None:
+        try:
+            tell(message)
+        except Exception:  # noqa: BLE001 — the client is gone: the call ends by itself
+            PROGRESS.set(None)
+            return False
+    return True
+
+
+def is_long(name: str, args) -> bool:
+    """Can this call take minutes? A plugin names such tools (`LONG`); a batch that holds one is long too."""
+    if name == "batch" and isinstance(args, dict) and isinstance(args.get("calls"), list):
+        return any(isinstance(c, dict) and is_long(str(c.get("tool")), None) for c in args["calls"])
+    return name in (getattr(PLUGIN_TOOLS.get(name), "LONG", None) or ())
 
 
 def _dispatch(name: str, args: dict, allowed: set[str] | None) -> str:

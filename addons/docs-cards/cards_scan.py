@@ -28,11 +28,20 @@ three searches. This tool does the whole pass for the agent:
      new document, is judged at the next call; `docs_filter` can combine the topic with card fields
      (`{"topic": name}`).
 
-A pass takes minutes. The call never holds an MCP request that long: it starts the pass in a thread of
-the server, waits KI_SCAN_WAIT seconds, and answers with the result or with the pass number and its
-progress. The same call again answers the progress, then the result. The pass beats its row in
+A pass takes minutes. The call starts it in a thread of the server and waits KI_SCAN_WAIT seconds for its
+end; then it answers with the result, or with how far the pass is and when to call again. The same call
+again waits for the running pass in the same way. (With a wait of 10 seconds an agent asked for the
+progress up to 219 times in one session, each time a turn of its own: hence a wait that can be longer than
+a pass.) The pass beats its row in
 doc_scan_jobs; a running pass whose beat stopped (the server restarted) reads as `lost`, and the answer
 says how to start it again. Verdicts are stored one by one, so a new pass goes on where the old one ended.
+
+A topic the index cards already hold gets no pass: cards_cover.py compares a new topic with the items of the card
+schema, and the list comes from the cards, in the same form. `force: true` runs the pass all the same.
+
+A client that takes MCP tasks (bin/mcp_tasks.py) does not wait: its call stores a handle in the column `tasks` of
+the pass's row (026_scan_tasks.sql) and ends. Any server on this database answers for the handle; the result is
+written from the kept verdicts when it is asked for.
 
 Every limit is a setting, read through one function below; a limit that stops a pass is named in the
 answer, with the count of candidates left and how to go on (`continue: true`). `dry_run: true` stops after
@@ -49,11 +58,13 @@ import sys
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import cards_build  # noqa: E402  (puts bin/ on the path through cards_schema)
+import cards_cover  # noqa: E402
 
 
 # ============================================================================ settings (one function each)
@@ -105,8 +116,9 @@ def doc_chars() -> int:
 
 
 def wait_seconds() -> int:
-    """KI_SCAN_WAIT: seconds a call waits for its pass before it answers with the progress."""
-    return _int("KI_SCAN_WAIT", 10, 0, 60)
+    """KI_SCAN_WAIT: seconds a call waits for its pass (its own, or one that runs already) before it answers
+    when to call again. Set longer than a pass takes, one call gives the result."""
+    return _int("KI_SCAN_WAIT", 10, 0, 1800)
 
 
 PARAPHRASES = 5          # paraphrases the expansion asks for
@@ -120,6 +132,12 @@ BEAT = 5                 # seconds between beats
 LIST_MAX = 300           # documents named per group in an answer
 TITLES = 8               # document titles shown to the expansion (their language and kind)
 PROMPT_VERSION = "3"     # part of the topic fingerprint: a new prompt judges again
+POLL = 1.0               # seconds between looks at a pass a call waits for
+AGAIN = (15, 600)        # the least and the most seconds an answer says to wait before the one call again
+AGAIN_START = 120        # ... while the pass has judged too little to tell
+LEAD_BRIEF = ("`verified at line N`: the server found the quote in the document text at line N, so no docs_get is "
+              "needed to check it. Whether it meets your question is yours to say from the quote: drop those that do "
+              "not. `unverified` and unsure ones: read the document first.")
 LEAD = "A verdict is the model's reading of the passages: confirm it in the document (docs_get) before you state it."
 
 
@@ -198,26 +216,26 @@ def fingerprint(definition: str) -> str:
 class Scope:
     """The documents of one call: projects, glob, access, and their texts."""
 
-    def __init__(self, core, projects: list[str], glob: str, allowed, all_docs: bool):
+    def __init__(self, core, projects: list[str], glob: str, allowed, all_docs: bool, asked: str = ""):
+        self.asked = asked or glob            # the glob, folder or document name as the caller wrote it
         self.core, self.projects, self.glob, self.allowed, self.all_docs = core, projects, glob, allowed, all_docs
         self.colls = {f"{core.COLLECTION}-{p}": p for p in projects}
         self.key = json.dumps({"projects": projects, "glob": glob, "all": all_docs}, sort_keys=True)
 
     def docs(self, db) -> dict[int, dict]:
         import access
-        import pg_code
-        want = pg_code.Glob(self.glob) if self.glob else None
         out = {}
         for i, coll, path, title, h in db.execute(
                 "SELECT id, collection, path, title, hash FROM doc_documents WHERE active AND collection = ANY(%s) "
                 "ORDER BY collection, path", (sorted(self.colls),)).fetchall():
-            if want is not None and not want.matches(path, False):
-                continue
             uri = f"qmd://{coll}/{path}"
             if self.allowed is not None and not access.doc_allowed(uri, self.allowed):
                 continue
             out[i] = {"id": i, "coll": coll, "path": path, "title": title, "hash": h, "uri": uri,
                       "project": self.colls[coll]}
+        if self.glob:
+            import doc_names
+            out = {d["id"]: d for d in doc_names.narrow(list(out.values()), self.glob, self.asked)}
         return out
 
 
@@ -350,6 +368,7 @@ _GREP_LINE = re.compile(r"^  L(\d+): ")
 def grep_leg(core, scope: Scope, pattern: str) -> tuple[dict[tuple[str, str], list[int]], str]:
     """(coll, path) -> matching line numbers, through the tool docs_grep itself; '' or why it failed."""
     args = {"pattern": pattern, "ignore_case": True, "lines": True, "limit": 100,
+            "detail": True,      # _GREP_DOC reads the full rows, also where docs_brief is on
             "project": ",".join(scope.projects)}
     if scope.glob:
         args["glob"] = scope.glob
@@ -460,7 +479,8 @@ def topics_for(db, projects: list[str], name: str, definition: str, hints: list[
             if definition and fp != old_fp:
                 db.execute("DELETE FROM doc_topic_docs WHERE topic_id = %s", (tid,))
                 db.execute("UPDATE doc_topics SET definition = %s, hints = %s, fp = %s, expansion = NULL, "
-                           "scope_fp = '', judged_at = NULL WHERE id = %s",
+                           "scope_fp = '', judged_at = NULL, card_item = '', card_value = '', card_key = '' "
+                           "WHERE id = %s",
                            (definition, hints if hints is not None else list(old_hints), fp, tid))
                 notes.append(f"{p}: a new definition: every document is judged again")
             elif hints is not None and list(old_hints) != hints:
@@ -864,7 +884,98 @@ def _hints(args: dict) -> list[str]:
     return out
 
 
-def run(db, args: dict, core, projects: list[str], allowed, note, conn_key: tuple[str, str]) -> str:
+def _wait(db, job_id: int, name: str, scope: str, core, seconds: float) -> dict:
+    """The job once its pass has ended, or as it is after `seconds`. The pass may run in this process or in
+    another one, so its row is read; the client hears of the progress while it waits."""
+    until = time.monotonic() + seconds
+    while True:
+        job = job_row(db, job_id)
+        db.rollback()
+        if job["status"] == "running" and _is_lost(job):
+            job = last_job(db, name, scope) or job
+        left = until - time.monotonic()
+        if job["status"] != "running" or left <= 0:
+            return job
+        c = job["counts"] or {}
+        if core.tell_progress(f"docs_scan {name}: {job['phase']}, {c.get('judged', 0) + c.get('failed', 0)} of "
+                              f"{c.get('judge', 0)} documents judged") is False:
+            return job                       # the client left: the pass goes on, this call does not
+        t = _THREADS.get(job_id) if job["owner"] == OWNER else None
+        if t is not None:
+            t.join(min(POLL, left))
+        else:
+            time.sleep(min(POLL, left))
+
+
+# ============================================================================ a pass as an MCP task
+def _topic_fps(db, projects: list[str], name: str) -> dict[str, tuple[int, str, list]]:
+    """project -> (topic id, fingerprint of the definition, hints)."""
+    rows = db.execute("SELECT project, id, fp, hints FROM doc_topics WHERE name = %s AND project = ANY(%s)",
+                      (name, projects)).fetchall()
+    db.rollback()
+    return {p: (i, fp, list(h)) for p, i, fp, h in rows}
+
+
+def _same_work(db, job: dict, projects: list[str], name: str, definition: str, hints, dry: bool, go_on: bool) -> bool:
+    """Does the running pass do what this call asks? Else the call must wait for it and then start its own."""
+    topics = _topic_fps(db, projects, name)
+    return job["dry"] == dry and not go_on and set(topics) == set(projects) and all(
+        (not definition or fp == fingerprint(definition)) and (hints is None or hints == had)
+        for _i, fp, had in topics.values())
+
+
+def _keep_task(db, task, job_id: int, projects: list[str], name: str, notes: list[str]) -> None:
+    """Store the handle of this call with its pass; drop the handles of passes that ended too long ago."""
+    entry = {"who": task.who, "at": datetime.now(timezone.utc).isoformat(), "projects": projects, "notes": notes,
+             "args": {**task.args, "project": ",".join(projects)},      # the projects it had, also after a new grant
+             "fps": {p: fp for p, (_i, fp, _h) in _topic_fps(db, projects, name).items()}}
+    db.execute("UPDATE doc_scan_jobs SET tasks = '{}' WHERE tasks <> '{}' AND finished_at < now() - %s * interval '1 second'",
+               (task.ttl,))
+    kept = db.execute("UPDATE doc_scan_jobs SET tasks = tasks || jsonb_build_object(%s::text, %s::jsonb) WHERE id = %s",
+                      (task.key, json.dumps(entry), job_id)).rowcount
+    task.made = kept == 1
+
+
+def task_state(db, key: str, cancel: bool = False) -> dict | None:
+    """What bin/mcp_tasks.py needs to know about the task with this key (the contract: bin/plugins.py)."""
+    _migrated(db)
+    r = db.execute("SELECT id, tasks -> %s FROM doc_scan_jobs WHERE jsonb_exists(tasks, %s)", (key, key)).fetchone()
+    if r is None:
+        return None
+    job_id, entry = r
+    if cancel:
+        db.execute("UPDATE doc_scan_jobs SET cancel = true WHERE id = %s AND status = 'running'", (job_id,))
+    job = job_row(db, job_id)
+    if job["status"] == "running" and _is_lost(job):
+        last_job(db, job["name"], job["scope"])        # marks it lost
+        job = job_row(db, job_id)
+    c = job["counts"] or {}
+    seen = f"{c.get('judged', 0) + c.get('failed', 0)} of {c.get('judge', 0)} documents judged"
+    status = {"running": "working", "cancelled": "cancelled"}.get(job["status"], "completed")
+    return {"status": status, "message": f"docs_scan {job['name']}: "
+            + (f"{job['phase']}, " if status == "working" else f"{job['status']}, ") + seen,
+            "created": datetime.fromisoformat(entry["at"]), "updated": job["finished_at"] or job["beat_at"],
+            "who": entry["who"], "projects": entry["projects"], "tool": "docs_scan", "args": entry["args"],
+            "record": {"job": job_id, "fps": entry["fps"], "notes": entry["notes"]}}
+
+
+def _task_result(db, record: dict, scope: Scope, name: str, note, show_no: bool, brief: bool) -> str:
+    """The answer of the call behind a finished task, from what its pass kept. Starts nothing."""
+    topics = _topic_fps(db, scope.projects, name)
+    job = job_row(db, record["job"])
+    if job is None or not topics:
+        raise ScanError(f"the verdicts of {name!r} are no longer kept: call docs_scan again")
+    notes = list(record["notes"])
+    if any(fp != record["fps"].get(p) for p, (_i, fp, _h) in topics.items()):
+        notes.append("the topic got a new definition after this task: the verdicts are those of the new one")
+    ids = {p: i for p, (i, _fp, _h) in topics.items()}
+    if job["dry"]:
+        return dry_answer(db, ids, scope, name, job, notes)
+    return result(db, ids, scope, name, note, job, notes, show_no, brief)
+
+
+def run(db, args: dict, core, projects: list[str], allowed, note, conn_key: tuple[str, str],
+        brief: bool = False) -> str:
     """The answer of docs_scan over these projects (the caller may see each of them)."""
     _migrated(db)
     name = slug(str(args.get("topic") or ""))
@@ -875,19 +986,42 @@ def run(db, args: dict, core, projects: list[str], allowed, note, conn_key: tupl
     dry = bool(args.get("dry_run"))
     if not projects:
         raise ScanError("no documents project in scope")
-    scope = Scope(core, projects, glob, allowed, all_docs)
+    scope = Scope(core, projects, glob, allowed, all_docs, str(args.get("glob") or args.get("path") or ""))
+    show_no = bool(args.get("show_no"))
+    seconds = float(args["wait"]) if isinstance(args.get("wait"), (int, float)) and 0 <= args["wait"] <= 1800 \
+        else wait_seconds()
+    task = core.task_call()
+    if task is not None and task.record:
+        return _task_result(db, task.record, scope, name, note, show_no, brief)
     job = last_job(db, name, scope.key)
     if job and job["status"] == "running":
         if args.get("cancel"):
             db.execute("UPDATE doc_scan_jobs SET cancel = true WHERE id = %s", (job["id"],))
             db.commit()
             return f"[docs_scan: pass {job['id']} of {name!r} is asked to stop; call again for what it judged]"
-        return progress(db, job, name)
+        if task is not None and _same_work(db, job, projects, name, definition,
+                                           hints if args.get("hints") is not None else None, dry,
+                                           bool(args.get("continue"))):
+            _keep_task(db, task, job["id"], projects, name, [])
+            return progress(job, name)
+        job = _wait(db, job["id"], name, scope.key, core, seconds)
+        if job["status"] == "running":
+            return progress(job, name)
+        # it ended while this call waited: go on, as a call made now would
     if args.get("cancel"):
         return f"[docs_scan: no pass of {name!r} is running]"
+    if not definition and set(_topic_fps(db, projects, name)) != set(projects):
+        definition = cards_cover.named(name, projects)
     ids, notes = topics_for(db, projects, name, definition, hints if args.get("hints") is not None else None)
     tids = list(ids.values())
     docs = scope.docs(db)
+    db.rollback()
+    if args.get("force"):
+        cards_cover.keep(db, ids, None, cards_cover.FORCED)
+    compared: list[str] = []
+    held, usage = cards_cover.decide(db, ids, name, docs, compared)
+    if held:
+        return result(db, ids, scope, name, note, None, compared, show_no, brief)
     marks = [sf or "" for (sf,) in db.execute("SELECT scope_fp FROM doc_topics WHERE id = ANY(%s)", (tids,)).fetchall()]
     real = db.execute("SELECT id FROM doc_scan_jobs WHERE name = %s AND scope = %s AND NOT dry ORDER BY id DESC "
                       "LIMIT 1", (name, scope.key)).fetchone()
@@ -903,7 +1037,7 @@ def run(db, args: dict, core, projects: list[str], allowed, note, conn_key: tupl
     db.rollback()
     if not (dry or last is None or changed or go_on or notes or _stale_count(db, tids)
             or (pending and last["status"] == "done")):
-        return result(db, ids, scope, name, note, last, notes, bool(args.get("show_no")))
+        return result(db, ids, scope, name, note, last, notes, show_no, brief)
     model = cards_build.model_from_env()
     if model is None and not dry:
         raise ScanError("no model: the owner sets KI_CARDS_CMD, or KI_CARDS_URL and KI_CARDS_MODEL "
@@ -918,20 +1052,23 @@ def run(db, args: dict, core, projects: list[str], allowed, note, conn_key: tupl
     except Exception:  # noqa: BLE001 — another call started the same pass a moment ago
         db.rollback()
         job = last_job(db, name, scope.key)
-        return progress(db, job, name) if job else "[docs_scan: a pass is starting; call again]"
+        return progress(job, name) if job else "[docs_scan: a pass is starting; call again]"
+    cards_cover.keep(db, ids, None)              # a topic with a pass is answered from its verdicts
+    if task is not None:
+        _keep_task(db, task, job_id, projects, name, notes)
     p = Pass(job_id, core, scope, ids, name, dry, model, emb, conn_key)
+    p.notes += compared
+    if usage:
+        p.spend(usage)                           # the comparison with the cards counts as a call of this pass
     t = threading.Thread(target=p.run, name=f"docs_scan-{job_id}", daemon=True)
     _THREADS[job_id] = t
     t.start()
-    t.join(float(args["wait"]) if isinstance(args.get("wait"), (int, float)) and 0 <= args["wait"] <= 60
-           else wait_seconds())
-    job = job_row(db, job_id)
-    db.rollback()
+    job = _wait(db, job_id, name, scope.key, core, seconds if task is None else 0)
     if job["status"] == "running":
-        return progress(db, job, name, notes)
+        return progress(job, name, notes)
     if job["dry"]:
         return dry_answer(db, ids, scope, name, job, notes)
-    return result(db, ids, scope, name, note, job, notes, bool(args.get("show_no")))
+    return result(db, ids, scope, name, note, job, notes, show_no, brief)
 
 
 def _stale_count(db, ids: list[int]) -> int:
@@ -955,12 +1092,23 @@ def _ago(sec) -> str:
     return f"{sec // 60}m{sec % 60:02d}s" if sec >= 60 else f"{sec}s"
 
 
-def progress(db, job: dict, name: str, notes: list[str] | None = None) -> str:
+def again_in(job: dict) -> int:
+    """Seconds until the pass is probably done, from its pace so far."""
+    c = job["counts"] or {}
+    done, all_ = c.get("judged", 0) + c.get("failed", 0), c.get("judge", 0)
+    if job["phase"] != "judge" or done < 5 or not all_:
+        return AGAIN_START
+    # the whole pass so far counts, its search too: rather a little late than one more call
+    return int(min(AGAIN[1], max(AGAIN[0], float(job["took"] or 0) / done * (all_ - done) + 5)))
+
+
+def progress(job: dict, name: str, notes: list[str] | None = None) -> str:
     c = job["counts"] or {}
     head = (f"[docs_scan: pass {job['id']} of {name!r} is running ({_ago(job['took'])}); phase {job['phase']}; "
             f"{c.get('judged', 0) + c.get('failed', 0)} of {c.get('judge', 0)} documents judged, "
             f"{c.get('candidates', 0)} candidates; tokens {c.get('tokens_in', 0):,} in, {c.get('tokens_out', 0):,} out. "
-            f"Call docs_scan again with the same topic for the progress, then the result; `cancel: true` stops it.]")
+            f"Do not poll: call docs_scan again with the same topic ONCE, in about {again_in(job)} seconds, and do "
+            f"other questions until then; `cancel: true` stops it.]")
     return "\n".join([head] + [f"note: {n}" for n in (notes or [])])
 
 
@@ -1011,10 +1159,11 @@ def dry_answer(db, ids, scope: Scope, name: str, job: dict, notes: list[str]) ->
 
 
 def result(db, ids: dict[str, int], scope: Scope, name: str, note, job: dict | None, notes: list[str],
-           show_no: bool = False) -> str:
+           show_no: bool = False, brief: bool = False) -> str:
     docs = scope.docs(db)
     topics = _topic_rows(db, ids)
-    rows = db.execute(
+    held = cards_cover.kept(db, ids)              # the index cards answer: no pass, no job
+    rows = cards_cover.card_rows(db, docs, *held) if held else db.execute(
         "SELECT t.doc_id, t.verdict, t.line, t.quote, t.verified, t.reason, t.error, t.legs, d.hash <> t.hash "
         "FROM doc_topic_docs t JOIN doc_documents d ON d.id = t.doc_id AND d.active WHERE t.topic_id = ANY(%s)",
         (list(ids.values()),)).fetchall()
@@ -1029,28 +1178,45 @@ def result(db, ids: dict[str, int], scope: Scope, name: str, note, job: dict | N
         by.setdefault(v, []).append(r)
     yes = sorted(by.get("yes", []), key=lambda r: (docs[r[0]]["coll"], docs[r[0]]["path"]))
     ver = sum(1 for r in yes if r[4])
-    unjudged = {k: by.get(k, []) for k in ("pending", "failed", "no_text", "over_cap", "changed")}
+    unjudged = {k: by.get(k, []) for k in ("pending", "failed", "no_text", "over_cap", "changed", "no_card", "cut")}
     n_un = sum(len(v) for v in unjudged.values())
     c = (job or {}).get("counts") or {}
     head = (f"[docs_scan: {len(yes)} documents say yes to {name!r} ({ver} with a quote found in the text, "
             f"{len(yes) - ver} unverified); {len(by.get('no', []))} no, {len(by.get('unsure', []))} unsure, "
-            f"{n_un} not judged; {len(docs)} documents in scope, "
-            f"{sum(len(v) for k, v in by.items() if k != 'over_cap')} were candidates; projects: {', '.join(scope.projects)}"
+            f"{n_un} not judged; {len(docs)} documents in scope"
+            + ("" if held else f", {sum(len(v) for k, v in by.items() if k != 'over_cap')} were candidates")
+            + f"; projects: {', '.join(scope.projects)}"
             + (f"; glob {scope.glob}" if scope.glob else "") + "]")
-    out = [head, LEAD]
-    if job:
+    import cards_query
+    out = [head, LEAD_BRIEF if brief else LEAD]
+    if held:
+        job = None
+        if not brief:
+            out[1] = cards_query.LEAD
+        out.insert(1, f"No pass was run: the index cards hold this topic as {'the value' if held[1] else 'check'} "
+                      f"`{cards_cover.label(*held)}` ({cards_cover.items(scope.projects).get(held, '')}) and this list "
+                      f"comes from them, the same as docs_filter {cards_cover.where(*held)}. If you mean something "
+                      "else, the same call with `force: true` runs a pass (minutes).")
+    if brief:
+        import doc_names
+        table = doc_names.names(scope.allowed)
+    if job and not (brief and job["status"] == "done"):
         state = {"done": "finished", "stopped": f"stopped: {job['stop_reason']}", "lost": f"lost: {job['error']}",
                  "failed": f"failed: {job['error']}", "cancelled": "cancelled"}.get(job["status"], job["status"])
         out.append(f"Last pass {job['id']}: {state}; {_ago(job['took'])}; {c.get('calls', 0)} model calls, tokens "
                    f"{c.get('tokens_in', 0):,} in, {c.get('tokens_out', 0):,} out"
                    + (" (estimated from characters)" if c.get("estimated") else "")
                    + (f"; candidates by search: {_leg_line(c.get('legs') or {})}" if c.get("legs") else ""))
-    out += _expansion_lines(topics)
+    if not brief:
+        out += _expansion_lines(topics)
     t = topics[0]
-    if t[5]:
-        out.append(f"Judged by: {t[5]}; tokens of this topic so far {sum(x[6] for x in topics):,} in, "
+    if t[5] and not brief:
+        out.append(f"{'Compared with the cards' if held else 'Judged'} by: {t[5]}; tokens of this topic so far {sum(x[6] for x in topics):,} in, "
                    f"{sum(x[7] for x in topics):,} out")
     out += [f"note: {x}" for x in notes + list(c.get("notes") or [])]
+
+    def shown(d: dict) -> str:
+        return table.short(d["coll"], d["path"]) if brief else d["uri"]
 
     def line_of(r) -> list[str]:
         d = docs[r[0]]
@@ -1059,26 +1225,30 @@ def result(db, ids: dict[str, int], scope: Scope, name: str, note, job: dict | N
         where = f"line {r[2]}:" if r[2] else ""
         if note:
             note(d["coll"], d["path"], [r[2]] if r[2] else [])
+        if brief:
+            text = f': "{cards_query.cut(r[3])}"' if r[3] else ""
+            return [f"{shown(d)}: {cards_query.verdict(r[4], r[2])}{text}"]
         return [f"{d['uri']}  {d['title']}", f"   {where}{q}{flag}" + (f"  ({r[5]})" if r[5] else "")]
 
     if yes:
         out.append(f"\nYes ({len(yes)}):")
         for k, r in enumerate(yes[:LIST_MAX], 1):
-            a, b = line_of(r)
-            out += [f"{k}. {a}", b]
+            a, *b = line_of(r)
+            out += [f"{k}. {a}", *b]
         if len(yes) > LIST_MAX:
             out.append(f"... and {len(yes) - LIST_MAX} more (narrow with `path`)")
     uns = sorted(by.get("unsure", []), key=lambda r: docs[r[0]]["path"])
     if uns:
         out.append(f"\nUnsure ({len(uns)}): read these yourself")
         for r in uns[:LIST_MAX]:
-            a, b = line_of(r)
-            out += [f"- {a}", b]
+            a, *b = line_of(r)
+            out += [f"- {a}", *b]
     if n_un:
         out.append(f"\nNot judged ({n_un}): the list above may miss these")
         why = {"pending": "not reached (a limit stopped the pass)", "failed": "the model call failed",
                "no_text": "no text on this server", "over_cap": "past KI_SCAN_MAX_CANDIDATES (weaker matches)",
-               "changed": "changed since it was judged"}
+               "changed": "changed since it was judged", "no_card": "no index card of the present schema",
+               "cut": "no such provision in the part of it the card was made from"}
         for k, rs in unjudged.items():
             if not rs:
                 continue
@@ -1087,22 +1257,25 @@ def result(db, ids: dict[str, int], scope: Scope, name: str, note, job: dict | N
                 d = docs[r[0]]
                 if note:
                     note(d["coll"], d["path"], [])
-                out.append(f"  {d['uri']}" + (f"  ({r[6][:120]})" if k == "failed" and r[6] else ""))
+                out.append(f"  {shown(d)}" + (f"  ({r[6][:120]})" if k in ("failed", "no_card", "cut") and r[6] else ""))
             if len(rs) > LIST_MAX:
                 out.append(f"  ... and {len(rs) - LIST_MAX} more")
         if unjudged["pending"] or unjudged["failed"] or unjudged["no_text"]:
             out.append("To go on: the same call with `continue: true` (a new pass judges only what is left).")
-        if unjudged["changed"]:
+        if held:
+            out.append("Read these yourself, or search in them; the next build makes the missing cards.")
+        elif unjudged["changed"]:
             out.append("A changed document is judged again by the next call.")
     no = sorted(by.get("no", []), key=lambda r: (docs[r[0]]["coll"], docs[r[0]]["path"]))
-    out.append(f"\nNo: {len(no)} candidates judged no" + (" (listed below)" if no and show_no
-                                                          else " (`show_no: true` lists them)" if no else ""))
+    what = "documents whose card names no such provision" if held else "candidates judged no"
+    out.append(f"\nNo: {len(no)} {what}" + (" (listed below)" if no and show_no
+                                            else " (`show_no: true` lists them)" if no else ""))
     if show_no:
         for r in no[:LIST_MAX]:
             d = docs[r[0]]
             if note:
                 note(d["coll"], d["path"], [])
-            out.append(f"  {d['uri']}" + (f"  ({r[5]})" if r[5] else ""))
+            out.append(f"  {shown(d)}" + (f"  ({r[5]})" if r[5] and not brief else ""))
     if not yes and not uns:
         out.append("(no document says yes)")
     return "\n".join(out)

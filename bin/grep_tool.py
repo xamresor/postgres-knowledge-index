@@ -18,6 +18,7 @@ called, but is not listed next to this tool. A shell line (`grep … | sort`) is
 """
 from __future__ import annotations
 
+import itertools
 import re
 
 MODES = ("content", "files", "count")
@@ -28,6 +29,9 @@ ALIASES = {"-i": "ignore_case", "case_insensitive": "ignore_case", "-C": "contex
            "max_results": "limit", "output_mode": "mode", "include": "glob"}
 MODE_ALIASES = {"files_with_matches": "files", "lines": "content"}
 _ROW = re.compile(r"^([A-Za-z0-9][\w.-]*):([^:\n]+):(\d+):(.*)$")
+# the short form of the code part: `project:path`, then `  12: match`, `  11- line`, `  --`
+_GROUP_HEAD, _GROUP_ROW = re.compile(r"[A-Za-z0-9][\w.-]*:[^\s:].*$"), re.compile(r"  (?:\d+[:-] |--\n)")
+_BRIEF_COUNT = re.compile(r"(?m) \(\d+\)$")
 _COUNT_ROW = re.compile(r"^([A-Za-z0-9][\w.-]*:[^\n]+):(\d+)$")
 _KEY_BEGIN, _KEY_END = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY"), re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY")
 
@@ -47,6 +51,12 @@ TOOL = {
         "ignore_case": {"type": "boolean"},
         "glob": {"type": "string", "description": "only files matching this, e.g. '*.php' or 'contracts/**'"},
         "path": {"type": "string", "description": "only this folder (same as glob '<folder>/**')"},
+        "docs": {"type": "array", "items": {"type": "string"},
+                 "description": "check these documents only (names as answers print them, up to 200): one line for "
+                                "each, the matching line with its number or 'no match'. Cheaper than a docs_get per "
+                                "document"},
+        "detail": {"type": "boolean", "description": "true = the full form, false = the short one: short document names, "
+                                                       "code lines under the name of their file"},
         "limit": {"type": "integer", "description": "code: lines or files returned (default 50, max 500); "
                                                     "documents: lines shown per document (default 5, max 100)"},
         "project": {"type": "string", "description": "limit to these project(s): a name, several "
@@ -91,9 +101,54 @@ def windows(rows: list[str], numbers: list[int], around: int) -> list[tuple[int,
     return [(k, k in hits, "[a line of a private key]" if k in hidden else rows[k - 1].strip("\r")) for k in want]
 
 
-def with_context(lines: list[str], around: int, read) -> tuple[list[str], dict[str, int]]:
+def _finder(pattern: str, ignore_case: bool):
+    """text -> where the longest plain word of the pattern stands in it, None when there is none: only the window
+    of a cut line depends on it. (Python does not run the caller's pattern: it could take minutes on one line.)"""
+    found = re.findall(r"\w{2,}", re.sub(r"\\.", " ", pattern))
+    literals = sorted({w.lower() if ignore_case else w for w in found}, key=lambda w: (-len(w), w))
+
+    def at(text: str) -> int | None:
+        text = text.lower() if ignore_case else text
+        return next((k for w in literals if (k := text.find(w)) >= 0), None)
+    return at
+
+
+def cutter(pattern: str, ignore_case: bool, chars: int):
+    """text -> at most `chars` characters of it around the match, as the documents part cuts its lines."""
+    import docs_grep  # noqa: PLC0415
+    at = _finder(pattern, ignore_case)
+    return lambda text: text if len(text) <= chars else docs_grep._snippet(text, at(text), chars)
+
+
+def grouped(lines: list[str], cut) -> list[str]:
+    """code_grep's rows in the short form: `project:path` once, then `  12: match` for each line. A file with one
+    line keeps its row `project:path:12: match`, which is shorter. `cut(text)` shortens a long line."""
+    out: list[str] = []
+    rows = [(m.group(1) + ":" + m.group(2), m.group(3), cut(m.group(4).strip())) if (m := _ROW.match(ln)) else (None, "", ln)
+            for ln in lines]
+    for name, same in itertools.groupby(rows, key=lambda r: r[0]):
+        found = list(same)
+        if name is None:
+            out += [text for _name, _n, text in found]
+        elif len(found) == 1:
+            out.append(f"{name}:{found[0][1]}: {found[0][2]}")
+        else:
+            out += [name, *(f"  {n}: {text}" for _name, n, text in found)]
+    return out
+
+
+def header_above(page: str, rest: str, longest: int) -> str:
+    """The `project:path` line the first rows of a page belong to, when the short form was cut inside a file."""
+    if not _GROUP_ROW.match(rest):
+        return ""
+    head = next((ln for ln in reversed(page.split("\n")) if not ln.startswith("  ")), "")
+    return head + "\n" if _GROUP_HEAD.match(head) and len(head) < longest else ""
+
+
+def with_context(lines: list[str], around: int, read, cut=None) -> tuple[list[str], dict[str, int]]:
     """code_grep's rows with the lines around them, as grep -C prints them: `project:path:12: match`,
     `project:path-11- line`, `--` between two places. `read(project, path)` -> the file's lines or None.
+    `cut`: the short form, the file's name once and long lines cut by it (see `grouped`).
     -> (rows, file -> lines added, for the quota)."""
     groups: list[tuple[str, str, dict[int, str]]] = []
     other: list[str] = []
@@ -112,9 +167,20 @@ def with_context(lines: list[str], around: int, read) -> tuple[list[str], dict[s
         name = f"{proj}:{path}"
         rows = read(proj, path)
         if rows is None:
-            out += (["--"] if out else []) + [f"{name}:{n}: {t}" for n, t in hits.items()]
+            flat = [f"{name}:{n}: {t}" for n, t in hits.items()]
+            out += grouped(flat, cut) if cut else (["--"] if out else []) + flat
             continue
         last = None
+        if cut:
+            out.append(name)
+            for n, hit, text in windows(rows, list(hits), around):
+                if last is not None and n > last + 1:
+                    out.append("  --")
+                last = n
+                out.append(f"  {n}: {cut(hits[n])}" if hit else f"  {n}- {cut(text.expandtabs(4)[:300].rstrip())}")
+                if not hit:
+                    added[name] = added.get(name, 0) + 1
+            continue
         for n, hit, text in windows(rows, list(hits), around):
             if out and (last is None or n > last + 1):
                 out.append("--")
@@ -127,8 +193,10 @@ def with_context(lines: list[str], around: int, read) -> tuple[list[str], dict[s
     return out + other, added
 
 
-def _code(core, args: dict, allowed, mode: str, around: int) -> tuple[str, list[str], str]:
-    """-> (the `[projects: …]` line, rows, the words for the summary)."""
+def _code(core, args: dict, allowed, mode: str, around: int, cut=None,
+          raw: list[str] | None = None) -> tuple[str, list[str], str]:
+    """-> (the `[projects: …]` line, rows, the words for the summary). `cut`: the short form (`grouped`);
+    `raw` then gets the rows as code_grep wrote them, for the list of sources."""
     import code_guard  # noqa: PLC0415
     sub = {k: args[k] for k in ("pattern", "glob", "path", "ignore_case", "limit", "project") if args.get(k) is not None}
     out = core._code_grep_guarded(sub, allowed, count=mode != "content")
@@ -140,9 +208,15 @@ def _code(core, args: dict, allowed, mode: str, around: int) -> tuple[str, list[
     if mode == "content":
         n = sum(1 for r in rows if _ROW.match(r))
         files = len({m.group(1, 2) for r in rows if (m := _ROW.match(r))})
+        if cut:
+            raw.append(body)
+            rows = core.clean_answer(body).split("\n")      # a secret is found by its whole text: before a line is cut
         if around:
-            rows, added = with_context(rows, around, lambda p, f: core._code_lines(p, f, allowed))
+            clean = (lambda text: cut(core.clean_answer(text))) if cut else None
+            rows, added = with_context(rows, around, lambda p, f: core._code_lines(p, f, allowed), clean)
             code_guard.charge(added)
+        elif cut:
+            rows = grouped(rows, cut)
         what = f"code: {n} line{'s' if n != 1 else ''} in {files} file{'s' if files != 1 else ''}"
         unit = "lines"
     else:
@@ -160,6 +234,11 @@ def _code(core, args: dict, allowed, mode: str, around: int) -> tuple[str, list[
 def run(core, args: dict, allowed) -> str:
     """The answer of the tool. `core` is ki_core."""
     mode, where = args.get("mode") or "content", args.get("where") or "all"
+    listed = args.get("docs") is not None       # a check of listed documents: one line for each, in every mode
+    if listed:
+        if where == "code":
+            raise core.ToolError("grep: 'docs' lists documents: it goes with documents only (where: docs)")
+        where = "docs"
     around = max(0, min(int(args.get("context") or 0), CONTEXT_MAX)) if mode == "content" else 0
     code_on, docs_on = core.tool_on("code_grep"), core.tool_on("docs_grep")
     import surface  # noqa: PLC0415
@@ -171,9 +250,14 @@ def run(core, args: dict, allowed) -> str:
     if where == "docs" and not docs_on:
         raise core.ToolError("grep: the search over documents is off here (KI_DOCS_GREP)")
     head, parts, facts = "", [], []
+    cut, raw = None, []
+    scope = sorted(core.PROJECTS) if names is None else sorted(names)
+    if core.docs_brief(args, scope):
+        import docs_grep  # noqa: PLC0415
+        cut = cutter(str(args.get("pattern") or ""), bool(args.get("ignore_case")), docs_grep.line_chars(scope))
     if where != "docs" and code_on and has_code:
         try:
-            head, rows, what = _code(core, args, allowed, mode, around)
+            head, rows, what = _code(core, args, allowed, mode, around, cut, raw)
         except core.ToolError as e:
             if where == "code" or "bad pattern" in str(e):
                 raise core.ToolError(str(e).replace("code_grep: ", "grep: ", 1)) from None
@@ -184,8 +268,11 @@ def run(core, args: dict, allowed) -> str:
     elif where == "all" and has_code:
         facts.append("code: not searched (no code text on this server for you)")
     if where != "code" and docs_on:
-        sub = {k: args[k] for k in ("pattern", "glob", "path", "ignore_case", "project") if args.get(k) is not None}
-        if mode == "content":
+        sub = {k: args[k] for k in ("pattern", "glob", "path", "ignore_case", "project", "docs", "detail")
+               if args.get(k) is not None}
+        if listed:
+            sub.update({"limit": min(args["limit"], 100)} if args.get("limit") else {})
+        elif mode == "content":
             sub.update(lines=True, context=around, **({"limit": min(args["limit"], 100)} if args.get("limit") else {}))
         try:
             out = core.docs_grep(sub, allowed)
@@ -196,12 +283,19 @@ def run(core, args: dict, allowed) -> str:
         if body.startswith("[docs_grep: "):
             total, _, body = body.partition("\n")
             facts.append(total.removeprefix("[docs_grep: ").rstrip("]"))
-            if mode == "files":
-                body = re.sub(r"(?m)^(qmd://\S+)  \d+ lines?  ", r"\1  ", body)
+            if mode == "files" and not listed:
+                rows, gap, unread = body.partition("\n\nNot searchable (")
+                if "one line per document: name (matching lines)" in facts[-1]:      # the brief form
+                    facts[-1] = facts[-1].replace(": name (matching lines)", "")
+                    rows = _BRIEF_COUNT.sub("", rows)
+                else:
+                    rows = re.sub(r"(?m)^(qmd://\S+)  \d+ lines?  ", r"\1  ", rows)
+                body = rows + gap + unread
         else:
             facts.append("documents: not searched")
         if body.strip():
             parts.append(("docs", body.strip("\n")))
+    core._note_grep("\n".join(raw))      # the short rows do not name the file again
     head = head or f"[projects: {_label}]"
     text = parts[0][1] if len(parts) == 1 else "\n\n".join(f"=== {name} ===\n{body}" for name, body in parts)
     return f"{head}\n\n[grep: {'; '.join(facts) or 'nothing to search here'}]\n{text}".rstrip("\n")

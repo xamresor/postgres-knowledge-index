@@ -94,6 +94,12 @@ class DistinctivenessTest(unittest.TestCase):
         for label in ("BookingService", "commissionFor()", "Ns::Cls"):
             self.assertTrue(markdown._is_distinctive(label), label)
 
+    def test_a_name_with_other_letters_qualifies_by_the_same_rule(self):
+        for label in ("CenrādisServiss", "ĒkaModelis", "ÜberweisungDienst", "ЗаказСервис"):
+            self.assertTrue(markdown._is_distinctive(label), label)
+        for label in ("Cenrādis", "Überweisung", "ЗАКАЗЫ", "Заказы", "CENRĀDIS"):       # one word: too common
+            self.assertFalse(markdown._is_distinctive(label), label)
+
     def test_short_or_common_words_do_not(self):
         """`User` in a doc would otherwise link to every User in every repo — worse than no edge."""
         for label in ("User", "app", "index.php", "get"):
@@ -120,6 +126,16 @@ class MarkdownEnrichTest(unittest.TestCase):
 
     def run_enrich(self, graph: dict) -> tuple[int, int]:
         return markdown.enrich(graph, [("api", str(self.docs))])
+
+    def test_a_mention_with_other_letters_is_linked_as_it_is_spelled(self):
+        self.write("a.md", "Raksta `CenrādisServiss`, sk. ЗаказСервис.\n")
+        self.write("b.md", "Raksta Cenra\u0304disServiss.\n")               # the accent as a character of its own
+        self.write("c.md", "CenradisServiss, cenrādisserviss, CenrādisServissX\n")     # other names: no link
+        g = graph_with("CenrādisServiss", "ЗаказСервис")
+        self.run_enrich(g)
+        got = sorted((e["source"].split("::")[-1], e["target"].split("::")[-1]) for e in g["links"]
+                     if e["relation"] == "documents")
+        self.assertEqual(got, [("a.md", "CenrādisServiss"), ("a.md", "ЗаказСервис"), ("b.md", "CenrādisServiss")])
 
     def test_each_markdown_file_becomes_a_doc_node(self):
         self.write("auth.md", "# Auth\n")

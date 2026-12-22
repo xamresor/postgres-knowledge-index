@@ -157,6 +157,43 @@ class Mixed(Instance):
         self.assertIn("graph_affected", text)
         self.assertNotIn("Laravel", text)
 
+    def test_the_cheap_path_of_the_documents(self):
+        with mock.patch.dict(os.environ, {"KI_DOCS_INSTRUCTIONS": "standard"}):
+            before = ki_core.instructions()
+        self.assertTrue(before.endswith(" Read a document from a search hit with docs_get."))
+        with mock.patch.dict(os.environ, {"KI_DOCS_INSTRUCTIONS": "cheap"}):
+            text = ki_core.instructions()
+            with mock.patch.dict(os.environ, {"KI_DOCS_BRIEF": "on"}):
+                brief = ki_core.instructions()
+            with mock.patch.dict(os.environ, {"KI_GREP": "off"}):
+                old = ki_core.instructions()
+            self.assertEqual(ki_core.instructions(["shop-api"]), self.standard(["shop-api"]))     # code only
+        cut = len(before) - len(" Read a document from a search hit with docs_get.")
+        self.assertEqual(text[:cut], before[:cut])
+        said = text[cut:]
+        self.assertLess(said.index("grep"), said.index("docs_get"))
+        self.assertIn("name:line", said)
+        self.assertIn("detail: false", said)
+        self.assertNotIn("detail: false", brief)
+        self.assertIn("docs_grep", old[cut - 200:])
+        self.assertLess(len(brief) - len(before), 50)       # paid in every session
+        self.assertLess(len(text) - len(before), 70)
+
+    def standard(self, projects):
+        with mock.patch.dict(os.environ, {"KI_DOCS_INSTRUCTIONS": ""}):
+            return ki_core.instructions(projects)
+
+    def test_the_cheap_path_names_the_cards_first(self):
+        class Cards:
+            CHEAP = {"docs_filter": "x"}
+            CONTENT = {"docs_filter": (frozenset({"docs"}), "")}
+        with mock.patch.dict(os.environ, {"KI_DOCS_INSTRUCTIONS": "cheap"}), \
+                mock.patch.object(ki_core, "PLUGIN_TOOLS", {"docs_filter": Cards}), \
+                mock.patch.object(ki_core, "tools", lambda projects=None: [{"name": n} for n in (
+                    "search", "docs_get", "grep", "docs_filter")]):
+            said = ki_core.instructions().rsplit("on it. ", 1)[-1]
+        self.assertLess(said.index("docs_filter"), said.index("grep"))
+
     def test_a_docs_only_caller_on_a_mixed_server(self):
         # the shared server: one user may see only the handbook
         names = set(self.names(["handbook"]))

@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import sys
+import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -42,7 +43,7 @@ SKIP_LABELS = {"__construct", "handle", "boot", "register", "rules", "authorize"
 
 
 def _slug(text: str) -> str:
-    return re.sub(r"[^A-Za-z0-9]+", "-", text).strip("-").lower() or "domain"
+    return re.sub(r"[\W_]+", "-", unicodedata.normalize("NFC", text)).strip("-").lower() or "domain"
 
 
 def _short(action: str) -> tuple[str, str]:
@@ -167,8 +168,7 @@ def pages(g: dict) -> dict[str, list[tuple[str, str]]]:
         home = projects.most_common(1)[0][0]
         label = _dom_label(g, d)
         title = label.split(":", 1)[-1] if ":" in label else label
-        words = collections.Counter(w.lower() for n in ms for part in re.split(r"[^A-Za-z0-9]+", n["label"])
-                                    for w in code_search._CAMEL.findall(part)
+        words = collections.Counter(w.lower() for n in ms for w in code_search.pieces(n["label"])
                                     if len(w) >= 3 and w.lower() not in code_search.STOP | NOISE)
         folders = collections.Counter(os.path.dirname(n["src"]) for n in ms)
         lines = [f"# {title}: map of the code ({', '.join(p for p, _ in projects.most_common())})", "",

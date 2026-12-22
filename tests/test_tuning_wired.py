@@ -187,6 +187,20 @@ class PerProject(Home):
         self.assertEqual(len(a), 1)
         self.assertGreater(len(b), 1)
 
+    def test_a_call_over_all_projects_takes_what_they_agree_on(self):
+        """2026-12-22: the profile of the only project was ignored by a search that named no project."""
+        every = mock.patch.multiple(ki_core, DOC_PROJECTS={"a", "b"}, PROJECTS={"a": [], "b": [], "code": []})
+        self.two('docs_brief = "on"', 'docs_brief = "on"')
+        with every:
+            self.assertEqual(ki_core._projects({"project": "all"}), ["a", "b"])       # `code` has no documents
+            self.assertTrue(ki_core.docs_brief({}, ki_core._projects({"project": "all"})))
+            self.assertTrue(ki_core.docs_brief_listed())
+            self.assertEqual(ki_core._projects({"scope": "other"}), [])              # not a project: server value
+        self.two('docs_brief = "on"', 'docs_brief = "off"')
+        with every:
+            self.assertFalse(ki_core.docs_brief({}, ki_core._projects({"project": "all"})))
+            self.assertFalse(ki_core.docs_brief_listed())
+
     def test_docs_number_terms_at_build_and_at_query(self):
         self.two('docs_number_terms = "on"', 'docs_number_terms = "off"')
         terms = {c: {r[0] for r in self._terms(c)} for c in ("ki-a", "ki-b")}

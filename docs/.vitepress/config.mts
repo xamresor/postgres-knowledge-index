@@ -156,6 +156,7 @@ export default defineConfig({
         { text: 'Questions people ask', link: '/faq' },
         { text: 'Tools and add-ons', link: '/tools' },
         { text: 'Provenance contract', link: '/provenance-contract' },
+        { text: 'Measured: tokens and price', link: '/benchmark' },
         { text: 'Licenses and add-ons', link: '/licenses' },
         { text: 'Data dictionary', link: '/data-dictionary' },
         { text: 'Triage: errors and tickets', link: '/triage' },

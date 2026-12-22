@@ -130,6 +130,30 @@ class FreshCheckout(unittest.TestCase):
         self.assertEqual(self.run_all.fatal_never(never, fresh=False), never)
         self.assertEqual(self.run_all.fatal_never(never, fresh=True), [("d", "no ripgrep found")])
 
+    def test_ci_has_the_programs_whose_tests_skip_without_them(self):
+        """2026-12-22: the .doc parser was only ever tested with a stand-in for catdoc."""
+        self.assertEqual(len(self.run_all.fatal_never([("t", "no catdoc found")], fresh=True)), 1)
+        with open(os.path.join(HERE, "..", ".github", "workflows", "tests.yml"), encoding="utf-8") as f:
+            self.assertRegex(f.read(), r"apt-get install .*\bcatdoc\b")
+
+
+class SecondZone(unittest.TestCase):
+    """2026-12-22: a release had a test that fails only in UTC. CI runs in UTC, a laptop does not."""
+
+    def setUp(self):
+        sys.path.insert(0, HERE)
+        import run_all
+        self.run_all = run_all
+
+    def test_the_modules_with_git_dates_run_in_utc_too(self):
+        found = self.run_all.zone_modules()
+        for name in ("test_provenance_contract.py", "test_provenance.py", "test_extract.py"):
+            self.assertIn(name, found["file"])
+        self.assertIn("test_pg_privacy.py", found["postgres"])
+        for name in self.run_all.ZONE_SLOW:
+            self.assertTrue(os.path.exists(os.path.join(HERE, name)), name)
+            self.assertNotIn(name, found["file"] + found["postgres"])
+
 
 if __name__ == "__main__":
     unittest.main()

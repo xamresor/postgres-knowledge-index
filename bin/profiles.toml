@@ -8,9 +8,9 @@
 #
 # Rule: a value is here only with a measurement behind it, named in the comment next to it. Profiles are
 # language-neutral: the OCR language of a scan archive goes into the project's own settings (docs/tuning.md,
-# "Recipes"). Today every value below equals the built-in default: it pins the measured choice, so a
-# server-wide env variable does not move it for this kind of content. No measurement supports a value that
-# differs from the default yet.
+# "Recipes"). Most values below equal the built-in default: they pin the measured choice, so a
+# server-wide env variable does not move it for this kind of content. Where a value differs from the
+# default, the comment next to it names the measurement.
 
 [profile.default]
 description = "Mixed content, questions about one fact: the built-in defaults."
@@ -28,6 +28,16 @@ description = "Long documents of one form (contracts), questions that ask for ev
 docs_lex_split = "on"
 # the default, written out: docs_grep and the hits read the extracted text of PDF and office files.
 extract = "1"
+# measured 2026-12-22, 510 English contracts, an agent that has only KI, 37 questions in one session, 3 runs:
+# short answers with these sizes (and the cheapest-path instructions, the `docs` check and `batch`) took the
+# agent's new tokens from 461k to 174k a run, with all 29 point questions right and the mean F1 of 8 lists at
+# 0.81 against 0.83; on a held-out set 205k against 426k, F1 0.68 against 0.68. Lists the card schema does
+# not name lost recall on the first set (0.61 -> 0.46): the agent checks a pass less.
+docs_brief = "on"
+docs_grep_line_chars = "160"
+docs_read_lines = "15"
+docs_part_chars = "1500"
+docs_whole_chars = "4000"
 
 [profile.legal]
 description = "Laws and court decisions: long texts with headings, questions about one exact fact."

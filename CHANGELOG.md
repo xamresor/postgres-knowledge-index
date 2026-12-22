@@ -14,6 +14,56 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+## [0.23.0] — 2026-12-22
+
+An agent run over documents costs about a third of what it did, and `.xls` files are read correctly.
+
+### Added
+- **Short answers for documents** (`KI_DOCS_BRIEF`, or `detail` per call): a document is named by its file
+  name, a hit is one line, a card value or a pass verdict says `verified at line N`. In `grep` the code lines
+  stand under one `project:path` header. The profile `contracts` switches it on, with smaller reads.
+- **Many documents in one call**: `docs` on `grep`, `docs_grep` and `docs_filter` answers one line per listed
+  document (`KI_DOCS_CHECK`, default on).
+- **Instructions that put the cheapest path first** (`KI_DOCS_INSTRUCTIONS`, default `cheap`; `standard`
+  restores the text of 0.22).
+- **`docs_scan` as an MCP task** (extension `io.modelcontextprotocol/tasks`, 2026-07-28) for clients that
+  declare it, over stdio and HTTP (`KI_MCP_TASKS`). `KI_SCAN_WAIT` goes up to 1800 seconds; over stdio the
+  server sends progress while a call waits; `ki-http` can stream it (`KI_HTTP_PROGRESS`, default off: not yet
+  tried with a real client or proxy).
+- **Measured** (2026-12-22, 510 contracts, 37 questions in one agent session, the profile `contracts` with
+  `KI_SCAN_WAIT=600` and `batch`, 3 runs, one agent model for all rows): the agent's new tokens 461k -> 174k a
+  session, 29 of 29 point questions, mean F1 of 8 lists 0.81 against 0.83. Plain grep on the same model: 294k
+  and 0.85; SQL over model-written cards: 263k and 0.87 (one or two runs each). On a held-out set: 205k
+  against 426k, F1 0.68 against 0.68. **Not reached:** a session takes 12 to 24 minutes against 5, the passes
+  still cost 2.8 to 6.9 M tokens of the small model a session, and lists the card schema does not name lost
+  recall on the first set (0.61 -> 0.46). The page [Measured](docs/benchmark.md) has the tables, the prices
+  and the calls by tool.
+
+### Changed
+- **`docs_scan` answers a topic the index cards already hold from the cards**, without a pass, also under
+  another name. One small model call compares a new topic with the card schema; the decision is kept.
+  `force: true` runs the pass. `KI_SCAN_CARDS=off` restores the old behaviour. On 21 recorded topics the small
+  model mapped 4 to a card check, all correctly, and sent 17 to a pass, 6 of them topics a check covers in part.
+  One control session on the held-out questions: 3 topics went to a pass where 6 did, 3.1 M tokens of the small
+  model where 6.9 M were spent, 17 minutes against 24; F1 0.64 against 0.67-0.69 (one session).
+- A document can be named by its file name; an ambiguous name lists its candidates. A glob that matches
+  nothing is tried as a document name. A second `docs_scan` call joins the running pass and says when to call
+  again.
+- Only `.doc` needs `catdoc` now.
+- `make test-all` also runs the tests that touch dates, git or time zones with `TZ=UTC` (about 2.5 minutes).
+
+### Fixed
+- **`.xls` files lost letters such as `ā` and the cells after them, and could put garbage into the index**
+  (0.22.2): `xls2csv` fails on such letters. KI reads `.xls` itself now, with sheet names and Excel's row
+  numbers, and needs no program for it. The next build reads these files again. Output of `catdoc` that is not
+  text is refused.
+- **A `docs_scan` pass with short answers on lost its text-search candidates** (never released).
+- **Code search, triage, the data dictionary and doc-to-code links read names with accents and other scripts
+  whole** (`cenradis` finds `Cenrādis`; `CenrādisServiss`, `ЗаказСервис`). No rebuild is needed for search;
+  new doc-to-code links appear at the next build.
+- The Section line of a hit names the section of the lines shown. A long stdio call no longer blocks other
+  calls. A long header line of an extracted document no longer matches a pattern.
+
 ## [0.22.2] — 2026-12-22
 
 ### Added

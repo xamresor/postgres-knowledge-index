@@ -251,6 +251,48 @@ class Cards(PgCase):
         out = self.tool({"where": {"check": "source_code_escrow"}})
         self.assertIn("ki-other/alpha-secret.md", out)               # a full caller sees both
 
+    def test_the_brief_form_is_one_line_a_document(self):
+        self.build()
+        where = {"all": [{"field": "governing_law", "op": "contains", "value": "england"}, {"check": "source_code_escrow"}]}
+        out = self.tool({"where": where, "project": "acme", "detail": False})
+        self.assertIn("no second read is needed", out)
+        self.assertIn('\n1. alpha: governing_law = England and Wales (verified at line 7: "governed by the laws of England '
+                      'and Wales"); source_code_escrow (verified at line 9: "', out)
+        self.assertNotIn("qmd://", out)
+        self.assertNotIn("Alpha License Agreement", out)
+        with mock.patch.dict(os.environ, {"KI_DOCS_BRIEF": "on"}):
+            self.assertEqual(self.tool({"where": where, "project": "acme"}), out)
+            self.assertIn("1. qmd://ki-acme/alpha.md", self.tool({"where": where, "project": "acme", "detail": True}))
+        out = self.tool({"where": {"check": "audit_rights"}, "project": "acme", "detail": False})
+        self.assertRegex(out, r"1\. \w+: audit_rights \(unverified")
+
+    def test_a_card_of_an_older_text_is_never_verified(self):
+        self.build()
+        self.write("acme", "alpha.md", ALPHA + "\nA new last line.\n")
+        self.sync()
+        out = self.tool({"where": {"check": "source_code_escrow"}, "project": "acme", "detail": False})
+        self.assertIn("source_code_escrow (unverified: the document changed since", out)
+
+    def test_listed_documents_get_their_values(self):
+        self.build()
+        out = self.tool({"docs": ["alpha", "beta.md", "broken", "nowhere"], "show": ["governing_law"], "detail": False})
+        self.assertIn("1. alpha: governing_law = England and Wales (verified at line 7", out)
+        self.assertIn("2. beta: governing_law = Delaware (verified", out)
+        self.assertIn("without a card in these projects (1): broken", out)
+        self.assertIn("'nowhere': no document of this name", out)
+        out = self.tool({"docs": ["alpha", "beta"], "where": {"field": "governing_law", "value": "Delaware"}})
+        self.assertIn("1 documents match", out)
+        self.assertIn("Asked and not matching (1): alpha", out)
+        out = self.tool({"docs": ["alpha-secret"]}, allowed={"acme"})
+        self.assertIn("'alpha-secret': no document of this name", out)
+
+    def test_a_long_quote_keeps_its_value(self):
+        import cards_query
+        text = "words " * 40 + "the laws of England and Wales apply " + "more " * 40
+        self.assertIn("England and Wales", cards_query.cut(text, keep="england and wales"))
+        self.assertLess(len(cards_query.cut(text, keep="england and wales")), 105)
+        self.assertEqual(cards_query.cut("short", keep="x"), "short")
+
     def test_the_answer_reports_its_documents_into_the_provenance(self):
         self.build()
 

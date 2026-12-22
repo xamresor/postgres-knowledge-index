@@ -15,7 +15,8 @@ The `documents` edge is where noise would come from, so it is deliberately sting
 * only **distinctive** labels are matched — at least 5 characters, and either CamelCase, or a method
   (`name()`), or containing a namespace separator. A doc mentioning "User" would otherwise attach
   itself to every `User` in every repo, which is worse than no edge at all.
-* matching is whole-word, case-sensitive (a class name is written the way it is spelled).
+* matching is whole-word, case-sensitive (a class name is written the way it is spelled), in any script;
+  accents count, unlike in search: `CenradisServiss` is another name than `CenrādisServiss`.
 * a label resolves inside the doc's own project first; a label of another project counts only when it
   is unique in the whole graph. A label that is ambiguous where it is looked up (defined more than
   once) is **skipped**, following the same rule as `dedupe.py`: when in doubt, do not invent a fact.
@@ -26,6 +27,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import code_search
 import graph as graph_io
 
 from . import DOCS, Language
@@ -47,7 +49,7 @@ MAX_DOC_BYTES = 2 * 1024 * 1024
 
 def _is_distinctive(label: str) -> bool:
     """A label worth linking on a bare mention: specific enough not to match half the corpus."""
-    return len(label) >= 5 and bool(DISTINCTIVE.match(label))
+    return len(label) >= 5 and bool(DISTINCTIVE.match(code_search.shaped(label)[1]))
 
 
 # The three label shapes _is_distinctive() admits are `CamelCase`, `name()` and `Class::member`.
@@ -108,6 +110,7 @@ def _doc_id(repo: str, rel: str) -> str:
 
 def _mention(label: str) -> str:
     """How a doc writes the symbol: graphify labels a method `.name()`, a doc writes `name()`."""
+    label = code_search.shaped(label)[0]
     return label[1:] if label.startswith(".") and label.endswith("()") else label
 
 
@@ -193,7 +196,7 @@ def enrich(graph: dict, roots: list[tuple[str, str]]) -> tuple[int, int]:
             # slowest build step by far (minutes on a ~12k-symbol graph). Same rule as before: the
             # label stands alone, not inside a longer word.
             mentions = 0
-            words = _words(text)
+            words = _words(code_search.shaped(text)[0])
             for label, nid in symbols.items():
                 if mentions >= MAX_MENTIONS_PER_DOC:
                     break

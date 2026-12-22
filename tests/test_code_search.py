@@ -4,6 +4,7 @@ people's words to code names, short answers. bin/code_search.py on a small graph
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import unittest
 
@@ -73,6 +74,53 @@ class Words(unittest.TestCase):
     def test_question_words_drop_stop_words_and_stem(self):
         self.assertEqual(cs.query_words("How are the certificates uploaded for a vehicle?"),
                          ["certificate", "upload", "vehicle"])
+
+
+class OtherLetters(unittest.TestCase):
+    """Letters outside ASCII are letters. Accents are folded, as the search over documents folds them, so a
+    question typed without them finds the name; the letters of other scripts stay as they are."""
+
+    def test_a_word_is_not_cut_at_a_letter_with_an_accent(self):
+        self.assertEqual(cs.words("cenrādis"), cs.words("cenradis"))
+        self.assertEqual(len(cs.words("cenrādis")), 1)
+        self.assertEqual(cs.words("Überweisung"), cs.words("ueberweisung uberweisung")[1:])
+        self.assertEqual(cs.words("naïve"), ["naive"])
+        self.assertEqual(cs.words("Łódź smørrebrød"), ["lodz", "smorrebrod"])      # as docs_grep folds them
+
+    def test_case_changes_split_in_every_script(self):
+        self.assertEqual(cs.words("CenrādisĒkaŽurnāls"), cs.words("CenradisEkaZurnals"))
+        self.assertEqual(cs.words("ЗаказСервис"), ["заказ", "сервис"])
+        self.assertEqual(cs.words("заказ_клиента-2.php"), ["заказ", "клиента", "php"])
+        self.assertEqual(cs.words("ÜBERWeisung"), cs.words("UBERWeisung"))
+
+    def test_an_accent_written_as_a_character_of_its_own(self):
+        self.assertEqual(cs.words("cenra\u0304dis"), cs.words("cenrādis"))        # a file name of macOS
+        self.assertEqual(cs.words("мои\u0306"), ["мой"])
+
+    def test_ascii_names_split_as_before(self):
+        for name in ("HTTPRequestParser2Go", "x_y-Zebra9", "getURLs", "A1B2", "___", ""):
+            old = [cs.stem(w.lower()) for part in re.split(r"[^A-Za-z0-9]+", name) for w in cs._CAMEL.findall(part)
+                   if len(w) >= 2 and not w.isdigit()]
+            self.assertEqual(cs.words(name), old, name)
+
+    def test_the_words_of_a_question_in_russian(self):
+        self.assertEqual(cs.query_words("как работает оплата заказа"), ["работает", "оплата", "заказа"])
+
+    def test_the_symbol_is_found_with_and_without_the_accents(self):
+        idx = cs.build_index(Index([node("a", "CenrādisController", "controller", "app/Cenrādis/CenrādisController.php"),
+                                    node("b", "RadisController", "controller", "app/Radis/RadisController.php"),
+                                    node("c", "Заказ", "class", "app/Заказ.php")]), 1)
+        for q in ("cenrādis", "cenradis", "CENRĀDIS"):
+            self.assertEqual([r["id"] for _, r in cs.rank(idx, q, None)], ["a"], q)
+        self.assertEqual([r["id"] for _, r in cs.rank(idx, "где заказ", None)], ["c"])
+
+    def test_a_document_names_the_symbol(self):
+        idx = cs.build_index(Index([node("a", "CenrādisServiss", "class", "app/CenrādisServiss.php"),
+                                    node("b", "ЗаказСервис", "class", "app/ЗаказСервис.php"),
+                                    node("c", ".cenu_grupa()", "method", "app/CenrādisServiss.php")]), 1)
+        for text, want in (("Raksta `CenrādisServiss`.", [0]), ("CenradisServiss.php", [0]), ("см. ЗаказСервис", [1]),
+                           ("CenrādisServiss::cenu_grupa", [0, 2]), ("cenrādis", [])):
+            self.assertEqual(sorted(cs.doc_seeds(idx, [text], None)), want, text)
 
 
 class Ranking(unittest.TestCase):

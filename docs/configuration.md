@@ -246,6 +246,10 @@ people who may read a repository on the host see its project in the KI ([the sha
 | `KI_DOCS_PART_CHARS` | `4000` (or `settings.json`) | A section, or lines read from `line` without `lines`, stop at this many characters and say where the rest goes on. `0` = no budget; else at least 500. Per project. |
 | `KI_DOCS_HIT_SECTION` | `on` (or `settings.json`) | `on`: each docs hit of `search` names its line and the section around it (about 60 characters per hit). Per project. |
 | `KI_GREP` | `on` | The tool `grep`: one exact text search over code and documents. `off` lists `docs_grep` instead. |
+| `KI_DOCS_BRIEF` | `off` | Short answers of the document tools and of the code lines of `grep` (see [tools](tools.md)); a call's `detail` overrides it. Per project; the profile `contracts` sets it. |
+| `KI_DOCS_CHECK` | `on` | The argument `docs` of `grep`, `docs_grep` and `docs_filter`: many documents checked in one call. |
+| `KI_DOCS_INSTRUCTIONS` | `cheap` | The server's instructions put the cheapest path first on a documents server and add one sentence on a server with code and documents. `standard` = the text of 0.22. |
+| `KI_DOCS_GREP_LINE_CHARS` | `300` | Characters of one matching line that `grep` and `docs_grep` show (60-2000). Per project. |
 | `KI_TABLE_ROWS` | `5000` | Rows per sheet of an Excel, CSV or TSV file that go into the document's text: found by exact words, no vectors. `0` = only sheet names, column names and the number of rows; set it when tables hold personal data. Changing it takes effect with the next build. |
 | `KI_DOCS_GREP` | `on` | `off` stops offering the tool `docs_grep`. |
 | `KI_DOCS_GREP_TIMEOUT` | `20` | Seconds one `docs_grep` call may take (1-600), also its SQL statement timeout. Documents not reached are listed as not searched. Per project. |
@@ -309,7 +313,10 @@ people who may read a repository on the host see its project in the KI ([the sha
 | `KI_SCAN_TIME` | `1800` | `docs-cards` add-on, `docs_scan`: seconds one pass may run. |
 | `KI_SCAN_VEC_K` | `300` | `docs-cards` add-on, `docs_scan`: nearest chunks per vector query: the width of the candidate search. `0` = no vector leg. |
 | `KI_SCAN_DOC_CHARS` | `10000` | `docs-cards` add-on, `docs_scan`: characters of passages one judging prompt holds. |
-| `KI_SCAN_WAIT` | `10` | `docs-cards` add-on, `docs_scan`: seconds a call waits for its pass before it answers with the progress, 0-60. |
+| `KI_SCAN_WAIT` | `10` | `docs-cards` add-on, `docs_scan`: seconds a call waits for its pass before it answers with the progress, 0-1800. A limit of the client or of a proxy in front must be longer. |
+| `KI_SCAN_CARDS` | `on` | `docs-cards` add-on, `docs_scan`: answer a topic the index cards hold from the cards, after one small model call that compares the topic with the card schema. `off` = every new topic gets a pass. |
+| `KI_MCP_TASKS` | `on` | Long calls as MCP tasks, for clients that declare the tasks extension. Other clients see no difference. Postgres mode. |
+| `KI_HTTP_PROGRESS` | `off` | `ki-http`: a long call that waits more than 5 seconds is answered as an event stream with a progress line every 5 seconds, when the client accepts one. Not yet tried with a real client or proxy. |
 | `KI_DATADICT_DIR` | `<config>/datadict` | Folder of the data dictionary files, one `<project>.toml` each ([data dictionary](data-dictionary.md)). |
 | `KI_ADMINS` | `<data>/admins.txt` | Comma-separated user names allowed into `/admin` on the shared server, matched against the `uname`, `username`, `id` or `uid` of the permission webhook (never the display `name`). |
 | `KI_SCIP_PHP` | `scip-php` on the `PATH` | Command of the PHP SCIP indexer for the `scip` add-on. It runs in a filtered copy of the project's code under `<data>/.build-src/`, removed when it ends. |

@@ -175,6 +175,23 @@ class SearchTest(Fixture):
         self.assertEqual(datadict.matches("customer orders", book)[0][2]["name"], "orders")
         self.assertEqual(datadict.matches("weather forecast", book), [])
 
+    def test_words_with_other_letters(self):
+        book = {"shop": datadict.parse('''
+[[table]]
+name = "price_lists"
+term = "Cenrādis"
+synonyms = ["Überweisung", "заказ на ремонт"]
+
+[[table]]
+name = "dishes"
+term = "Dis"
+''')[0]}
+        for q in ("kur ir cenrādis", "kur ir cenradis", "KUR IR CENRĀDIS", "kur ir cenra\u0304dis", "Uberweisung", "где заказ"):
+            self.assertEqual([h[2]["name"] for h in datadict.matches(q, book)], ["price_lists"], q)
+        self.assertEqual(datadict.matches("что на складе", book), [])        # `на` alone says nothing
+        self.assertEqual(datadict.term_tables("cenradis", book), ["price_lists"])
+        self.assertEqual(datadict.words("order_items 2 of the sales"), ["order", "item", "2", "sale"])
+
     def test_search_code_puts_the_block_after_the_scope_line(self):
         graph_out = "[projects: all]\n\nTraversal: x\nNODE Order [src=a.php]"
         with self.addon(True), mock.patch.object(ki_core, "graph_call", return_value=graph_out):

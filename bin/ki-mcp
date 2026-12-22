@@ -16,12 +16,15 @@ import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 import json
 import os
 import sys
+import threading
+import time
 
 # `bin/` is already sys.path[0] for a directly executed script, so the sibling module imports
 # without any path surgery.
 import ki_core
 import mcp_rpc
 import mcp_skills
+import mcp_tasks
 import warm
 
 PROTO = "2024-11-05"
@@ -31,9 +34,32 @@ PROTO = "2024-11-05"
 SOURCE_TOOLS = {"graph_affected", "graph_explain", "graph_path", "graph_routes", "contracts_search"}
 
 
+_SEND = threading.Lock()      # a long call answers from a thread of its own
+PROGRESS_EVERY = 5.0          # seconds between two progress notifications of one call
+
+
 def send(msg: dict) -> None:
-    sys.stdout.write(json.dumps(msg) + "\n")
-    sys.stdout.flush()
+    with _SEND:
+        sys.stdout.write(json.dumps(msg) + "\n")
+        sys.stdout.flush()
+
+
+def _progress(params: dict):
+    """What tells the client that a call is still at work: MCP `notifications/progress`, when the call gave
+    a progressToken. The number is the seconds so far (the protocol wants it to grow each time)."""
+    token = mcp_rpc.progress_token(params)
+    if token is None:
+        return None
+    start = time.monotonic()
+    last = [start]
+
+    def tell(message: str) -> None:
+        now = time.monotonic()
+        if now - last[0] >= PROGRESS_EVERY:
+            last[0] = now
+            send({"jsonrpc": "2.0", "method": "notifications/progress", "params": {
+                "progressToken": token, "progress": round(now - start, 1), "message": message}})
+    return tell
 
 
 def main() -> None:
@@ -49,7 +75,9 @@ def main() -> None:
 
 def serve(lines) -> None:
     """Answer each JSON-RPC line. Nothing that goes wrong in one message stops the loop: the agent
-    would lose every KI tool for the rest of its session."""
+    would lose every KI tool for the rest of its session. A call that can take minutes (ki_core.is_long)
+    runs beside the loop, so the other calls and `ping` are answered meanwhile."""
+    aside: list[threading.Thread] = []
     for line in lines:
         line = line.strip()
         if not line:
@@ -60,17 +88,34 @@ def serve(lines) -> None:
             continue
         if not isinstance(req, dict):
             continue
-        try:
-            answer = handle(req)
-        except Exception as e:  # noqa: BLE001 — a fault in one message is an error answer
-            sys.stderr.write(f"ki-mcp: internal error {type(e).__name__}: {str(e)[:200]}\n")
-            answer = None if req.get("id") is None else {
-                "jsonrpc": "2.0", "id": req.get("id"), "error": {"code": -32603, "message": "internal error"}}
-        if answer is not None:
-            send(answer)
+        p = req.get("params")
+        if req.get("method") == "tools/call" and isinstance(p, dict) \
+                and ki_core.is_long(str(p.get("name")), p.get("arguments")):
+            aside = [t for t in aside if t.is_alive()]
+            aside.append(threading.Thread(target=reply, args=(req,), daemon=True))
+            aside[-1].start()
+        else:
+            reply(req)
+    for t in aside:      # the input ended: what was asked is still answered
+        t.join()
+
+
+def reply(req: dict) -> None:
+    try:
+        answer = handle(req)
+    except Exception as e:  # noqa: BLE001 — a fault in one message is an error answer
+        sys.stderr.write(f"ki-mcp: internal error {type(e).__name__}: {str(e)[:200]}\n")
+        answer = None if req.get("id") is None else {
+            "jsonrpc": "2.0", "id": req.get("id"), "error": {"code": -32603, "message": "internal error"}}
+    if answer is not None:
+        send(answer)
 
 
 def handle(req: dict) -> dict | None:
+    return mcp_tasks.answer(req, None, None, _handle)     # a long call as a task, when the client takes one
+
+
+def _handle(req: dict) -> dict | None:
     method, mid = req.get("method"), req.get("id")
     if method == "initialize":
         ki_core.warm_qmd()  # preload the embedding model so the first doc search isn't cold
@@ -101,6 +146,7 @@ def handle(req: dict) -> dict | None:
         facts, fault = None, None
         want = ki_core.provenance_want(p.get("name", ""), p.get("arguments"))
         led = None
+        token = ki_core.PROGRESS.set(_progress(p))
         try:
             with ki_core.sources_ledger() as led:     # what the tools of this call read
                 text, err = ki_core.call_tool(p.get("name", ""), p.get("arguments", {}) or {}), False
@@ -117,6 +163,8 @@ def handle(req: dict) -> dict | None:
         except Exception as e:  # noqa: BLE001 — a fault inside a tool: an error answer, the server lives on
             sys.stderr.write(f"ki-mcp: tool failed: {type(e).__name__}: {str(e)[:200]}\n")
             text, err, fault = f"(error: the tool failed inside the server: {type(e).__name__})", True, "error"
+        finally:
+            ki_core.PROGRESS.reset(token)
         result = {"content": [{"type": "text", "text": text}], "isError": err}
         if facts is not None and not err:
             result = ki_core.with_provenance(result, facts, want=want, ledger=led)

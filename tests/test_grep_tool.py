@@ -145,6 +145,65 @@ class Grep(unittest.TestCase):
         self.assertIn("page 2 of", out)
 
 
+    # ---------------------------------------------------------------- the short form of the code part
+    def test_brief_names_each_file_once(self):
+        full = self.grep(project="shop", where="code")
+        out = self.grep(project="shop", where="code", detail=False)
+        self.assertIn("[grep: code: 22 lines in 3 files", out)
+        self.assertIn("\nshop:shop/app/Many.php\n  1: INVOICE\n  2: INVOICE\n", out)
+        self.assertIn("\nshop:shop/app/Pay.php:4: return INVOICE;", out)          # one line: nothing to group
+        self.assertLess(len(out), len(full) * 0.6)
+        with mock.patch.dict(os.environ, {"KI_DOCS_BRIEF": "on"}):
+            self.assertEqual(self.grep(project="shop", where="code"), out)
+            self.assertEqual(self.grep(project="shop", where="code", detail=True), full)
+            self.assertIn("shop:shop/app/Many.php:2:INVOICE", ki_core.call_tool("code_grep", {"pattern": "INVOICE"}))
+        for mode in ("files", "count"):
+            self.assertEqual(self.grep(project="shop", where="code", mode=mode, detail=False),
+                             self.grep(project="shop", where="code", mode=mode))
+
+    def test_brief_with_context(self):
+        out = self.grep(project="shop", where="code", context=1, glob="*.php", detail=False)
+        self.assertIn("shop:shop/app/Pay.php\n  3- function pay() {\n  4: return INVOICE;\n  5- }", out)
+        self.assertNotIn("Pay.php-3-", out)
+        out = self.grep(where="code", glob="keys.txt", context=5, detail=False)
+        self.assertNotIn("MIIE", out)
+
+    def test_brief_cuts_a_long_line_around_the_match(self):
+        with open(os.path.join(ki_core.KI, "code/shop/app/Long.php"), "w") as f:
+            f.write("a = 1; " * 20 + "NEEDLE = 1; " + "b = 2; " * 12 + "\n")
+        with mock.patch.dict(os.environ, {"KI_DOCS_GREP_LINE_CHARS": "60"}):
+            row = self.grep(pattern=r"\bNEEDLE\s", where="code", detail=False).split("\n")[-1]
+            self.assertIn("NEEDLE", row)
+            self.assertLess(len(row), 100)
+            self.assertGreater(len(self.grep(pattern="NEEDLE", where="code").split("\n")[-1]), 200)
+
+    def test_brief_never_shows_a_piece_of_a_secret(self):
+        token = "ghp_" + "Ab1" * 14
+        with open(os.path.join(ki_core.KI, "code/shop/app/Token.php"), "w") as f:
+            f.write("x = 1; " * 10 + f"NEEDLE = '{token}'; " + "y = 2; " * 10 + "\n")
+        with mock.patch.dict(os.environ, {"KI_DOCS_GREP_LINE_CHARS": "60"}):
+            self.assertNotIn("Ab1Ab1", self.grep(pattern="NEEDLE", where="code", detail=False))
+
+    def test_brief_reports_the_same_sources(self):
+        def rows(**args):
+            with ki_core.sources_ledger() as led:
+                self.grep(**args)
+            return list(dict.fromkeys((r["project"], r["path"], r["line"], r["kind"]) for r in led["rows"]))
+        for more in ({}, {"context": 1}):
+            self.assertEqual(rows(detail=False, **more), rows(**more))
+            self.assertIn(("shop", "shop/app/Many.php", 7, "code"), rows(detail=False, **more))
+
+    def test_a_later_page_names_the_file_again(self):
+        for k in range(5):
+            with open(os.path.join(ki_core.KI, f"code/shop/app/P{k}.php"), "w") as f:
+                f.write("INVOICE of a customer who pays late and more\n" * 20)
+        args = {"where": "code", "detail": False, "limit": 200, "page_length": 1000}
+        out = self.grep(page=2, **args)
+        body = out.split("]\n")[2].split("\n")
+        self.assertRegex(body[0], r"^shop:shop/app/\w+\.php$")
+        self.assertRegex(body[1], r"^  \d+: INVOICE")
+
+
 class Windows(unittest.TestCase):
     def test_overlapping_places_join(self):
         got = grep_tool.windows(list("abcdefgh"), [2, 4], 1)

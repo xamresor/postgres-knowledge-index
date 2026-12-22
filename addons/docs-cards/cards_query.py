@@ -31,6 +31,13 @@ MAX_CONDITIONS = 20
 MAX_DEPTH = 4
 MAX_ROWS = 2000
 TOP_VALUES = 8
+BRIEF_TOP, BRIEF_QUOTE = 2, 100
+# the card values `v` a topic `p` of docs_scan is answered from (cards_cover.py)
+TOPIC_CARD = ("p.card_item <> '' AND v.name = p.card_item AND v.kind = CASE p.card_value WHEN '' THEN 'check' ELSE "
+              "'field' END AND (p.card_value = '' OR lower(v.value) = lower(p.card_value))")
+LEAD_BRIEF = ("`verified at line N`: the server found the value's quote in the document text at line N; that is the "
+              "check against the document, no second read is needed. `unverified`: read the document (docs_get) "
+              "before you state it.")
 LEAD = "A card value is a lead, not a fact: confirm it in the document (docs_get) before you state it."
 
 
@@ -82,12 +89,14 @@ class _Compiler:
                                   f"{', '.join(sorted(self.topics)) or 'none'})")
             self.names.append(("topic", name))
             tver = " AND t.verified" if self.verified_only else ""
-            sql = ("EXISTS (SELECT 1 FROM doc_topic_docs t JOIN doc_topics p ON p.id = t.topic_id JOIN doc_documents "
+            cver = " AND v.verified" if self.verified_only else ""
+            sql = ("(EXISTS (SELECT 1 FROM doc_topic_docs t JOIN doc_topics p ON p.id = t.topic_id JOIN doc_documents "
                    "td ON td.id = t.doc_id WHERE t.doc_id = c.doc_id AND p.name = %s AND t.verdict = 'yes' "
-                   f"AND t.hash = td.hash{tver})")
+                   f"AND t.hash = td.hash{tver}) OR EXISTS (SELECT 1 FROM doc_card_values v JOIN doc_topics p ON "
+                   f"{TOPIC_CARD} WHERE v.doc_id = c.doc_id AND p.project = c.project AND p.name = %s{cver}))")
             if node.get("present", True) is False:
-                return f"NOT {sql}", [name], f"not topic {name}"
-            return sql, [name], f"topic {name}"
+                return f"NOT {sql}", [name, name], f"not topic {name}"
+            return sql, [name, name], f"topic {name}"
         if "check" in node:
             name = str(node["check"])
             self._kind_of(name, "check")
@@ -153,8 +162,14 @@ def _missing(db, by_coll: dict[str, cards_schema.Schema]) -> dict[str, int]:
     return out
 
 
-def overview(db, schemas: dict[str, cards_schema.Schema], coll_of: dict[str, str]) -> str:
+def overview(db, schemas: dict[str, cards_schema.Schema], coll_of: dict[str, str], brief: bool = False) -> str:
     lines = []
+
+    def counted(cnt: int, ver: int) -> str:
+        if not brief:
+            return f"{cnt} documents ({ver} verified)"
+        return f"{cnt}" + (f" ({cnt - ver} unverified)" if ver < cnt else "")
+
     for project, s in sorted(schemas.items()):
         coll = coll_of[project]
         n_ok = db.execute("SELECT count(*), count(*) FILTER (WHERE c.hash <> d.hash), count(*) FILTER (WHERE c.cut <> '') "
@@ -185,27 +200,29 @@ def overview(db, schemas: dict[str, cards_schema.Schema], coll_of: dict[str, str
                                     (project, f.name)).fetchone()
                 if lo is not None:
                     extra = f"; from {lo} to {hi}"
-            elif f.type in ("enum", "text", "list") and cnt:
+            elif f.type in (("enum", "text") if brief else ("enum", "text", "list")) and cnt:
                 top = db.execute(
                     "SELECT min(v.value), count(DISTINCT v.doc_id) n FROM doc_card_values v JOIN doc_cards c "
                     "ON c.doc_id = v.doc_id WHERE c.project = %s AND v.kind = 'field' AND v.name = %s "
-                    "GROUP BY lower(v.value) ORDER BY n DESC, 1 LIMIT %s", (project, f.name, TOP_VALUES)).fetchall()
-                extra = "; most common: " + ", ".join(f"{v} ({n})" for v, n in top)
+                    "GROUP BY lower(v.value) ORDER BY n DESC, 1 LIMIT %s", (project, f.name, BRIEF_TOP if brief else TOP_VALUES)).fetchall()
+                extra = ("; e.g. " if brief else "; most common: ") + ", ".join(f"{v} ({n})" for v, n in top)
             vals = f" one of: {', '.join(f.values)}." if f.type == "enum" else ""
-            lines.append(f"  {f.name} ({f.type}): {f.ask}{vals} -- {cnt} documents ({ver} verified){extra}")
-        lines.append("Checklist (filter: {\"check\": name}, or {\"check\": name, \"present\": false}):")
+            lines.append(f"  {f.name} ({f.type}): {f.ask}{vals} -- {counted(cnt, ver)}{extra}")
+        lines.append("Checklist (filter: {\"check\": name}, or {\"check\": name, \"present\": false}):"
+                     + (" The number: documents that have it." if brief else ""))
         for c in s.checks:
             cnt, ver = stats.get(("check", c.name), (0, 0))
-            lines.append(f"  {c.name}: {c.ask} -- {cnt} documents ({ver} verified)")
+            lines.append(f"  {c.name}: {c.ask} -- {counted(cnt, ver)}")
         topics = db.execute(
-            "SELECT p.name, p.definition, count(t.doc_id) FILTER (WHERE t.verdict = 'yes'), "
+            "SELECT p.name, p.definition, p.card_item, p.card_value, count(t.doc_id) FILTER (WHERE t.verdict = 'yes'), "
             "count(t.doc_id) FILTER (WHERE t.verdict = 'yes' AND t.verified) FROM doc_topics p "
-            "LEFT JOIN doc_topic_docs t ON t.topic_id = p.id WHERE p.project = %s GROUP BY 1, 2 ORDER BY 1",
+            "LEFT JOIN doc_topic_docs t ON t.topic_id = p.id WHERE p.project = %s GROUP BY 1, 2, 3, 4 ORDER BY 1",
             (project,)).fetchall()
         if topics:
             lines.append("Topics of docs_scan (filter: {\"topic\": name}):")
-            for name, definition, cnt, ver in topics:
-                lines.append(f"  {name}: {definition} -- {cnt} documents ({ver} verified)")
+            for name, definition, item, value, cnt, ver in topics:
+                held = f"the cards hold it as `{item}{' = ' + value if value else ''}`" if item else counted(cnt, ver)
+                lines.append(f"  {name}: {definition} -- {held}")
     return "\n".join(lines)
 
 
@@ -218,34 +235,70 @@ def _evidence(r) -> str:
     return f"   {name}: {shown}" + (f"  ({where}{':' if q else ''}{q})" if where or q else "") + flag
 
 
-def run(db, args: dict, projects: list[str], coll_of: dict[str, str], note=None) -> str:
-    """The answer of docs_filter over these projects (the caller may see each of them)."""
+def cut(text: str, size: int = BRIEF_QUOTE, keep: str = "") -> str:
+    """At most `size` characters; the stretch around `keep` when the text holds it (a value in its quote)."""
+    text = " ".join(str(text or "").split())
+    if len(text) <= size:
+        return text
+    at = text.lower().find(" ".join(keep.split()).lower()) if keep.strip() else -1
+    start = max(0, min(at + min(len(keep), size) - size, len(text) - size)) if at >= 0 else 0
+    if start:
+        start = text.find(" ", start, max(start + 1, min(start + 20, at))) + 1 or start      # begin at a word
+    return ("…" if start else "") + text[start:start + size].strip() + ("…" if start + size < len(text) else "")
+
+
+def verdict(verified: bool, line, stale: bool = False) -> str:
+    """The words a brief answer gives a value. A card made from an older text says nothing of today's."""
+    if stale:
+        return "unverified: the document changed since"
+    if verified:
+        return f"verified at line {line}" if line else "verified"
+    return "unverified" + (f", line {line}" if line else "")
+
+
+def _evidence_brief(r, stale: bool) -> str:
+    kind, name, value, _section, line, quote, verified = r
+    q = f': "{cut(quote, keep=value or '')}"' if quote else ""
+    return f"{name}{'' if kind != 'field' else ' = ' + cut(value)} ({verdict(verified, line, stale)}{q})"
+
+
+def run(db, args: dict, projects: list[str], coll_of: dict[str, str], note=None, brief: bool = False,
+        name_of=None, asked: list | None = None) -> str:
+    """The answer of docs_filter over these projects (the caller may see each of them). `brief`: one line per
+    document, named by `name_of(collection, path)`. `asked`: only these documents, [(name, qmd path or None,
+    why not)] (the argument `docs`); each one that is not in the list is named at the end."""
+    lead = LEAD_BRIEF if brief else LEAD
     schemas = {p: s for p, s in cards_schema.all_schemas(set(projects)).items()}
     if not schemas:
         return (f"[docs_filter: no card schema for {', '.join(projects) or 'these projects'}: the owner writes "
                 f"cards/<project>.toml and builds]")
     usable = {p: s for p, s in schemas.items() if not s.errors}
     where = args.get("where")
-    if not where:
-        return (f"[docs_filter: the card schema of {', '.join(sorted(schemas))}. Filter with `where`.]\n"
-                f"{LEAD}\n\n" + overview(db, schemas, coll_of))
+    if not where and asked is None:
+        return (f"[docs_filter: the card schema of {', '.join(sorted(schemas))}. Filter with `where`.]\n" +
+                ("\n" if brief else f"{lead}\n\n") + overview(db, schemas, coll_of, brief))
     topics = {r[0] for r in db.execute("SELECT DISTINCT name FROM doc_topics WHERE project = ANY(%s)",
                                        (sorted(usable),)).fetchall()}
     comp = _Compiler(usable, bool(args.get("verified_only")), topics)
-    cond, params, label = comp.compile(where)
+    cond, params, label = comp.compile(where) if where else ("TRUE", [], "the list in `docs`")
     show = [str(x) for x in (args.get("show") or []) if isinstance(x, str)]
     for name in show:
         if not any(s.field(name) or s.check(name) for s in usable.values()):
             raise FilterError(f"show: no field or checklist item named {name!r}")
     names = list(dict.fromkeys([n for k, n in comp.names if k != "topic"] + show))
+    if not where and not show:       # listed documents without a question: all their fields
+        names = list(dict.fromkeys(f.name for s in usable.values() for f in s.fields))
     projs = sorted(usable)
     colls = [coll_of[p] for p in projs]
     scope, sp = _scope_sql(projs, colls)
+    uris = [u for _n, u, _w in asked or [] if u]
+    if asked is not None:
+        cond, params = f"'qmd://' || d.collection || '/' || d.path = ANY(%s) AND {cond}", [uris, *params]
     rows = db.execute(
         f"SELECT c.doc_id, d.collection, d.path, d.title, c.hash <> d.hash, c.cut FROM doc_cards c "
         f"JOIN doc_documents d ON d.id = c.doc_id WHERE {scope} AND c.status = 'ok' AND {cond} "
         f"ORDER BY d.collection, d.path LIMIT %s", sp + params + [MAX_ROWS + 1]).fetchall()
-    cut = len(rows) > MAX_ROWS
+    more = len(rows) > MAX_ROWS
     rows = rows[:MAX_ROWS]
     ev: dict[int, list] = {}
     if rows and names:
@@ -259,26 +312,51 @@ def run(db, args: dict, projects: list[str], coll_of: dict[str, str], note=None)
         for r in db.execute(
                 "SELECT t.doc_id, 'topic', p.name, 'yes', '', t.line, t.quote, t.verified FROM doc_topic_docs t "
                 "JOIN doc_topics p ON p.id = t.topic_id WHERE t.doc_id = ANY(%s) AND p.name = ANY(%s) "
-                "AND t.verdict = 'yes' ORDER BY t.doc_id, p.name", ([r[0] for r in rows], tnames)).fetchall():
+                "AND t.verdict = 'yes' UNION ALL SELECT v.doc_id, 'topic', p.name, 'yes', v.section, v.line, v.quote, "
+                f"v.verified FROM doc_card_values v JOIN doc_cards c ON c.doc_id = v.doc_id JOIN doc_topics p ON "
+                f"p.project = c.project AND {TOPIC_CARD} WHERE v.doc_id = ANY(%s) AND p.name = ANY(%s) "
+                "ORDER BY 1, 3", ([r[0] for r in rows], tnames) * 2).fetchall():
             ev.setdefault(r[0], []).append(r[1:])
-    miss = _missing(db, {coll_of[p]: s for p, s in usable.items()})
-    head = (f"[docs_filter: {len(rows)}{'+' if cut else ''} documents match {label}; projects: {', '.join(projs)}"
+    miss = _missing(db, {coll_of[p]: s for p, s in usable.items()}) if asked is None else {"failed": 0, "waiting": 0}
+    head = (f"[docs_filter: {len(rows)}{'+' if more else ''} documents match {label}; projects: {', '.join(projs)}"
             + (f"; not in this list: {miss['failed']} documents whose card failed and {miss['waiting']} not "
-               f"filled yet (search them)" if miss["failed"] or miss["waiting"] else "; every document has a card")
+               f"filled yet (search them)" if miss["failed"] or miss["waiting"] else "; every document has a card" if asked is None else f"; {len(asked)} documents asked")
             + "]")
-    out = [head, LEAD]
-    if cut:
+    out = [head, lead]
+    if more:
         out.append(f"(only the first {MAX_ROWS}: narrow the filter)")
     for i, (doc_id, coll, path, title, stale, part) in enumerate(rows, 1):
         flags = (" [card made from an older version]" if stale else "") + (f" [card read in part: {part}]" if part else "")
-        out.append(f"\n{i}. qmd://{coll}/{path}  {title}{flags}")
-        lines = []
-        for r in ev.get(doc_id, []):
-            out.append(_evidence(r))
-            if r[4]:
-                lines.append(r[4])
+        lines = [r[4] for r in ev.get(doc_id, []) if r[4]]
+        if brief:
+            shown = name_of(coll, path) if name_of else f"qmd://{coll}/{path}"
+            values = "; ".join(_evidence_brief(r, stale) for r in ev.get(doc_id, []))
+            out.append(f"{i}. {shown}" + (f": {values}" if values else "")
+                       + (f" [card read in part: {part}]" if part else ""))
+        else:
+            out.append(f"\n{i}. qmd://{coll}/{path}  {title}{flags}")
+            out += [_evidence(r) for r in ev.get(doc_id, [])]
         if note:
             note(coll, path, lines)
     if not rows:
         out.append("\n(no document matches)")
+    if asked is not None:
+        out += _left_out(db, asked, {f"qmd://{r[1]}/{r[2]}" for r in rows}, scope, sp, uris)
     return "\n".join(out)
+
+
+def _left_out(db, asked: list, listed: set[str], scope: str, sp: list, uris: list[str]) -> list[str]:
+    """The asked documents the list does not hold, by the reason."""
+    cards = {r[0] for r in db.execute(
+        "SELECT 'qmd://' || d.collection || '/' || d.path FROM doc_cards c JOIN doc_documents d ON d.id = c.doc_id "
+        f"WHERE {scope} AND c.status = 'ok' AND 'qmd://' || d.collection || '/' || d.path = ANY(%s)",
+        sp + [uris]).fetchall()}
+    no_match = [n for n, u, _w in asked if u and u not in listed and u in cards]
+    no_card = [n for n, u, _w in asked if u and u not in cards]
+    out = []
+    if no_match:
+        out.append(f"\nAsked and not matching ({len(no_match)}): {', '.join(no_match)}")
+    if no_card:
+        out.append(f"\nAsked and without a card in these projects ({len(no_card)}): {', '.join(no_card)}")
+    out += [f"\n{n!r}: {why}" for n, u, why in asked if not u]
+    return out

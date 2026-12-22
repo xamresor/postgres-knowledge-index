@@ -185,7 +185,8 @@ ki-extract --into docs/ *.pdf           # write <name>.md next to your docs
 | `mail` | `.eml .msg`: headers, text, each attachment through its own parser | nothing (standard library) | `EXTRACTED` |
 | `signed` | `.edoc .asice .sce .bdoc` (Baltic signed containers): who signed and when (**not verified**), each file through its own parser | nothing (standard library) | `EXTRACTED` |
 | `subtitles` | `.srt .vtt`: paragraphs of about a minute with their start time | nothing (standard library) | `EXTRACTED` |
-| `old_office` | `.doc .xls` of 1997-2003, as plain text | catdoc | `EXTRACTED` |
+| `old_excel` | `.xls` of 1997-2003 (also Excel 5 and 95), like `sheets` | nothing (standard library) | `EXTRACTED` |
+| `old_office` | `.doc` of 1997-2003, as plain text | catdoc | `EXTRACTED` |
 
 **Rows of a table** (Excel, CSV) become keyword terms and lines for `grep`, but no vectors (Postgres mode): a
 price or an invoice number is found by its exact text, and a question in plain words finds the sheet by its name

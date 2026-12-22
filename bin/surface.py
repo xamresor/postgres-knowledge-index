@@ -63,6 +63,15 @@ CONTENT: dict[str, tuple[frozenset, str]] = {
     "code_read": (CODE, ""),
     "file_info": (CODE, ""),
 }
+# The same phrases for the setting docs_instructions = cheap; a plugin gives its own in `CHEAP`, and those come
+# first (the cheapest path of a documents server is what a build already found out).
+CHEAP: dict[str, str] = {
+    "grep": "every document that mentions X -> grep (mode files)",
+    "docs_grep": "every document that mentions X -> docs_grep",
+    "search": "any other question -> search",
+    "docs_get": "read what is still open -> docs_get with the name:line of an answer, not the whole document",
+    "batch": "several lookups -> one batch",
+}
 CODE_KEYS = ("code", "routes", "calls", "git")
 NAMES_SHOWN = 4          # project names a sentence lists before "and N more"
 COUNT_TTL = 60.0         # seconds the documents per file type are reused
@@ -291,19 +300,62 @@ def instructions(projects, code_text) -> str:
     if code:
         lead = (f"Code and documents: the code of project{'s' if len(code) > 1 else ''} {_names(code)}; "
                 f"{documents_phrase(docs)}. ")
-        return code_text(lead, "") + " Read a document from a search hit with docs_get."
+        read = _cheap_mixed(listed) if _cheap() else " Read a document from a search hit with docs_get."
+        return code_text(lead, "") + read
     doc = documents_phrase(docs)
+    if _cheap():
+        return _cheap_text(doc[4:] if doc.startswith("the ") else doc, listed)
     hints = [declared(n)[1].replace("by meaning and by words", _how()) for n in ordered(listed) if declared(n)[1]]
     return (f"Search over {doc[4:] if doc.startswith('the ') else doc}. Which tool: " + "; ".join(hints) + ". "
             "A hit is a lead: read its lines with docs_get before you rely on them.")
 
 
+def _cheap() -> bool:
+    """The setting `docs_instructions`."""
+    import tuning  # noqa: PLC0415
+    try:
+        return tuning.value("docs_instructions") == "cheap"
+    except Exception:  # noqa: BLE001 — as in by_content: never a failed initialize
+        return False
+
+
+def _cheap_mixed(listed: set[str]) -> str:
+    """The cheap path over documents for a server that also holds code: one sentence after the code text, which
+    names search and the exact search already."""
+    import ki_core  # noqa: PLC0415
+    first = [n for n in ordered(listed) if (getattr(ki_core.PLUGIN_TOOLS.get(n), "CHEAP", None) or {}).get(n)][:1]
+    path = first + [n for n in ("grep", "docs_grep") if n in listed][:1] + ["search"]
+    short = "" if ki_core.docs_brief_listed() else " (`detail: false`)"
+    return f" Documents, cheapest first: {', '.join(path)}{short}, then docs_get only at a hit's name:line."
+
+
+def _cheap_text(doc: str, listed: set[str]) -> str:
+    """The documents text that puts the cheapest path first. Paid in every session: each word counts."""
+    import ki_core  # noqa: PLC0415
+    import tuning  # noqa: PLC0415
+    phrases = []
+    for name in ordered(listed):
+        mod = ki_core.PLUGIN_TOOLS.get(name)
+        text = (getattr(mod, "CHEAP", None) or {}).get(name)
+        if text:
+            phrases.append(text)
+    for name, text in CHEAP.items():
+        if name not in listed:
+            continue
+        phrases.append(text)
+        if name in ("grep", "docs_grep") and tuning.value("docs_check") == "on":
+            phrases.append(f"does each of these documents say X -> {name} with `docs`")
+    ask = "" if ki_core.docs_brief_listed() else "Ask for the short form (`detail: false`). "
+    return (f"Search over {doc}. Cheapest path first: " + "; ".join(phrases) + f". {ask}A line quoted with its "
+            "number, or a value marked `verified`, was read in the document text: do not read it again.")
+
+
 def ordered(names) -> list[str]:
     """Tool names in the order a documents text gives them: search, the document tools, the rest."""
-    def rank(n: str) -> tuple[int, int]:
+    def rank(n: str) -> tuple[int, int, str]:
         kinds, _ = declared(n)
         order = list(CONTENT).index(n) if n in CONTENT else len(CONTENT)
-        return (0 if n == "search" else 1 if kinds == DOCS else 2, order)
+        return (0 if n == "search" else 1 if kinds == DOCS else 2, order, n)      # by name last: the same text each time
     return sorted(names, key=rank)
 
 

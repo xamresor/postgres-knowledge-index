@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """The formats added on 2026-12-22: Excel, PowerPoint, mails, signed containers, subtitles, Word and Excel of
-1997-2003. Every file is built here, so the test shows what a parser reads."""
+1997-2003. Most files are built here, so the test shows what a parser reads; those in fixtures/office/ were
+written by LibreOffice Calc and Writer from made-up content (prices.xls, words.xls, letter.doc)."""
 from __future__ import annotations
 
 import base64
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -18,8 +20,9 @@ from _kitest import BIN
 
 import parsers
 import pg_docs
-from parsers import _tables, mail, old_office, plain_text, sheets, signed, slides, subtitles
+from parsers import _tables, mail, old_excel, old_office, plain_text, sheets, signed, slides, subtitles
 
+OFFICE = Path(__file__).parent / "fixtures" / "office"
 REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 PKG = "http://schemas.openxmlformats.org/package/2006/relationships"
 
@@ -303,33 +306,154 @@ class Subtitles(Folder):
         self.assertEqual(subtitles.extract(p), "# a.vtt\n\n[00:00:01] Anna: Labdien & sveiki")
 
 
-class OldOffice(Folder):
+def rec(kind: int, body: bytes = b"") -> bytes:
+    return struct.pack("<HH", kind, len(body)) + body
+
+
+def biff(head: bytes, cells: bytes, name_: bytes, version: int = 0x0600) -> dict:
+    """The stream of a workbook with one sheet, for ole(): `head` = more records of the global part."""
+    def bof(kind):
+        return rec(0x809, struct.pack("<HHI", version, kind, 0))
+    start = len(bof(5) + head) + 4 + 6 + len(name_) + 4
+    book = bof(5) + head + rec(0x85, struct.pack("<IBB", start, 0, 0) + name_) + rec(0x0A)
+    return {"Workbook" if version == 0x0600 else "Book": book + bof(0x10) + cells + rec(0x0A)}
+
+
+class OldExcel(Folder):
+    def book(self, *args, **kw) -> Path:
+        p = self.dir / "a.xls"
+        p.write_bytes(ole(biff(*args, **kw)))
+        return p
+
+    def refused(self, p: Path, words: str) -> None:
+        with self.assertRaises(parsers.ExtractError) as e:
+            old_excel.extract(p)
+        self.assertNotIsInstance(e.exception, parsers.TransientError)
+        self.assertIn(words, str(e.exception))
+
+    def test_a_real_file_with_the_letters_xls2csv_loses(self):
+        """2026-12-22: xls2csv lost U+0101 and the cells after it, then printed its own memory."""
+        out = old_excel.extract(OFFICE / "words.xls")
+        self.assertTrue(out.startswith("# words.xls\n\n## t2\n\nColumns: A, B\n\n2 rows\n"), out)
+        self.assertTrue(out.endswith(f"\nA | B\n2: āčē | Привет\n3: abc | Žagars un Ķirsis\n{_tables.ROWS_END}"), out)
+
+    def test_a_real_workbook_names_numbers_dates_formulas_and_long_texts(self):
+        out = old_excel.extract(OFFICE / "prices.xls")
+        self.assertIn("## Cenrādis\n\nColumns: Prece, Cena, Skaits, Summa, Datums, Piezīme\n\n3 rows", out)
+        self.assertIn("\n2: Paplāksne | 0.02 | 1200 | 24 | 2026-12-22 | Āboli, Привет, 一丁\n", out)
+        self.assertIn("\n3: Žagars un Ķirsis | 0.333333333333333 | -7 | -2.33333333333333 | 2026-01-02 13:45:00"
+                      " | Paplāksne / āĀ\n", out)
+        self.assertIn("\n5: 4750123456789 | 1e-09 | 1e+22 | #DIV/0! | 1 | FALSE\n", out)
+        self.assertIn("## Slēpta (hidden sheet)\n\nColumns: Kods\n\n1 rows", out)
+        self.assertNotIn("Tukša", out)                          # an empty sheet is left out
+        for i in range(250):                                    # the string table goes over two CONTINUE records
+            self.assertIn(f"\n{i + 2}: {i + 1} | Nr. {i}: skrūve ar uzgriezni āĀē€ {'ā' * (i % 23)}".rstrip() + "\n", out)
+
+    def test_rows_can_be_kept_out(self):
+        with mock.patch.dict(os.environ, {"KI_TABLE_ROWS": "0"}):
+            out = old_excel.extract(OFFICE / "prices.xls")
+        self.assertIn("Columns: Prece", out)
+        self.assertNotIn("Paplāksne", out)
+
+    def test_a_string_cut_by_a_record_changes_its_width_and_keeps_its_formatting_runs(self):
+        first = struct.pack("<II", 2, 2) + struct.pack("<HBHI", 4, 0x0C, 1, 3) + b"ab"
+        rest = b"\1" + "āĀ".encode("utf-16-le") + b"\xee" * 7 + struct.pack("<HB", 3, 0) + b"end"
+        cells = b"".join(rec(0xFD, struct.pack("<HHHI", 0, c, 0, c)) for c in (0, 1))
+        out = old_excel.extract(self.book(rec(0xFC, first) + rec(0x3C, rest), cells, b"\1\0S"))
+        self.assertIn("Columns: abāĀ, end", out)
+
+    def test_cells_out_of_order_packed_numbers_and_errors(self):
+        cells = (rec(0xBD, struct.pack("<HHHIHIH", 1, 0, 0, 5 << 2 | 2, 0, 12345 << 2 | 3, 1))
+                 + rec(0x204, struct.pack("<HHHHB", 0, 0, 0, 1, 0) + b"A")
+                 + rec(0x205, struct.pack("<HHHBB", 1, 2, 0, 0x2A, 1)) + rec(0x205, struct.pack("<HHHBB", 1, 3, 0, 1, 0))
+                 + rec(0x27E, struct.pack("<HHHI", 1, 4, 0, (-3 << 2 | 2) & 0xFFFFFFFF)))
+        self.assertIn("\nA\n2: 5 | 123.45 | #N/A | TRUE | -3\n", old_excel.extract(self.book(b"", cells, b"\1\0S")))
+
+    def test_excel_95_text_in_a_code_page(self):
+        """Built here: no program at hand writes this version."""
+        label = "Paplāksne".encode("cp1257")
+        cells = rec(0x204, struct.pack("<HHHH", 0, 0, 0, len(label)) + label)
+        out = old_excel.extract(self.book(rec(0x42, struct.pack("<H", 1257)), cells, b"\5Cen\xe2s", version=0x0500))
+        self.assertIn("## Cenās\n\nColumns: Paplāksne", out)
+
+    def test_encrypted_damaged_and_other_files_are_refused_in_plain_words(self):
+        self.refused(self.book(rec(0x2F, b"\1\0" * 27), b"", b"\1\0S"), "encrypted")
+        self.refused(self.book(b"", rec(0xFD, struct.pack("<HHHI", 0, 0, 0, 9)), b"\1\0S"), "damaged Excel file")
+        good, p = (OFFICE / "prices.xls").read_bytes(), self.dir / "b.xls"
+        for data, words in ((b"", "not an Excel"), (b"plain text", "not an Excel"), (good[:300], "OLE"),
+                            (good[:20_000], "damaged"), (ole({"WordDocument": b"x" * 600}), "no Excel workbook"),
+                            (ole({"EncryptedPackage": b"x" * 600}), "encrypted"), (b"PK\x03\x04zip", "rename it")):
+            p.write_bytes(data)
+            self.refused(p, words)
+
+    def test_damage_anywhere_gives_text_or_one_sentence(self):
+        import random
+        dice, p = random.Random(7), self.dir / "b.xls"
+        for name_ in ("words.xls", "prices.xls"):
+            good = (OFFICE / name_).read_bytes()
+            for i in range(150):
+                data = bytearray(good[:dice.randrange(len(good))] if i % 3 == 0 else good)
+                for _ in range(20 if data else 0):
+                    data[dice.randrange(len(data))] = dice.choice((0, 1, 255, dice.randrange(256)))
+                p.write_bytes(data)
+                try:
+                    old_excel.extract(p)
+                except parsers.ExtractError:
+                    pass
+
+    def test_too_many_cells_and_out_of_time(self):
+        cells = rec(0xBD, struct.pack("<HH", 0, 0) + b"\0" * 6 * 200 + b"\xc7\0") * 60
+        with mock.patch.dict(os.environ, {"KI_EXTRACT_MAX_MEM_MB": "1"}):
+            self.refused(self.book(b"", cells, b"\1\0S"), "KI_EXTRACT_MAX_MEM_MB")
+        with self.assertRaises(parsers.TransientError):
+            old_excel.extract(OFFICE / "words.xls", timeout=-1)
+
+    def test_an_html_page_named_xls(self):
+        p = self.dir / "a.xls"
+        p.write_bytes(b"<html><body><table><tr><td>Summa</td></tr></table></body></html>")
+        self.assertIn("Summa", old_excel.extract(p))
+
+    def test_it_needs_no_program(self):
+        self.assertEqual(parsers.registry()[".xls"], [old_excel])
+        self.assertEqual(old_excel.REQUIRES, ())
+
+
+#: What catdoc 0.95 printed for a file of random bytes: characters with control characters between them.
+GARBAGE = "DK ™©Z\x10міA{bѕГvP\nВ9\x12Л3М\x04€\x16aK·ж‘І\t„D\x16’Ўиi©і\x1bЌГўM/2В\x05шр\x06›љ\r¶эsV\x03ІЗМ„"
+
+
+class OldWord(Folder):
     def put(self, name_: str, data: bytes) -> Path:
         (self.dir / name_).write_bytes(data)
         return self.dir / name_
 
-    def test_a_workbook_from_the_tool(self):
-        p = self.put("a.xls", old_office.OLE + b"\0" * 600)
-        with mock.patch.object(old_office, "run_tool", return_value=('"Nr","Summa"\n"1","5,50"\n\f"X"\n"y"\n\f', "")):
-            out = old_office.extract(p)
-        self.assertIn("## Sheet 1\n\nColumns: Nr, Summa\n\n1 rows", out)
-        self.assertIn("\n1 | 5,50\n", out)
-
-    def test_a_page_break_or_a_line_break_in_a_cell_does_not_split_the_sheet(self):
-        """2026-12-22: a real one-sheet workbook came out as 31 sheets."""
-        p = self.put("a.xls", old_office.OLE + b"\0" * 600)
-        out = '"Nr","Text"\n"1","one\n\ntwo\fthree ""q"" end"\n"2","x"\n\f'
-        with mock.patch.object(old_office, "run_tool", return_value=(out, "")):
-            text = old_office.extract(p)
-        self.assertNotIn("Sheet 2", text)
-        self.assertIn("2 rows", text)
-        self.assertIn('1 | one two three "q" end\n', text)
-
     def test_the_first_bytes_decide(self):
         self.assertIn("Virsraksts", old_office.extract(self.put("a.doc", b"<html><body><h1>Virsraksts</h1></body></html>")))
-        for bad in (("b.doc", b"PK\x03\x04zip"), ("b.xls", b"plain text")):
+        self.assertEqual("Piegādes līgums", old_office.extract(self.put("t.doc", "Piegādes līgums\n".encode())))
+        with self.assertRaises(parsers.ExtractError):
+            old_office.extract(self.put("b.doc", b"PK\x03\x04zip"))
+
+    def test_output_that_is_not_text_is_refused(self):
+        p = self.put("a.doc", old_office.MAGIC + b"\0" * 600)
+        good = "Piegādes līgums: cena 5,50 EUR.\n" * 300
+        for out in (GARBAGE, good + GARBAGE * 4, "\ufffd" * 9):
+            with mock.patch.object(old_office, "run_tool", return_value=(out, "")), \
+                    self.assertRaises(parsers.ExtractError) as e:
+                old_office.extract(p)
+            self.assertIn("not text", str(e.exception))
+        with mock.patch.object(old_office, "run_tool", return_value=(good + "a\x07b\tc\fd", "")):
+            out = old_office.extract(p)                         # one stray character is dropped, no more
+        self.assertTrue(out.endswith("ab\tc\n\nd"), out[-20:])
+
+    @unittest.skipUnless(shutil.which("catdoc"), "no catdoc found")
+    def test_a_real_file_through_the_real_catdoc(self):
+        """In CI the program is installed; a skip there fails the run (run_all.py: ran in no mode)."""
+        out = old_office.extract(OFFICE / "letter.doc")
+        self.assertIn("Supply agreement\nPiegādes līgums: āĀ €5,50, „citāts” — Привет.\nItem\tPrice\nBolt\t0,12\n", out)
+        junk = bytes((i * 197 + i // 7 * 31) % 256 for i in range(3000))
+        for name_, data in (("junk.doc", junk), ("cut.doc", (OFFICE / "letter.doc").read_bytes()[:5000])):
             with self.assertRaises(parsers.ExtractError):
-                old_office.extract(self.put(*bad))
+                old_office.extract(self.put(name_, data))
 
 
 class Csv(Folder):

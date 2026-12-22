@@ -133,7 +133,8 @@ def mcp(message) -> dict | None:
     message (notifications, the jsonrpc field, faults) are those of the team server: bin/mcp_rpc.py."""
     return mcp_rpc.handle_message(message, call=lambda name, args: ki_core.call_tool(name, args),
                                   instructions=ki_core.instructions,
-                                  provenance=lambda text, want, led: ki_core.provenance(text, None, want, led))
+                                  provenance=lambda text, want, led: ki_core.provenance(text, None, want, led),
+                                  caller=(None, None))
 
 
 def dispatch(method: str, path: str, query: dict, body: dict) -> dict:

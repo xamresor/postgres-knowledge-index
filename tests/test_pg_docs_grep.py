@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 import _pgtest
+import test_docs_brief
 from test_docs_grep import _Base, _Behaviour
 
 import ki_core
@@ -69,6 +70,10 @@ class PgStoredText(_PgBase, _Behaviour):
         shutil.rmtree(os.path.join(self.tmp, "docs"))
         out = self.grep(pattern="escrow", ignore_case=True, project="legal")
         self.assertIn("2 documents match, of 4 searched", out)
+
+
+class PgUnified(_PgBase, test_docs_brief._Unified):
+    """Brief answers and the list of documents through `grep`, over the stored text."""
 
 
 class PgFilesOnDisk(_PgBase, _Behaviour):

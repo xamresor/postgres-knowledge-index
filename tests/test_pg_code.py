@@ -144,6 +144,11 @@ class GrepParity(_Grep):
             want = ki_core.call_tool("grep", dict(args))
         self.assertIn("-2- class LoginController", want.replace(":2:", "-2-"))
         self.assertEqual(ki_core.call_tool("grep", dict(args)), want)
+        for short in ({"detail": False}, {"detail": False, "context": 0}):
+            with self.file_mode():
+                want = ki_core.call_tool("grep", {**args, **short})
+            self.assertRegex(want, r"\n  \d+: ")
+            self.assertEqual(ki_core.call_tool("grep", {**args, **short}), want)
 
     def test_globs(self):
         self.publish()

@@ -438,6 +438,21 @@ class TicketRanking(unittest.TestCase):
     def test_nothing_matches(self):
         self.assertIn("nothing in your projects matches", self.run_tool({"text": "the weather is nice"}))
 
+    def test_words_with_other_letters(self):
+        import triage_map as tm
+        self.assertEqual(tm.words_of("Cenrādis Überweisungen cenra\u0304dis"), tm.words_of("Cenradis Uberweisungen cenradis"))
+        self.assertEqual(len(tm.words_of("cenrādis")), 1)
+        self.assertEqual(tm.words_of("не работает ЗаказСервис"), ["работает", "заказ", "сервис"])
+        self.assertEqual(tm.words_of("OrderItems2 x_y the boxes HTTPServer 9abc"), ["order", "item", "box", "server", "abc"])
+        idents = tm.ticket_terms("kļūda CenrādisController, ЗаказСервис.создать un cenrādis_rinda; Cenrādis")[1]
+        self.assertEqual(idents, {"cenrādiscontroller", "создать", "cenrādis_rinda"})
+        g = {"nodes": [{"id": "c", "label": "CenrādisController", "type": "controller", "repo": "api",
+                        "source_file": "app/CenrādisController.php"},
+                       {"id": "t", "label": "cenrādis_rindas", "type": "db_table", "repo": "db"}], "links": []}
+        got = tm.rank_ticket(tm.View(g), [], "cenradis nerāda rindas")
+        self.assertEqual([c["name"] for c in got["controllers"]], ["CenrādisController"])
+        self.assertEqual([t["name"] for t in got["tables"]], ["cenrādis_rindas"])
+
     def test_same_controller_name_in_two_projects(self):
         """Two projects both have an OrderController: each keeps its own entry, score and project."""
         import triage_map

@@ -232,6 +232,7 @@ IDLE_TIMEOUT = float(os.environ.get("KI_HTTP_IDLE_TIMEOUT", "60"))  # a silent c
 # The most time one request may take to arrive (line, headers, body). The idle timeout starts again with
 # every byte, so a sender of one byte per half minute would keep a thread for ever without this.
 REQUEST_TIMEOUT = float(os.environ.get("KI_HTTP_REQUEST_TIMEOUT", "120"))
+PROGRESS_EVERY = 5.0      # seconds between two events of the stream of a waiting call
 # How often a process asks the users store whether another process changed it (item 10 of the audit).
 REV_CHECK_SECONDS = float(os.environ.get("KI_AUTH_REV_CHECK_SECONDS", "2"))
 # Who a caller is in usage, the call log and the cursor owner: a stable login id first. The display
@@ -525,7 +526,64 @@ def handle_message(msg, ident: Identity) -> dict | None:
                                       on_call=on_call, on_initialize=warm_docs,
                                       log=lambda m: log(f"{m} user={ident.name}"),
                                       provenance=lambda text, want, led: ki_core.provenance(text, ident.projects, want, led),
-                                      tools=lambda: ki_core.tools(sorted(ident.projects)))
+                                      tools=lambda: ki_core.tools(sorted(ident.projects)),
+                                      caller=(ident.projects, ident.name))
+
+
+class _Stream:
+    """The answer to one long tool call as an event stream (Streamable HTTP), so that a proxy sees life while the
+    call waits. It opens with the first progress line; a call that ends before that gets its plain JSON answer.
+    With a progressToken each event is an MCP progress notification, without one an SSE comment."""
+
+    def __init__(self, handler: "Handler", params: dict):
+        self.h, self.token = handler, mcp_rpc.progress_token(params)
+        self.start = self.last = time.monotonic()
+        self.open = self.gone = False
+        self.lock = threading.Lock()     # the calls of a batch tell from threads of their own
+
+    def _write(self, data: str) -> None:
+        if self.gone:
+            raise ConnectionAbortedError("the client is gone")
+        try:
+            if not self.open:
+                self.open = self.h.close_connection = True
+                self.h.send_response(200)
+                for k, v in (("Content-Type", "text/event-stream"), ("Cache-Control", "no-store"),
+                             ("X-Accel-Buffering", "no"), ("Connection", "close")):
+                    self.h.send_header(k, v)
+                self.h.end_headers()
+            self.h.wfile.write(data.encode())
+            self.h.wfile.flush()
+        except OSError:
+            self.gone = True
+            raise
+
+    def tell(self, message: str) -> None:
+        with self.lock:
+            now = time.monotonic()
+            if now - self.last < PROGRESS_EVERY and not self.gone:
+                return
+            self.last = now
+            self._write(": waiting\n\n" if self.token is None else "data: " + json.dumps({
+                "jsonrpc": "2.0", "method": "notifications/progress", "params": {
+                    "progressToken": self.token, "progress": round(now - self.start, 1), "message": message}}) + "\n\n")
+
+    def end(self, answer: dict) -> None:
+        with self.lock:
+            try:
+                self._write("data: " + json.dumps(answer) + "\n\n")
+            except OSError:
+                log(f"{self.h.address_string()} closed the stream of a call before its answer")
+
+
+def _stream(handler: "Handler", payload) -> "_Stream | None":
+    """The stream of a request that may wait for minutes, when its client takes one."""
+    p = payload.get("params") if isinstance(payload, dict) and payload.get("method") == "tools/call" else None
+    if not isinstance(p, dict) or "id" not in payload or not ki_core.is_long(str(p.get("name")), p.get("arguments")) \
+            or "text/event-stream" not in (handler.headers.get("Accept") or "").lower():
+        return None
+    import tuning
+    return _Stream(handler, p) if tuning.value("http_progress") == "on" else None
 
 
 def _trusted_proxy(addr: str) -> bool:
@@ -1411,8 +1469,16 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeDecodeError):
             self._send(400, rpc_error(None, -32700, "parse error"))
             return
-        status, body = mcp_rpc.handle_payload(payload, lambda m: handle_message(m, ident))
-        self._send(status, body)
+        stream = _stream(self, payload)
+        token = ki_core.PROGRESS.set(stream.tell if stream else None)
+        try:
+            status, body = mcp_rpc.handle_payload(payload, lambda m: handle_message(m, ident))
+        finally:
+            ki_core.PROGRESS.reset(token)
+        if stream and stream.open:
+            stream.end(body)
+        else:
+            self._send(status, body)
 
 
 def secrets_compare(a: str, b: str) -> bool:

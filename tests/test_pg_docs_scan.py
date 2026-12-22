@@ -232,13 +232,59 @@ class Scan(PgCase):
                                                           "KI_SCAN_WAIT": "0"}):
             out = self.first()
             self.assertIn("is running", out)
-            self.assertIn("call docs_scan again with the same topic".lower(), out.lower())
+            self.assertRegex(out, r"Do not poll: call docs_scan again with the same topic ONCE, in about \d+ seconds")
             out = self.scan()
             self.assertIn("is running", out)
             for t in list(cards_scan._THREADS.values()):
                 t.join(60)
         out = self.scan()
         self.assertIn("4 documents say yes", out)
+
+    def test_a_second_call_waits_for_the_running_pass(self):
+        told = []
+        token = ki_core.PROGRESS.set(told.append)
+        self.addCleanup(ki_core.PROGRESS.reset, token)
+        with self.server(), mock.patch.dict(os.environ, {"FAKE_SCAN_SLEEP": "0.4", "KI_SCAN_JOBS": "1"}):
+            with mock.patch.dict(os.environ, {"KI_SCAN_WAIT": "0"}):
+                self.assertIn("is running", self.first())
+            out = self.scan()                                        # KI_SCAN_WAIT is 30 here
+        self.assertIn("4 documents say yes", out)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM doc_scan_jobs").fetchone()[0], 1)
+        self.assertTrue(any("documents judged" in x for x in told), told)
+
+    def test_when_to_call_again_follows_the_pace(self):
+        job = {"phase": "judge", "took": 60, "counts": {"judged": 20, "failed": 0, "judge": 100}}
+        self.assertEqual(cards_scan.again_in(job), 245)
+        self.assertEqual(cards_scan.again_in({**job, "phase": "candidates"}), 120)
+        self.assertEqual(cards_scan.again_in({**job, "counts": {"judged": 99, "judge": 100}}), 15)
+
+    def test_the_wait_may_be_longer_than_a_pass(self):
+        with mock.patch.dict(os.environ, {"KI_SCAN_WAIT": "600"}):
+            self.assertEqual(cards_scan.wait_seconds(), 600)
+
+    def test_the_brief_result(self):
+        full = self.first()
+        out = self.scan(detail=False)
+        self.assertEqual(out.split("\n")[0], full.split("\n")[0])      # the same counts
+        self.assertRegex(out, r"\n1\. hint-yes: verified at line 4: \"")
+        self.assertRegex(out, r"madeup: unverified")
+        self.assertRegex(out, r"Unsure \(1\)[^\n]*\n- unsure: ")
+        self.assertIn("  failing", out)                               # what was not judged stays named
+        for word in ("qmd://", "paraphrase:", "Judged by:", "Definition:"):
+            self.assertNotIn(word, out)
+        self.assertLess(len(out), len(full) * 0.7)
+
+    def test_brief_answers_leave_the_candidates_of_a_pass_alone(self):
+        # the pass reads the rows of docs_grep: with short names it found no document by text at all
+        with mock.patch.dict(os.environ, {"KI_DOCS_BRIEF": "on"}):
+            self.first()
+        self.db.rollback()
+        self.assertIn("hint", str(self.verdicts()["hint-yes.md"][1]))
+        self.assertIn("pat0", self.verdicts()["pattern-yes.md"][1])
+
+    def test_path_takes_a_document_name(self):
+        out = self.first(path="hint-yes")
+        self.assertIn("1 documents in scope", out)
 
     def test_a_pass_of_a_restarted_server_reads_as_lost(self):
         with mock.patch.dict(os.environ, {"KI_SCAN_MAX_CALLS": "2", "KI_SCAN_JOBS": "1"}):

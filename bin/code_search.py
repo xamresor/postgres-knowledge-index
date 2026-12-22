@@ -6,6 +6,8 @@ unrelated nodes (`FuelRefuelDetailsModal`, `.card()`, `.live()`) and the answer 
 This module scores each symbol instead, the way a text search scores documents:
 
 - a symbol's words are its name split at case changes and separators, plus the folders of its file;
+- a letter is a letter in every script, and accents are folded, in names and in questions alike, as the
+  search over documents folds them (`cenradis` finds `Cenrādis`);
 - a word that few symbols have weighs more than a common one (IDF), so `inspection` beats `get`;
 - a word in the name counts more than a word in the path; more question words matched counts more;
 - classes and the like rank above methods, files rank low (the class in them is the better hit),
@@ -23,7 +25,11 @@ import collections
 import math
 import os
 import re
+import unicodedata
 from collections import defaultdict
+
+import docs_grep
+import query_build
 
 STOP = set("""a an and are as at be by can do does for from get gets got has have how i if in into is it its
 of on or so that the their them then there these this those to up via was what when where which who whom
@@ -63,20 +69,59 @@ def stem(w: str) -> str:
     return w
 
 
+class _Shape(dict):
+    """str.translate table: a character outside ASCII -> `A` (capital letter), `a` (other letter), `0` (other
+    number) or a space, so that a pattern written for ASCII names finds the places in any script."""
+
+    def __missing__(self, o: int) -> str:
+        c = chr(o)
+        self[o] = out = c if o < 128 else "A" if c.isupper() else "a" if c.isalpha() else "0" if c.isalnum() else " "
+        return out
+
+
+_SHAPE = _Shape()
+_MARKS = re.compile("[\u0300-\u036f]")          # combining accents: what is left of them after NFC is dropped
+#: letter -> the letter without its accent, the same letters `docs_grep` folds.
+_BASE = {ord(c): family[0] for c, family in docs_grep.FAMILY.items() if c != family[0]}
+
+
+def _composed(text: str) -> str:
+    return text if text.isascii() else _MARKS.sub("", unicodedata.normalize("NFC", text))
+
+
+def fold(text: str) -> str:
+    """`text` without accents (`Ā` -> `A`), other scripts as they are."""
+    return text if text.isascii() else _composed(text).translate(_BASE)
+
+
+def shaped(text: str) -> tuple[str, str]:
+    """-> (`text` with each accent inside its letter, its shape: as long, ASCII only, see _Shape). A pattern for
+    ASCII names runs over the shape; its places hold for the text."""
+    if text.isascii():
+        return text, text
+    text = _composed(text)
+    return text, text.translate(_SHAPE)
+
+
+def pieces(text: str) -> list[str]:
+    """The parts of a name or path as written: split at separators and case changes, in any script."""
+    text, shape = shaped(text)
+    return [text[m.start():m.end()] for m in _CAMEL.finditer(shape)]
+
+
 def words(text: str) -> list[str]:
-    """Words of a name or path: split at separators and case changes, lower case, stemmed."""
+    """Words of a name or path: split at separators and case changes, without accents, lower case, stemmed."""
     out = []
-    for part in re.split(r"[^A-Za-z0-9]+", text):
-        for w in _CAMEL.findall(part):
-            w = w.lower()
-            if len(w) >= 2 and not w.isdigit():
-                out.append(stem(w))
+    for w in pieces(fold(text)):
+        w = w.lower()
+        if len(w) >= 2 and not w.isdigit():
+            out.append(stem(w))
     return out
 
 
 def _norm(label: str) -> str:
-    """A label as the docs would write it: no leading dot, no (), no file extension, lower case."""
-    x = label.strip().strip(".").removesuffix("()")
+    """A label as the docs would write it: no leading dot, no (), no file extension, no accents, lower case."""
+    x = fold(label).strip().strip(".").removesuffix("()")
     return re.sub(r"\.(php|vue|ts|tsx|js|jsx|kt|java|py)$", "", x).lower()
 
 
@@ -92,10 +137,11 @@ def doc_seeds(idx, docs: list[str], projects: set[str] | None) -> dict[int, floa
     seeds: dict[int, float] = defaultdict(float)
     for rank_, text in enumerate(docs):
         counts: dict[str, int] = defaultdict(int)
-        for m in _DOC_NAME.finditer(text):
-            counts[_norm(m.group(0).split("::")[0])] += 1
+        text, shape = shaped(text)
+        for m in _DOC_NAME.finditer(shape):
+            counts[_norm(text[m.start():m.end()].split("::")[0])] += 1
             if m.group(1):
-                counts[_norm(m.group(1))] += 1
+                counts[_norm(text[m.start(1):m.end(1)])] += 1
         for name, c in counts.items():
             for i in idx["bylabel"].get(name, []):
                 r = idx["rows"][i]
@@ -107,7 +153,7 @@ def doc_seeds(idx, docs: list[str], projects: set[str] | None) -> dict[int, floa
 def query_words(q: str) -> list[str]:
     seen, out = set(), []
     for w in words(q):
-        if len(w) >= 3 and w not in STOP and w not in seen:
+        if len(w) >= 3 and w not in STOP and w not in query_build.RU_STOP and w not in seen:
             seen.add(w)
             out.append(w)
     return out

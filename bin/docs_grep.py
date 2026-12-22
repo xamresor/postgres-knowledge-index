@@ -65,6 +65,11 @@ def lines_per_doc(projects=()) -> int:
     return int(float(_tuning().value_for("docs_grep_lines", projects)))
 
 
+def line_chars(projects=()) -> int:
+    """KI_DOCS_GREP_LINE_CHARS: characters shown of one matching line, a window around the match."""
+    return int(float(_tuning().value_for("docs_grep_line_chars", projects)))
+
+
 def fold_default(projects=()) -> bool:
     """KI_DOCS_GREP_FOLD: diacritics are folded unless the call says `fold: false` (default on)."""
     return _tuning().value_for("docs_grep_fold", projects) == "on"
@@ -76,7 +81,9 @@ def cache_chars() -> int:
     return int(float(_tuning().value("docs_grep_cache_mb")) * 2**20)
 
 
-LINE_CHARS = 300        # characters of one matching line shown (a window around the match)
+LINE_CHARS = 300        # characters of one matching line shown, when the caller names no other number
+CHECK_CHARS = 120       # the same, one line per listed document (`docs`)
+CHECK_MAX = 200         # documents one call may list in `docs`
 BATCH = 64              # files per ripgrep run: a timeout loses at most one batch
 
 
@@ -227,20 +234,31 @@ def check_pattern(pattern: str, ignore_case: bool) -> None:
         raise BadPattern(" ".join(p.stderr.split())[:300] or f"exit {p.returncode}")
 
 
-def _snippet(line: str, start: int | None) -> str:
+def _snippet(line: str, start: int | None, chars: int = LINE_CHARS) -> str:
     line = line.rstrip("\r\n")
-    if len(line) <= LINE_CHARS:
+    if len(line) <= chars:
         return line.strip()
-    s = 0 if start is None else max(0, min(start - LINE_CHARS // 3, len(line) - LINE_CHARS))
-    cut = line[s:s + LINE_CHARS].strip()
-    return ("…" if s > 0 else "") + cut + ("…" if s + LINE_CHARS < len(line) else "")
+    s = 0 if start is None else max(0, min(start - chars // 3, len(line) - chars))
+    cut = line[s:s + chars].strip()
+    return ("…" if s > 0 else "") + cut + ("…" if s + chars < len(line) else "")
+
+
+# The header KI writes over an extracted document (parsers.with_provenance) is not its text: its date and path
+# matched every PDF (2026-12-22: a search for dates gave 36 of 36 documents). Read on the whole line: a window
+# around the match hides what the line is.
+_HEADER = re.compile(r"extracted_(?:from|by|tool|at): |confidence: (?:EXTRACTED|OCR)\s*$|<!-- Generated from .*Do not edit")
+_HEADER_LINES = 10
+
+
+def _is_header(n: int, line: str) -> bool:
+    return n <= _HEADER_LINES and bool(_HEADER.match(line))
 
 
 def _char_offset(text: str, byte_start: int) -> int:
     return len(text.encode("utf-8")[:byte_start].decode("utf-8", "ignore"))
 
 
-def _parse_rg(out: str) -> tuple[dict[str, list], set[str]]:
+def _parse_rg(out: str, chars: int = LINE_CHARS) -> tuple[dict[str, list], set[str]]:
     """ripgrep --json -> (path -> [(line number, shown text)], paths finished)."""
     found: dict[str, list] = {}
     done: set[str] = set()
@@ -257,21 +275,33 @@ def _parse_rg(out: str) -> tuple[dict[str, list], set[str]]:
             text = (data.get("lines") or {}).get("text") or ""
             subs = data.get("submatches") or []
             start = _char_offset(text, subs[0]["start"]) if subs else None
-            found.setdefault(path, []).append((int(data.get("line_number") or 0), _snippet(text, start)))
+            n = int(data.get("line_number") or 0)
+            if not _is_header(n, text):
+                found.setdefault(path, []).append((n, _snippet(text, start, chars)))
         elif kind == "end":
             done.add(path)
     return found, done
 
 
-def _parse_grep(out: str) -> dict[str, list]:
+def _place(pattern: str, ignore_case: bool):
+    """text -> where the match starts, for grep, which does not say (None when Python reads the pattern
+    differently): only the window shown depends on it."""
+    try:
+        rx = re.compile(pattern, re.IGNORECASE if ignore_case else 0)
+    except re.error:
+        return lambda _text: None
+    return lambda text: m.start() if (m := rx.search(text)) else None
+
+
+def _parse_grep(out: str, chars: int = LINE_CHARS, place=lambda _text: None) -> dict[str, list]:
     found: dict[str, list] = {}
     for raw in out.split("\n"):
         if "\0" not in raw:
             continue
         path, _, rest = raw.partition("\0")
         num, _, text = rest.partition(":")
-        if num.isdigit():
-            found.setdefault(path, []).append((int(num), _snippet(text, None)))
+        if num.isdigit() and not _is_header(int(num), text):
+            found.setdefault(path, []).append((int(num), _snippet(text, place(text), chars)))
     return found
 
 
@@ -288,7 +318,8 @@ def _run(cmd: list[str], deadline: float, stdin: str | None = None) -> tuple[str
     return p.stdout, True
 
 
-def grep_files(files: list[str], pattern: str, ignore_case: bool, deadline: float) -> tuple[dict[str, list], set[str]]:
+def grep_files(files: list[str], pattern: str, ignore_case: bool, deadline: float,
+               chars: int = LINE_CHARS) -> tuple[dict[str, list], set[str]]:
     """Search files on disk -> (file -> [(line, text)], files not searched in time)."""
     found: dict[str, list] = {}
     late: set[str] = set()
@@ -297,31 +328,32 @@ def grep_files(files: list[str], pattern: str, ignore_case: bool, deadline: floa
         batch = files[k:k + BATCH]
         out, ok = _run([*cmd, "--", *batch], deadline)
         if _rg():
-            got, done = _parse_rg(out)
+            got, done = _parse_rg(out, chars)
             if not ok:
                 late.update(f for f in batch if f not in done)
                 got = {f: v for f, v in got.items() if f in done}
         else:
-            got = _parse_grep(out) if ok else {}
+            got = _parse_grep(out, chars, _place(pattern, ignore_case)) if ok else {}
             if not ok:
                 late.update(batch)
         found.update(got)
     return found, late
 
 
-def grep_text(text: str, pattern: str, ignore_case: bool, deadline: float) -> list | None:
+def grep_text(text: str, pattern: str, ignore_case: bool, deadline: float,
+              chars: int = LINE_CHARS) -> list | None:
     """Search one text (a PDF's text layer) -> [(line, text)], None when the time ran out."""
     cmd = _cmd(pattern, ignore_case)
     if _rg():
         out, ok = _run([*cmd, "-"], deadline, text)
         if not ok:
             return None
-        got, _ = _parse_rg(out)
+        got, _ = _parse_rg(out, chars)
     else:
         out, ok = _run([*cmd, "--label=-", "-"], deadline, text)
         if not ok:
             return None
-        got = _parse_grep(out)
+        got = _parse_grep(out, chars, _place(pattern, ignore_case))
     return next(iter(got.values()), [])
 
 
@@ -385,7 +417,8 @@ def _remember(path: str, mtime: float, text: str) -> None:
 
 
 # ============================================================================ stored text (add-on docs-text)
-def grep_stored(db, ids: list[int], pattern: str, ignore_case: bool, deadline: float) -> dict[int, list] | None:
+def grep_stored(db, ids: list[int], pattern: str, ignore_case: bool, deadline: float,
+                chars: int = LINE_CHARS) -> dict[int, list] | None:
     """Search the stored text of these documents in SQL -> id -> [(line, text)]; None past the deadline.
     The pattern is translated as for code_grep (bin/pg_code.py); BadPattern for one it cannot run."""
     import psycopg  # noqa: PLC0415
@@ -418,13 +451,14 @@ def grep_stored(db, ids: list[int], pattern: str, ignore_case: bool, deadline: f
         raise BadPattern(str(e).strip()[:300]) from None
     out: dict[int, list] = {}
     for doc_id, n, line, pos in rows:
-        out.setdefault(doc_id, []).append((int(n), _snippet(line, (pos - 1) if pos else None)))
+        if not _is_header(int(n), line):
+            out.setdefault(doc_id, []).append((int(n), _snippet(line, (pos - 1) if pos else None, chars)))
     return out
 
 
 # ============================================================================ the answer
 def summary(matched: int, searched: int, holes: dict[str, list], lines_mode: bool, matched_lines: int,
-            shown: int) -> str:
+            shown: int, brief: bool = False) -> str:
     """The first line under `[projects: …]`; bin/ki_core.paginate repeats it on every page and adds the
     page."""
     word = "document" if matched == 1 else "documents"
@@ -437,5 +471,15 @@ def summary(matched: int, searched: int, holes: dict[str, list], lines_mode: boo
     if lines_mode:
         head += f"; {matched_lines} matching lines, up to {shown} shown per document"
     else:
-        head += "; one line per document, by path"
+        head += "; one line per document: name (matching lines)" if brief else "; one line per document, by path"
     return head + "]"
+
+
+def check_summary(asked: int, matched: int, holes: int, unknown: int) -> str:
+    """The first line of a call that lists its documents (`docs`)."""
+    head = f"[docs_grep: {matched} of {asked} listed documents match, {asked - matched - holes - unknown} do not"
+    if holes:
+        head += f", {holes} could not be searched"
+    if unknown:
+        head += f", {unknown} names not resolved"
+    return head + "; each line shown was read in the document text now, it needs no second read]"

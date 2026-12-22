@@ -103,9 +103,13 @@ when this table and the registry differ.
 | `docs_hit_section` | `KI_DOCS_HIT_SECTION` | `on` | `on` / `off` | project | applies at once | `on`: each docs hit of `search` names its line and the section around it, to read with `docs_get`. | About 60 characters per hit. | not measured |
 | `grep` | `KI_GREP` | `on` | `on` / `off` | server | applies at once | `on`: the tool `grep` is offered, one exact text search over code and documents; `docs_grep` is then not listed, but still answers. `off`: `docs_grep` is listed instead. | None until it is called. | not measured |
 | `table_rows` | `KI_TABLE_ROWS` | `5000` | `0` or a whole number from 0 | server | needs a rebuild | Rows per sheet of an Excel, CSV or TSV file that go into the text of the document. They are found by exact words and get no vectors. `0` = only the sheet names, the column names and the number of rows. | More rows: more keyword terms in the index and longer documents. | not measured |
+| `docs_brief` | `KI_DOCS_BRIEF` | `off` | `on` / `off` | project | applies at once | `on`: `search`, `grep`, `docs_grep`, `docs_filter` and `docs_scan` answer in a short form: a document by its file name, one line per hit or document, lines of code under the name of their file, values marked `verified at line N`. A call's `detail: true` gives the full form, `detail: false` the short one. | Titles, scores and context lines are not shown; quotes are cut to about 100 characters. | not measured |
+| `docs_check` | `KI_DOCS_CHECK` | `on` | `on` / `off` | server | applies at once | `on`: `grep` (or `docs_grep`) and `docs_filter` take `docs`, a list of document names: one call says for each listed document whether it holds the pattern (with the line), or gives its card values. | The argument's description, about 60 tokens per tool list. | not measured |
+| `docs_instructions` | `KI_DOCS_INSTRUCTIONS` | `cheap` | `standard` / `cheap` | server | applies at once | The instructions over documents: `standard` = which tool for which question; `cheap` = the cheapest path first (cards, then the exact list, then search; a pass only for a topic no card names; read only what is still open); a view with code too gets the same path in one sentence. | None over documents only: the cheap text is the shorter one. With code too: about 15 tokens a session. | not measured |
 | `docs_grep` | `KI_DOCS_GREP` | `on` | `on` / `off` | server | applies at once | `on`: the tool `docs_grep` is offered. | None until it is called; a call reads the text of every document in scope. | 4 patterns on 510 contracts: the same document sets as `grep -rilE` (17, 5, 11, 8 documents), 0.2-0.5 s a call |
 | `docs_grep_timeout` | `KI_DOCS_GREP_TIMEOUT` | `20` | 1–600 | project | applies at once | Seconds one `docs_grep` call may take, also its SQL statement timeout. Documents not reached are listed as not searched, never dropped. | A longer limit holds a worker and a database connection longer. | not measured |
 | `docs_grep_lines` | `KI_DOCS_GREP_LINES` | `5` | 1–100 | project | applies at once | Matching lines shown per document with `lines: true`; the call's `limit` overrides it. | More lines: a longer answer. | not measured |
+| `docs_grep_line_chars` | `KI_DOCS_GREP_LINE_CHARS` | `300` | 60–2,000 | project | applies at once | Characters shown of one line of a document in `grep` and in `docs_grep` with `lines: true`: a window around the match. | Fewer: a shorter answer, less context around the match. | not measured |
 | `docs_grep_fold` | `KI_DOCS_GREP_FOLD` | `on` | `on` / `off` | project | applies at once | `on`: `docs_grep` ignores accents ('Riga' finds 'Rīga'); the call's `fold` overrides it. | None measured. | not measured |
 | `docs_grep_cache_mb` | `KI_DOCS_GREP_CACHE_MB` | `64` | 0–4,096 | server | applies at once | Megabytes of PDF and office text `docs_grep` keeps in memory between calls. `0` = none. | Server memory; with `0` every call extracts every PDF again. | not measured |
 | `cards_cmd` | `KI_CARDS_CMD` | empty | text | server | applies at once | Add-on `docs-cards`: a command that reads a prompt on stdin and prints the card (JSON). Read at each build. (Postgres only) | The owner's model: its time and tokens. | not measured |
@@ -127,7 +131,10 @@ when this table and the registry differ.
 | `scan_time` | `KI_SCAN_TIME` | `1800` | a whole number from 10 | server | applies at once | Add-on `docs-cards`, `docs_scan`: seconds one pass may run; no new call starts past it. (Postgres only) | A long pass holds model capacity. | measured 2026-12-22 on 510 English contracts: about 3 minutes a topic with 6 calls side by side |
 | `scan_vec_k` | `KI_SCAN_VEC_K` | `300` | 0–20,000 | server | applies at once | Add-on `docs-cards`, `docs_scan`: nearest chunks taken per vector query (the definition and each paraphrase): the width of the candidate search. `0` = no vector leg. (Postgres only) | More candidates to judge. | measured 2026-12-22 on 510 English contracts, two topics: the vector leg alone found 0.86-0.90 of the labelled documents, the text patterns alone 0.19-0.37 |
 | `scan_doc_chars` | `KI_SCAN_DOC_CHARS` | `10000` | a whole number from 1,000 | server | applies at once | Add-on `docs-cards`, `docs_scan`: characters of passages one judging prompt holds, the best passages first. (Postgres only) | Tokens per call. Too few: the clause of a long document is not shown to the model. | not measured |
-| `scan_wait` | `KI_SCAN_WAIT` | `10` | 0–60 | server | applies at once | Add-on `docs-cards`, `docs_scan`: seconds a call waits for its pass before it answers with the progress. (Postgres only) | Holds the request that long. | not measured |
+| `scan_wait` | `KI_SCAN_WAIT` | `10` | 0–1,800 | server | applies at once | Add-on `docs-cards`, `docs_scan`: seconds a call waits for its pass, its own or one that runs already. Past them it answers when to call again. A value longer than a pass (600) makes one call enough. (Postgres only) | Holds the request that long: the client's and a proxy's own time limits must be longer. | 5 finished passes on 510 English contracts took 4 to 7 minutes; with 10 seconds, agents asked for the progress in 129 of 134 calls a run |
+| `scan_cards` | `KI_SCAN_CARDS` | `on` | `on` / `off` | server | applies at once | Add-on `docs-cards`, `docs_scan`: `on` compares a new topic with the checklist of the card schema first. When a check is the same thing under another name, the list comes from the cards and no pass runs (`force: true` runs it). `off`: every new topic gets a pass. (Postgres only) | One small model call for a new topic, kept with it. | recorded runs on 510 English contracts: 3 of 6 passes a run were for topics the cards held, about 1.2 million tokens each; there the cards' lists had F1 0.64-0.87, the passes' 0.46-0.78 |
+| `mcp_tasks` | `KI_MCP_TASKS` | `on` | `on` / `off` | server | applies at once | `on`: a client that declares the MCP extension `io.modelcontextprotocol/tasks` gets a task handle for a `docs_scan` that has to work, and asks for the result with `tasks/get`; no request stays open. Other clients see no difference. (Postgres only) | None for a client without the extension. With it, one short request every 5 seconds per running task. | not measured |
+| `http_progress` | `KI_HTTP_PROGRESS` | `off` | `on` / `off` | server | applies at once | `on`: `ki-http` answers a long call that waits more than 5 seconds as an event stream, with a progress line every 5 seconds, when the client accepts one. A proxy that closes silent requests then leaves it open. | None measured, and not yet tried with a real client or proxy: off by default. A proxy in front must pass a stream. | not measured |
 | `ocr_jobs` | `KI_OCR_JOBS` | `auto` | `auto` or a whole number from 1 | project | applies at once | Pages of one scan read side by side; the text keeps the page order. Read by the next build. | Memory: at worst jobs x `KI_EXTRACT_MAX_MEM_MB`; CPU cores. | a 34-page scan: 492 s with 1 job, 171 s with 4 |
 | `embed_release` | `KI_EMBED_RELEASE` | `auto` | text | server | applies at once | After a build embedded new text: `auto` restarts `ki-embed.service` to free its memory only when it runs, serves `KI_EMBED_URL` and belongs to this instance; `off` never; a unit name restarts that unit. (Postgres only) | A restart reloads the model (about 1.5 s) on the next embedding. | not measured |
 | `tools_by_content` | `KI_TOOLS_BY_CONTENT` | `on` | `on` / `off` | server | applies at once | `on`: the instructions and the tool list follow what the caller's projects hold; a documents-only view lists no code tools. `off`: every tool and the code text. | None. | not measured whether an agent now picks KI next to other tools; before, it made 0 KI search calls in 3 of 3 runs |
@@ -147,7 +154,7 @@ goes into the project's own `[project.settings]` (recipe below).
 |---|---|---|
 | `default` | Mixed content, questions about one fact: the built-in defaults. | none: the defaults |
 | `code` | Code repositories with their READMEs and specs next to the code. | `in_code_docs = 1` |
-| `contracts` | Long documents of one form (contracts), questions that ask for every document with a clause. | `docs_lex_split = on`, `extract = 1` |
+| `contracts` | Long documents of one form (contracts), questions that ask for every document with a clause. | `docs_lex_split = on`, `extract = 1`, `docs_brief = on`, `docs_grep_line_chars = 160`, `docs_read_lines = 15`, `docs_part_chars = 1500`, `docs_whole_chars = 4000` |
 | `legal` | Laws and court decisions: long texts with headings, questions about one exact fact. | `docs_lex_split = on`, `docs_number_terms = on`, `chunking = sections` |
 | `scans` | Scanned PDFs. Set `ocr_langs` in the project to the language of the scans, that language first. | `extract = 1` |
 | `notes` | Short notes and a personal wiki: Markdown only, no code folders. | none: the defaults |
@@ -196,18 +203,17 @@ Each recipe names the profile, the tools, what to turn, what to expect and what 
 - **Turn:** `docs_lex_split` stays `on`: keywords alone found the right contract in the top 5 for 11 of 28
   questions with one query, 28 of 28 word by word. `docs_whole_chars` and `docs_read_lines` decide how much
   one `docs_get` returns; a smaller read costs fewer tokens and more second reads.
-- **Expect:** point questions answered (29 of 29 in 3 of 3 runs, hybrid search). "Find all": with `docs_grep`,
-  `docs_filter` and `docs_scan` an agent that had only KI reached mean F1 0.83 on 8 lists (3 runs). The
-  same agent model with plain grep reached 0.84, with SQL over the bench's cards 0.87 (one run each). On 6
-  held-out lists: KI 0.68, the other methods 0.67-0.70. It is level with the other methods or a little
-  behind; it does not beat them. Before this work `search` alone reached 0.48 (an earlier version of the
-  agent model).
+- **Expect:** point questions answered (29 of 29 in 3 of 3 runs). "Find all": an agent that had only KI
+  reached mean F1 0.81 on 8 lists (3 runs); the same agent model with plain grep reached 0.85, with SQL over
+  the bench's cards 0.87 (one or two runs each). On 6 held-out lists: KI 0.68, the other methods 0.67-0.70.
+  It is level with the other methods or a little behind; it does not beat them.
 - **Costs:** text extraction at build time; the cards add-on needs a model at build time (13.5 M tokens of a
-  small model for 510 contracts). An agent run with `docs_scan` is slow and costly: 12 minutes and about
-  460k new agent tokens for 37 questions, against 5 minutes and 260-340k with grep or SQL over cards (the
-  same agent model, one run each). Tell the agent to
-  use `docs_filter` for what the cards name and `docs_scan` only for a topic they lack, and to confirm what a
-  pass lists.
+  small model for 510 contracts). With this profile an agent session of 37 questions took 174k new agent
+  tokens, against 461k without its short answers and 263-294k with grep or SQL over cards. It also took 12
+  minutes against 5, and its passes spent 2.8 M tokens of the small model. All numbers, prices and the calls
+  by tool: [Measured](benchmark.md).
+- **Also set:** `KI_SCAN_WAIT=600` (a `docs_scan` call waits for its pass; the client's tool timeout must be
+  longer) and the add-on switch `tool-multicall` (`batch`). The bench ran with both.
 
 ### Laws, and one exact fact
 

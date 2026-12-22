@@ -232,6 +232,22 @@ REGISTRY: dict[str, Tunable] = {t.key: t for t in (
             "Rows per sheet of an Excel, CSV or TSV file that go into the text of the document. They are found by "
             "exact words and get no vectors. `0` = only the sheet names, the column names and the number of rows.",
             "More rows: more keyword terms in the index and longer documents.", zero=True),
+    # --- what an agent's run over documents costs ---------------------------------------------------------
+    Tunable("docs_brief", "KI_DOCS_BRIEF", "onoff", "off", "project", "at once",
+            "`on`: `search`, `grep`, `docs_grep`, `docs_filter` and `docs_scan` answer in a short form: a "
+            "document by its file name, one line per hit or document, lines of code under the name of their file, values "
+            "marked `verified at line N`. A call's `detail: true` gives the full form, `detail: false` the short one.",
+            "Titles, scores and context lines are not shown; quotes are cut to about 100 characters."),
+    Tunable("docs_check", "KI_DOCS_CHECK", "onoff", "on", "server", "at once",
+            "`on`: `grep` (or `docs_grep`) and `docs_filter` take `docs`, a list of document names: one call says for each "
+            "listed document whether it holds the pattern (with the line), or gives its card values.",
+            "The argument's description, about 60 tokens per tool list."),
+    Tunable("docs_instructions", "KI_DOCS_INSTRUCTIONS", "choice", "cheap", "server", "at once",
+            "The instructions over documents: `standard` = which tool for which question; `cheap` = the "
+            "cheapest path first (cards, then the exact list, then search; a pass only for a topic no card names; "
+            "read only what is still open); a view with code too gets the same path in one sentence.",
+            "None over documents only: the cheap text is the shorter one. With code too: about 15 tokens a session.",
+            choices=("standard", "cheap")),
 
     # --- docs_grep: exhaustive text search -------------------------------------------------------------------
     Tunable("docs_grep", "KI_DOCS_GREP", "onoff", "on", "server", "at once",
@@ -248,6 +264,11 @@ REGISTRY: dict[str, Tunable] = {t.key: t for t in (
             "Matching lines shown per document with `lines: true`; the call's `limit` overrides it.",
             "More lines: a longer answer.",
             minimum=1, maximum=100),
+    Tunable("docs_grep_line_chars", "KI_DOCS_GREP_LINE_CHARS", "int", "300", "project", "at once",
+            "Characters shown of one line of a document in `grep` and in `docs_grep` with `lines: true`: a window "
+            "around the match.",
+            "Fewer: a shorter answer, less context around the match.",
+            minimum=60, maximum=2000),
     Tunable("docs_grep_fold", "KI_DOCS_GREP_FOLD", "onoff", "on", "project", "at once",
             "`on`: `docs_grep` ignores accents ('Riga' finds 'Rīga'); the call's `fold` overrides it.",
             "None measured."),
@@ -349,10 +370,33 @@ REGISTRY: dict[str, Tunable] = {t.key: t for t in (
             "Tokens per call. Too few: the clause of a long document is not shown to the model.",
             minimum=1000, backend="postgres"),
     Tunable("scan_wait", "KI_SCAN_WAIT", "int", "10", "server", "at once",
-            "Add-on `docs-cards`, `docs_scan`: seconds a call waits for its pass before it answers with the "
-            "progress.",
-            "Holds the request that long.",
-            minimum=0, maximum=60, backend="postgres"),
+            "Add-on `docs-cards`, `docs_scan`: seconds a call waits for its pass, its own or one that runs already. "
+            "Past them it answers when to call again. A value longer than a pass (600) makes one call enough.",
+            "Holds the request that long: the client's and a proxy's own time limits must be longer.",
+            minimum=0, maximum=1800, backend="postgres",
+            measured="5 finished passes on 510 English contracts took 4 to 7 minutes; with 10 seconds, agents asked "
+                     "for the progress in 129 of 134 calls a run"),
+    Tunable("scan_cards", "KI_SCAN_CARDS", "onoff", "on", "server", "at once",
+            "Add-on `docs-cards`, `docs_scan`: `on` compares a new topic with the checklist of the card schema first. "
+            "When a check is the same thing under another name, the list comes from the cards and no pass runs "
+            "(`force: true` runs it). `off`: every new topic gets a pass.",
+            "One small model call for a new topic, kept with it.",
+            backend="postgres",
+            measured="recorded runs on 510 English contracts: 3 of 6 passes a run were for topics the cards held, about "
+                     "1.2 million tokens each; there the cards' lists had F1 0.64-0.87, the passes' 0.46-0.78"),
+
+    # --- calls that take minutes ------------------------------------------------------------------------------
+    Tunable("mcp_tasks", "KI_MCP_TASKS", "onoff", "on", "server", "at once",
+            "`on`: a client that declares the MCP extension `io.modelcontextprotocol/tasks` gets a task handle for a "
+            "`docs_scan` that has to work, and asks for the result with `tasks/get`; no request stays open. Other "
+            "clients see no difference.",
+            "None for a client without the extension. With it, one short request every 5 seconds per running task.",
+            backend="postgres"),
+    Tunable("http_progress", "KI_HTTP_PROGRESS", "onoff", "off", "server", "at once",
+            "`on`: `ki-http` answers a long call that waits more than 5 seconds as an event stream, with a progress "
+            "line every 5 seconds, when the client accepts one. A proxy that closes silent requests then leaves it open.",
+            "None measured, and not yet tried with a real client or proxy: off by default. A proxy in front must pass a "
+            "stream."),
 
     # --- OCR and the build ------------------------------------------------------------------------------------
     Tunable("ocr_jobs", "KI_OCR_JOBS", "int", "auto", "project", "at once",

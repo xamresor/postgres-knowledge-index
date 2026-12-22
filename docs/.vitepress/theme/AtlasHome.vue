@@ -233,7 +233,8 @@ import AtlasThreadsStage from './AtlasThreadsStage.vue'
         </div>
       </div>
       <p class="atlas-nocode-fact">
-        <a :href="withBase('/faq')">All questions</a> &middot; <a :href="withBase('/about')">Who makes KI</a>
+        <a :href="withBase('/faq')">All questions</a> &middot;
+        <a :href="withBase('/benchmark')">Measured: tokens and price</a> &middot; <a :href="withBase('/about')">Who makes KI</a>
         &middot; <a href="https://stemcell.sereda.lv/?ref=ki">Stem Cell: our AI workers for your own server</a>
       </p>
     </section>

@@ -37,6 +37,13 @@ def _column(ref: str) -> int | None:
     return n - 1
 
 
+def is_date_format(code: str) -> bool:
+    """Is this number format a date or a time of day?"""
+    code = _NOT_FORMAT.sub("", code)
+    return bool(re.search(r"[ymdhs]", code.split(";")[0], re.I)) and not _ELAPSED.search(code) \
+        and "general" not in code.lower()
+
+
 def _date_styles(pkg: Package, part: str | None) -> set[int]:
     """Indexes of the cell styles whose number format is a date or a time."""
     if not part or part not in pkg.names:
@@ -45,9 +52,7 @@ def _date_styles(pkg: Package, part: str | None) -> set[int]:
     custom = {}
     for el in root.iter():
         if tag(el) == "numFmt":
-            code = _NOT_FORMAT.sub("", el.get("formatCode") or "")
-            custom[el.get("numFmtId")] = bool(re.search(r"[ymdhs]", code.split(";")[0], re.I)) \
-                and not _ELAPSED.search(code) and "general" not in code.lower()
+            custom[el.get("numFmtId")] = is_date_format(el.get("formatCode") or "")
     xfs = next((el for el in root if tag(el) == "cellXfs"), None)
     out = set()
     for i, xf in enumerate(xfs if xfs is not None else ()):
