@@ -421,3 +421,4 @@ a finite number is left out.
 |---|---|---|
 | `KI_URL` | — | The shared server's `/mcp` address for `ki-login`. |
 | `KI_API_TOKEN` | — | Token for the local HTTP API (`ki-api --token`). With a token, every request needs it, the dashboard files too, so the browser dashboard does not open: use it without a token on loopback, or through an SSH tunnel. |
+| `KI_READ_TOKEN` | — | A second token for `ki-api` that only reads: tools that write (`inbox_put`, and any plugin tool not marked `readOnlyHint`) are not listed and are refused, also inside `batch` and `run_code`. Needs `KI_API_TOKEN` and must differ from it. For a bot or a script that only asks. |

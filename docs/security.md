@@ -94,6 +94,7 @@ sure, run the container with no outgoing network except your embedding endpoint 
 
 1. **One shared token** (`ki-api`, port 8899): every caller sends `KI_API_TOKEN`. Bound to `127.0.0.1` of the
    host in the stack; binding off loopback without a token is refused. Good for one person or a trial.
+   A second token, `KI_READ_TOKEN`, only reads: give it to a bot or a script that must not save files into the index.
 2. **Your own identity system** (`ki-http`, [access protocol](access-protocol.md)): two webhooks of yours decide
    who signs in and which projects each person sees. SSO, MFA and offboarding then live in your system.
 3. **KI's own users** (`contrib/users`): names, passwords (scrypt), personal tokens, per-project grants, an admin

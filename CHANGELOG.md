@@ -14,6 +14,10 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+### Added
+- **`KI_READ_TOKEN`: a second key for `ki-api` that only reads.** Tools that write (`inbox_put`) are not listed for it
+  and are refused, also inside `batch` and `run_code`. For a bot or a script that asks questions.
+
 ## [0.22.2] — 2026-12-22
 
 ### Added

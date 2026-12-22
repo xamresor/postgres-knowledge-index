@@ -2452,6 +2452,19 @@ def tool_on(name: str) -> bool:
     return addons.tool_on(name)
 
 
+# True while a call with the read-only key runs (bin/ki_api.py KI_READ_TOKEN). A context variable, so the calls
+# inside batch and run_code carry it too.
+READ_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar("ki_read_only", default=False)
+
+
+def writes(name: str) -> bool:
+    """A tool that may change something. The core's own tools only read; a tool of a plugin counts as one that
+    writes unless it says `readOnlyHint: true`."""
+    if name not in PLUGIN_TOOLS:
+        return False
+    return (TOOLS_BY_NAME[name].get("annotations") or {}).get("readOnlyHint") is not True
+
+
 def tools(projects: list[str] | None = None) -> list[dict]:
     """The tools this server publishes to a caller who sees `projects` (None: every project): the core
     ones and those of the add-ons that are on, without the ones that cannot answer for what the projects
@@ -2459,7 +2472,8 @@ def tools(projects: list[str] | None = None) -> list[dict]:
     import surface  # noqa: PLC0415
     out = [({**t, "_meta": {**(t.get("_meta") or {}), "anthropic/alwaysLoad": True}}
             if t["name"] in ALWAYS_LOAD else t) for t in TOOLS
-           if tool_on(t["name"]) and not (t["name"] == "docs_grep" and tool_on("grep"))]
+           if tool_on(t["name"]) and not (t["name"] == "docs_grep" and tool_on("grep"))
+           and not (READ_ONLY.get() and writes(t["name"]))]
     return surface.compose(out, projects) if surface.by_content() else out
 
 _JSON_TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool,
@@ -4129,6 +4143,8 @@ def _call_tool(name: str, args: dict, allowed: set[str] | None = None, caller: s
     `allowed` = the projects the caller may see; None = everything (local use). `caller` names who
     asks (the shared server's user): a cursor is only valid for the caller and the projects that made it."""
     args = dict(args or {})
+    if READ_ONLY.get() and writes(name):
+        raise ToolError(f"{name}: this key only reads")
     _refresh_projects()
     if name in TOOLS_BY_NAME and not tool_on(name):
         import code_guard  # noqa: PLC0415
