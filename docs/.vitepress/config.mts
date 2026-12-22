@@ -249,7 +249,7 @@ export default defineConfig({
       tags.push(['link', { rel: 'alternate', hreflang: 'x-default', href: `${SITE}/${name}` }])
     }
     if (NOINDEX.has(pageData.relativePath) || pageData.isNotFound) tags.push(['meta', { name: 'robots', content: 'noindex' }])
-    if (pageData.relativePath === 'index.md') tags.push(['script', { type: 'application/ld+json' }, JSON.stringify(APP_LD)])
+    if (/^(\w\w\/)?index\.md$/.test(pageData.relativePath)) tags.push(['script', { type: 'application/ld+json' }, JSON.stringify(APP_LD)])
     return tags
   },
   title: 'Knowledge Index',
