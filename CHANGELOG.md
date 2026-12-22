@@ -14,6 +14,20 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+## [0.22.1] — 2026-12-22
+
+### Fixed
+- **`ki/provenance`: a UTC author date is written `+00:00`, never `Z`.** Newer git versions write `Z` for a
+  commit made in UTC, so `sources[].git.date` broke the format the contract and its JSON Schema state, and
+  differed from `blame.date` in the same answer. Other offsets are unchanged.
+
+### Changed
+- **The measured comparison in [tuning](docs/tuning.md) is corrected.** The 0.22.0 text compared KI runs with
+  runs of the other methods made a day earlier, on an earlier version of the agent model. Run again on the
+  same model (one run each): grep mean F1 0.84 and 300k new tokens, SQL over cards 0.87 and 263k, against KI
+  0.83 and 461k. So KI is level or a little behind in quality and costs 1.3 to 1.8 times more, not four
+  times. The "before" numbers of 0.22.0 (0.48, 303k) are from the earlier model too.
+
 ## [0.22.0] — 2026-12-22
 
 Search over documents, after a bench of 2026-12-21 on 510 English contracts and 45 Latvian legal texts showed

@@ -194,14 +194,16 @@ Each recipe names the profile, the tools, what to turn, what to expect and what 
 - **Turn:** `docs_lex_split` stays `on`: keywords alone found the right contract in the top 5 for 11 of 28
   questions with one query, 28 of 28 word by word. `docs_whole_chars` and `docs_read_lines` decide how much
   one `docs_get` returns; a smaller read costs fewer tokens and more second reads.
-- **Expect:** point questions answered (29 of 29 in 3 of 3 runs, hybrid search). "Find all": `search` alone
-  reached mean F1 0.48; plain grep 0.72-0.76; the bench's own cards 0.80-0.83. With `docs_grep`,
-  `docs_filter` and `docs_scan` an agent that had only KI reached 0.83 on the same 8 lists (3 runs), level
-  with SQL over the bench's cards, and 0.68 on 6 held-out lists, where the other methods reached 0.67-0.70.
-  It ties the best method; it does not beat it.
+- **Expect:** point questions answered (29 of 29 in 3 of 3 runs, hybrid search). "Find all": with `docs_grep`,
+  `docs_filter` and `docs_scan` an agent that had only KI reached mean F1 0.83 on 8 lists (3 runs). The
+  same agent model with plain grep reached 0.84, with SQL over the bench's cards 0.87 (one run each). On 6
+  held-out lists: KI 0.68, the other methods 0.67-0.70. It is level with the other methods or a little
+  behind; it does not beat them. Before this work `search` alone reached 0.48 (an earlier version of the
+  agent model).
 - **Costs:** text extraction at build time; the cards add-on needs a model at build time (13.5 M tokens of a
   small model for 510 contracts). An agent run with `docs_scan` is slow and costly: 12 minutes and about
-  460k new agent tokens for 37 questions, against 4 minutes and 107k with SQL over cards. Tell the agent to
+  460k new agent tokens for 37 questions, against 5 minutes and 260-340k with grep or SQL over cards (the
+  same agent model, one run each). Tell the agent to
   use `docs_filter` for what the cards name and `docs_scan` only for a topic they lack, and to confirm what a
   pass lists.
 

@@ -300,6 +300,20 @@ class GitFacts(unittest.TestCase):
                        env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull})
         return _git(self.repo, "rev-parse", "HEAD")
 
+    def test_a_utc_author_date_is_written_with_its_offset(self):
+        """git writes a UTC author date as `...Z` (newer versions) or `...+00:00`: the answer always says
+        `+00:00`, as the contract promises and as blame does."""
+        with open(os.path.join(self.repo, "app", "Utc.php"), "w") as f:
+            f.write("<?php\nclass Utc {}\n")
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+               "GIT_AUTHOR_DATE": "2026-12-01T08:00:00+00:00", "GIT_COMMITTER_DATE": "2026-12-01T08:00:00+00:00"}
+        for argv in (["add", "-A"], ["-c", "user.name=Ann Dev", "-c", "user.email=ann@example.com",
+                                     "-c", "commit.gpgsign=false", "commit", "-q", "-m", "utc"]):
+            subprocess.run(["git", "-C", self.repo, *argv], check=True, capture_output=True, env=env)
+        got = ki_core.provenance("shop-api:app/Utc.php:1: <?php", want="git,blame")
+        self.assertEqual(got["sources"][0]["git"]["date"], "2026-12-01T08:00:00+00:00")
+        self.assertEqual(got["sources"][0]["blame"]["date"], "2026-12-01T08:00:00+00:00")
+
     def test_blame_names_the_commit_of_each_line(self):
         second = self._second_commit()
         got = ki_core.provenance("shop-api:app/Order.php:1: <?php\nshop-api:app/Order.php:2: class Order", want="blame")

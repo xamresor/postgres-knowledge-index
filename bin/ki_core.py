@@ -900,7 +900,9 @@ def _git_last_commit(path: str) -> dict | None:
     if p.returncode != 0 or len(part) != 7 or not _is_commit(part[0]):
         return None
     state = "E" if part[4] == "N" and part[0] in _signed_commits(path, [part[0]]) else part[4]
-    facts = {"commit": part[0], "date": part[1], "author": part[2], "author_email": part[3],
+    # git writes a UTC author date as "...Z" in newer versions and "...+00:00" in older ones: one form
+    date = part[1][:-1] + "+00:00" if part[1].endswith("Z") else part[1]
+    facts = {"commit": part[0], "date": date, "author": part[2], "author_email": part[3],
              "signature": _GIT_SIGNATURE.get(state, "cannot-check")}
     if part[4] in ("G", "U") and part[5]:
         facts["signer"] = part[5]
