@@ -12,6 +12,14 @@ The single source of truth for the current version is the `VERSION` file. It is 
 > plugin/cartridge manifest version). Those numbers and this repo's version are independent and will
 > diverge — don't sync them.
 
+## [Unreleased]
+
+### Changed
+
+- The page [Measured](docs/benchmark.md) has two more rows: KI 0.23.2 with no model anywhere and KI 0.23.2
+  with index cards and the passes off. Without the passes a session takes 5 to 6 minutes, as with plain grep,
+  and the lists are not worse.
+
 ## [0.23.2] — 2026-12-22
 
 Every part of the server has a switch, and every switch says how far it is proven.
