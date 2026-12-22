@@ -11,8 +11,8 @@
 | `review_context` | a diff: what changed, what depends on it, the routes and screens it reaches, the docs to check |
 | `search` | docs and code by meaning: the best classes and functions with `file:line`, the source of the best few functions (`functions`, default 2), and the docs with the file to open and the matching lines |
 | `docs_get` | a document, or the part of it a hit points to (`path:line`, `line`/`lines`, `section`) |
-| `docs_grep` | every document whose text matches a regular expression: a complete, counted list |
-| `code_grep` | exact text with a regular expression: config keys, SQL, error messages, full lists |
+| `grep` | exact text with a regular expression, over code and documents: the lines (with context), only the files, or the counts |
+| `code_grep` | the code half of `grep`, under its older name |
 | `code_read` | lines of one code file, for when the answer needs the code itself |
 | `file_info` | everything known about one file, without its text: asked by `path` or by `route` |
 | `repo_map` | a first look at a project: what most of the code leans on; with `unused`, dead-code candidates |
@@ -35,7 +35,27 @@ to read with `docs_get`. How much one read returns is set by `docs_whole_chars`,
 `docs_part_chars` ([tuning](tuning.md)). One read at the hit line held the answer for 11 of 28 contract
 questions in a bench; the agent often needs a second read.
 
-`docs_grep` searches the text of every document with a regular expression (ripgrep syntax). The answer
+`grep` is one exact search over the code and the documents, with the options of a grep: `mode` (`content`, `files`,
+`count`), `context` (lines around a match, up to 10), `where` (`all`, `code`, `docs`), `ignore_case`, `glob`,
+`path`, `limit`. It also takes the spellings of Claude Code's Grep (`-i`, `-C`, `output_mode`, `head_limit`). The
+first line counts what was found and names what was not searched:
+
+```
+[grep: code: 22 lines in 3 files; 2 documents match, of 3 searched; every indexed document in scope was searched; …]
+=== code ===
+shop:app/Pay.php-3- function pay() {
+shop:app/Pay.php:4: return INVOICE;
+=== docs ===
+qmd://ki-shop/contracts/a.md: 1 line
+  L4: INVOICE nr 7
+```
+
+The code part follows the rules of `code_grep` (source access, the daily quota, hidden files), the documents part
+those of `docs_grep` below. Lines of a private key are never shown as context. It is not a shell: a filter or a
+sort over an answer is work for `run_code`. `KI_GREP=off` lists `docs_grep` instead.
+
+`docs_grep`, the documents half, is not listed next to `grep` but still answers when called. It searches the text
+of every document with a regular expression (ripgrep syntax). The answer
 starts with a count line: how many documents match, how many were searched, and how many could not be
 searched (a scan without stored text, a file not on this server, the time budget). Then one line per
 document (path, matching lines, title), complete and sorted by path. With `lines: true` it shows the

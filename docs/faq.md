@@ -53,12 +53,11 @@ TypeScript frontends. The graph itself comes from a parser that covers many more
 
 ## Which files can it read?
 
-Besides code: Markdown, PDF, Word (`.docx`, `.rtf`), OpenDocument text, e-books (`.epub`), web pages, Jupyter
-notebooks, plain text formats, and scans and photos through OCR on your own machine. From `.csv` and `.tsv` files it
-takes the column names and the number of rows.
-
-Built and coming in the next release: Excel, PowerPoint, the older `.doc` and `.xls`, mail with its attachments
-(`.eml`, `.msg`), signed containers (`.edoc`, `.asice`) and subtitles.
+Besides code: Markdown, PDF, Word (`.docx`, `.doc`, `.rtf`), Excel (`.xlsx`, `.xlsm`, `.xls`), PowerPoint
+(`.pptx`), OpenDocument text, mail with its attachments (`.eml`, `.msg`), signed containers (`.edoc`, `.asice`),
+subtitles, e-books (`.epub`), web pages, Jupyter notebooks, plain text formats, and scans and photos through OCR on
+your own machine. Rows of tables are searchable by their exact words. A signature in a signed container is named, not
+verified.
 
 ## How do I install it?
 

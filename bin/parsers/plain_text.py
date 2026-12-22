@@ -5,26 +5,29 @@
                          index cuts them by section like a .md file
     .html .htm           the visible text: headings, paragraphs, list items; no script or style
     .ipynb               the markdown cells; code cells are code, not documentation
-    .csv .tsv            the column names and the number of rows; no row goes into the index
+    .csv .tsv            the column names, the number of rows, and the rows (KI_TABLE_ROWS; no vectors)
 
 One parser for all of them, not one file per format: each is a few lines of text handling.
 """
 from __future__ import annotations
 
 import csv
+import io
 import json
 import re
 from html.parser import HTMLParser
 from pathlib import Path
 
 from . import DEFAULT_MAX_OUTPUT_MB, EXTRACTED, ExtractError, _mb
+from ._tables import Sheet, max_rows, render
 
 EXTENSIONS = (".txt", ".rst", ".adoc", ".org", ".html", ".htm", ".ipynb", ".csv", ".tsv")
 REQUIRES: tuple[str, ...] = ()
 CONFIDENCE = EXTRACTED
 PRIORITY = 30
 
-MAX_COLUMNS = 200
+TABLES = True          # the text depends on KI_TABLE_ROWS (bin/extract)
+
 RST_UNDERLINE = re.compile(r"^([=\-~^\"'`#*+:.])\1{2,}\s*$")
 ADOC_HEADING = re.compile(r"^(={1,6})\s+(\S.*)$")
 ORG_HEADING = re.compile(r"^(\*{1,6})\s+(\S.*)$")
@@ -115,21 +118,22 @@ def _notebook(path: Path, text: str) -> str:
 
 
 def _table(path: Path, text: str) -> str:
-    """Column names and the row count. The rows are data, and data does not go into the index."""
+    """Column names, the row count and the rows, as every spreadsheet writes them (_tables.py)."""
     delimiter = "\t" if path.suffix.lower() == ".tsv" else ","
     if delimiter == ",":
         try:
             delimiter = csv.Sniffer().sniff(text[:4096], delimiters=",;|\t").delimiter
         except csv.Error:
             pass
-    rows = csv.reader(text.splitlines(), delimiter=delimiter)
-    header = next((r for r in rows if any(c.strip() for c in r)), None)
-    if not header:
-        return ""
-    count = sum(1 for r in rows if any(c.strip() for c in r))
-    names = [c.strip()[:100] for c in header[:MAX_COLUMNS]]
-    more = f" (and {len(header) - MAX_COLUMNS} more)" if len(header) > MAX_COLUMNS else ""
-    return f"# {path.name}\n\nColumns: {', '.join(names)}{more}\n\n{count} rows\n"
+    sheet = Sheet("", max_rows())
+    try:
+        rows, line = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter), 1
+        for row in rows:
+            sheet.add(row, line)
+            line = rows.line_num + 1        # a quoted cell may take several lines
+    except csv.Error as e:
+        raise ExtractError(f"{path.name}: not a readable table ({e})") from e
+    return render(path.name, [sheet])
 
 
 def extract(path: Path) -> str:

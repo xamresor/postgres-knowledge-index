@@ -37,6 +37,7 @@ import time
 from pathlib import Path
 
 import parsers
+from parsers import _tables
 
 MANIFEST = ".ki-extracted.json"   # in the --into dir: target -> source, size, mtime, parser
 _STAMP = re.compile(r"(?m)^extracted_at: .*$")
@@ -196,7 +197,9 @@ def main(argv: list[str]) -> int:
         mods = parsers.runnable(path)
         # The parsers that could run, by name: a cached failure or a kept text is reused only while
         # this set is the same, so installing tesseract retries a scan that pdftotext could not read.
-        tried = "+".join(_parser_name(m) for m in mods)
+        # KI_TABLE_ROWS is part of the name where it shapes the text, so a new value extracts again.
+        tried = "+".join(_parser_name(m) + (f"[rows={_tables.max_rows()}]" if getattr(m, "TABLES", False) else "")
+                         for m in mods)
         old = manifest.get(key) or {}
         same = old.get("size") == st.st_size and old.get("mtime_ns") == st.st_mtime_ns
         old_set = old.get("parsers", old.get("parser"))

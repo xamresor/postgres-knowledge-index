@@ -42,6 +42,8 @@ CONTENT: dict[str, tuple[frozenset, str]] = {
     "search": (BOTH, "a question in plain words, or words that must be in the text -> search (it ranks "
                      "documents by meaning and by words; each hit gives the file and the matching lines)"),
     "docs_get": (DOCS, "read a document from a hit -> docs_get (pass the path the hit gives)"),
+    "grep": (BOTH, "every document that mentions X, as a complete list -> grep (exact text or a regular "
+                   "expression; mode files gives only the list)"),
     "docs_grep": (DOCS, "every document that mentions X, as a complete list -> docs_grep (exact text or a "
                         "regular expression)"),
     "batch": (BOTH, "several independent lookups -> batch"),

@@ -49,6 +49,7 @@ import access
 import addons
 import contracts
 import docs_grade
+import grep_tool
 import graph as graph_io
 import paths
 import pg_backend
@@ -617,7 +618,7 @@ _SITE = re.compile(r"(?:(?<![\w/.-])([A-Za-z0-9][\w.-]*)[ :])?((?:[\w@.-]+/)*[\w
 # reads: its answer is `partial`, and the code sites of its text are added.
 _LEDGER: contextvars.ContextVar[dict | None] = contextvars.ContextVar("ki_sources", default=None)
 # `search` reports every source on its usual paths and says so itself when one of them cannot (_ledger_gap).
-LEDGER_TOOLS = {"code_grep", "code_read", "file_info", "docs_get", "docs_grep", "version", "search"}
+LEDGER_TOOLS = {"grep", "code_grep", "code_read", "file_info", "docs_get", "docs_grep", "version", "search"}
 # The tools that answer from the index (the graph, the routes, the build's own lists): names, relations and
 # places, no text of a file. Each one reports the places and projects of its own rows (_note_index).
 INDEX_TOOLS = {"graph_explain", "graph_affected", "graph_path", "graph_routes", "repo_map", "contracts_search",
@@ -1487,7 +1488,23 @@ def with_source_lines(text: str) -> str:
     return "\n".join(out)
 
 
-def code_grep(args: dict, allowed: set[str] | None) -> str:
+def _code_lines(project: str, path: str, allowed: set[str] | None) -> list[str] | None:
+    """The lines of a file code_grep just matched, for the lines around a match (bin/grep_tool.py)."""
+    if pg_backend.on() and addons.on("code-grep"):
+        with pg_backend.conn() as db:
+            row = db.execute("SELECT content FROM code_files WHERE project = %s AND path = %s", (project, path)).fetchone()
+        return row[0].split("\n") if row else None
+    found = _find_code_file(f"{project}:{path}", allowed)
+    if not found:
+        return None
+    try:
+        with open(found[2], encoding="utf-8", errors="replace", newline="\n") as f:
+            return f.read(5_000_000).split("\n")
+    except OSError:
+        return None
+
+
+def code_grep(args: dict, allowed: set[str] | None, count: bool = False) -> str:
     """Exact text search over the indexed code, read where it lives (bin/project_files.py keeps the same
     files as the build), for what the graph does not hold: config keys, SQL, error messages, strings,
     comments. ripgrep when installed, else grep -E. Only the projects the caller may see are searched."""
@@ -1497,7 +1514,7 @@ def code_grep(args: dict, allowed: set[str] | None) -> str:
     projects, label, _ = scope_projects({**args, "project": args.get("project") or "all"}, allowed)
     names = sorted(PROJECTS) if projects is None else sorted(projects)
     if pg_backend.on() and addons.on("code-grep"):
-        return _code_grep_pg(args, pattern, names, label)
+        return _code_grep_pg(args, pattern, names, label, count)
     roots = code_roots(names)   # the code on this machine (a local server, or a shared one that keeps it)
     if not roots:
         return f"[projects: {label}]\n\n(no indexed code for these projects)"
@@ -1506,7 +1523,8 @@ def code_grep(args: dict, allowed: set[str] | None) -> str:
     rg = shutil.which("rg")
     if rg:
         # --sort path: the same lines in the same order on every call, so `page` is stable
-        cmd = [rg, "--no-config", "--sort", "path", "-n", "-H", "--no-heading", "--max-columns", "300", "--max-count", "20",
+        shape = ["-c"] if count else ["-n", "--max-columns", "300", "--max-count", "20"]
+        cmd = [rg, "--no-config", "--sort", "path", "-H", "--no-heading", *shape,
                "-g", "!graphify-out/**", "-g", "!.env*", "-e", pattern]
         if glob:
             cmd += ["-g", glob]
@@ -1515,7 +1533,8 @@ def code_grep(args: dict, allowed: set[str] | None) -> str:
         cmd += ["-g", "!bootstrap/cache/**"]          # Laravel's generated route/config caches
     else:
         # grep reads hidden files (ripgrep does not): keep secrets and VCS data out
-        cmd = ["grep", "-rEnHI", "--exclude-dir=graphify-out", "--exclude-dir=.git", "-m", "20", "-e", pattern]
+        cmd = ["grep", *(["-rEcHI"] if count else ["-rEnHI", "-m", "20"]), "--exclude-dir=graphify-out",
+               "--exclude-dir=.git", "-e", pattern]
         if glob and "/" not in glob:  # grep's --include sees the file name only; a path glob is matched below
             cmd.append(f"--include={glob}")
         # after --include: with GNU grep the first of them decides what a file matching neither gets
@@ -1749,23 +1768,26 @@ def code_read(args: dict, allowed: set[str] | None) -> str:
 _GREP_LINE = re.compile(r"^([\w.-]+:[^:\n]+):\d+:", re.M)
 
 
-def _code_grep_guarded(args: dict, allowed: set[str] | None) -> str:
+def _code_grep_guarded(args: dict, allowed: set[str] | None, count: bool = False) -> str:
     """code_grep under bin/code_guard.py: refused without source access or over the quota, and every
-    line it prints counts for the caller."""
+    line it prints counts for the caller. `count`: files with their number of matches; each file counts as
+    one line, because a pattern and a yes or no also tell something about the code."""
     import code_guard  # noqa: PLC0415
     try:
         code_guard.check("code_grep")
     except code_guard.Refused as e:
         raise ToolError(str(e)) from None
-    out = code_grep(args, allowed)
+    out = code_grep(args, allowed, count)
     files: dict[str, int] = {}
+    if count:
+        files = {ln.rpartition(":")[0]: 1 for ln in out.split("\n") if re.search(r":\d+$", ln)}
     for m in _GREP_LINE.finditer(out):
         files[m.group(1)] = files.get(m.group(1), 0) + 1
     code_guard.charge(files)
     return out
 
 
-def _code_grep_pg(args: dict, pattern: str, names: list[str], label: str) -> str:
+def _code_grep_pg(args: dict, pattern: str, names: list[str], label: str, count: bool = False) -> str:
     """code_grep in Postgres mode: the same answer from the table code_files (bin/pg_code.py)."""
     import pg_code
     with pg_backend.conn() as db:
@@ -1779,7 +1801,8 @@ def _code_grep_pg(args: dict, pattern: str, names: list[str], label: str) -> str
     for name in roots:
         try:
             with _Job(GRAPH_JOBS, "graph"), pg_backend.conn() as db:
-                lines += pg_code.grep(db, name, pattern, glob, bool(args.get("ignore_case")), limit - len(lines))
+                lines += (pg_code.count if count else pg_code.grep)(
+                    db, name, pattern, glob, bool(args.get("ignore_case")), limit - len(lines))
         except pg_code.TimedOut:
             lines.append(f"{name}: (search timed out: narrow the pattern or add 'glob')")
         except pg_code.Unsupported as e:
@@ -1823,6 +1846,8 @@ def _grep_root(cmd: list[str], root: str, name: str, path_glob: str, lines: list
                 if _grep_hidden(path) or (keep is not None and not keep(path)):
                     continue
                 if path_glob and not fnmatch.fnmatch(path, path_glob.removeprefix("./")):
+                    continue
+                if rest == "0":          # `grep -c` also names the files without a match
                     continue
                 lines.append(f"{name}:{path}:{rest[:300]}")
                 if len(lines) >= limit:
@@ -2049,6 +2074,17 @@ def instructions(projects: list[str] | None = None) -> str:
     return _code_instructions("Code knowledge base over several repos (a Laravel API and its frontends). ", seen)
 
 
+def _exact_text_hint() -> str:
+    """The words for exact text: `grep`, or the older pair of tools when it is off."""
+    if tool_on("grep"):
+        what = ("an exact string, field name, config key, SQL or error text, or every file or document that mentions X"
+                if tool_on("code_grep") else "every document that mentions X, as a complete list")
+        return f"{what} -> grep (not for callers: graph_affected); "
+    return (("an exact string, field name, config key, SQL or error text -> code_grep (not for callers: "
+             "graph_affected); " if addons.on("code-grep") else "")
+            + ("every document that mentions X, as a complete list -> docs_grep; " if _docs_grep_on() else ""))
+
+
 def _code_instructions(lead: str, seen: str) -> str:
     """The text for code: `lead` says what the server holds, `seen` which projects the caller sees."""
     return (
@@ -2061,8 +2097,7 @@ def _code_instructions(lead: str, seen: str) -> str:
         "how A reaches B -> graph_routes (several ways, with the routes they cross) or graph_path (one shortest); "
         + _plugin_instructions() +
         "a diff or a pull request to review -> review_context (pass the git diff); "
-        + ("an exact string, field name, config key, SQL or error text -> code_grep (not for callers: graph_affected); " if addons.on("code-grep") else "") +
-        ("every document that mentions X, as a complete list -> docs_grep; " if _docs_grep_on() else "") +
+        + _exact_text_hint() +
         "a free question -> search (domain docs, code or both). "
         "Trust tag after each edge: scip checked by a compiler index, ext from the syntax, inf matched by "
         "name and can be wrong, der derived by KI. in_domain only groups a symbol with its "
@@ -2175,8 +2210,9 @@ TOOLS = [
          "budget": {"type": "integer", "description": "answer size in tokens (default 1500, max 8000)"},
          "unused": {"type": "boolean", "description": "instead: classes and frontend modules nothing depends "
                                                      "on (dead code candidates, check before deleting)"}}}},
+    grep_tool.TOOL,
     {"name": "code_grep",
-     "description": "Exact text search over the indexed code with a regular expression: config keys, SQL, "
+     "description": "The code half of `grep`, under its older name. Exact text search over the indexed code with a regular expression: config keys, SQL, "
                     "error messages, string literals, comments, anything the graph does not hold. "
                     "Answers project:path:line: text. Not for who calls a method or what breaks: graph_affected "
                     "answers that with the call sites, also through typed variables and across repos.",
@@ -2235,8 +2271,8 @@ TOOLS = [
      "description": "Run a short TypeScript (or JavaScript) program that calls the other tools and returns "
                     "only what you need, in one request: loops, filters, joins of several answers. The "
                     "program is a function body with these globals: `declare function ki(tool: "
-                    "'search'|'graph_routes'|'graph_path'|'graph_explain'|'graph_affected'|'docs_get'|'docs_grep'|"
-                    "'contracts_search'|'connections'|'problems'|'review_context'|'repo_map'|'version' (and 'code_grep' when its add-on is on), args?: Record<string, unknown>): "
+                    "'search'|'graph_routes'|'graph_path'|'graph_explain'|'graph_affected'|'docs_get'|'grep'|"
+                    "'contracts_search'|'connections'|'problems'|'review_context'|'repo_map'|'version', args?: Record<string, unknown>): "
                     "string` (the tool's text answer, same arguments as the tool; throws on an error) and "
                     "`declare function print(...values: unknown[]): void`; `return` gives the result. Types "
                     "are stripped (no enums or namespaces). The program runs in a sandbox (QuickJS in "
@@ -2390,7 +2426,7 @@ TOOLS_BY_NAME = {t["name"]: t for t in TOOLS}
 # Claude Code shows a tool with this mark from the start instead of behind its tool search, which cost a
 # turn in most runs of an A/B test (2026-11-30). Only the tools that answer most questions: each one marked
 # is in the context of every turn.
-ALWAYS_LOAD = ("graph_affected", "contracts_search", "graph_explain", "search", "code_grep", "code_read")
+ALWAYS_LOAD = ("graph_affected", "contracts_search", "graph_explain", "search", "grep", "code_read")
 # Tools that read the code where it lives. On a machine that has the code (a local server, a shared one
 # that keeps its checkouts) they work without an add-on; the add-on `code-grep` instead keeps a copy of
 # the code text in Postgres for a server without the checkouts.
@@ -2407,6 +2443,8 @@ def tool_on(name: str) -> bool:
         return False    # a user with no source code: the tools that print it are not offered
     if name in DISK_TOOLS:
         return (name == "code_grep" and addons.on("code-grep")) or _local_code()
+    if name == "grep":
+        return grep_tool.enabled() and (tool_on("code_grep") or tool_on("docs_grep"))
     if name == "docs_grep":
         return _docs_grep_on()
     if name == "file_info":   # facts about a file, no line of it: also for a user without source access
@@ -2420,7 +2458,8 @@ def tools(projects: list[str] | None = None) -> list[dict]:
     hold (bin/surface.py; the setting tools_by_content=off lists them all)."""
     import surface  # noqa: PLC0415
     out = [({**t, "_meta": {**(t.get("_meta") or {}), "anthropic/alwaysLoad": True}}
-            if t["name"] in ALWAYS_LOAD else t) for t in TOOLS if tool_on(t["name"])]
+            if t["name"] in ALWAYS_LOAD else t) for t in TOOLS
+           if tool_on(t["name"]) and not (t["name"] == "docs_grep" and tool_on("grep"))]
     return surface.compose(out, projects) if surface.by_content() else out
 
 _JSON_TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool,
@@ -3113,7 +3152,7 @@ DOC_BRIDGE = int(os.environ.get("KI_DOC_BRIDGE", "5"))   # docs read per code se
 _DOC_HIT = re.compile(r"^qmd://([^/\s]+)/(\S+?):\d+")
 
 
-DOC_FORMATS = (".md", ".pdf", ".docx", ".odt", ".rtf", ".rst", ".adoc")
+DOC_FORMATS = (".md", ".pdf", ".docx", ".odt", ".rtf", ".rst", ".adoc", ".doc", ".pptx", ".edoc", ".asice")
 _HANDLES: dict[str, dict[str, str]] = {}
 
 
@@ -3205,7 +3244,8 @@ def _doc_shown(coll: str, rel: str, path: str) -> str:
 # backend). Without it the server reads the file again at answer time, and that must stay cheap: a scan is
 # never OCR-ed here (2026-12-21: one search over scans ran 15+ minutes, OCR of each hit one after another),
 # and the other extractions share a time budget per call.
-EXTRACTED_FORMATS = (".pdf", ".docx", ".odt", ".rtf", ".epub")
+EXTRACTED_FORMATS = (".pdf", ".docx", ".odt", ".rtf", ".epub", ".xlsx", ".xlsm", ".xls", ".pptx", ".doc",
+                     ".eml", ".msg", ".edoc", ".asice", ".sce", ".bdoc", ".srt", ".vtt")
 SCAN_FORMATS = (".png", ".jpg", ".jpeg", ".tif", ".tiff")      # pictures: OCR is the only way to read them
 EXTRACT_FILE_TIMEOUT = 60          # seconds, one file at most
 SCAN_NOTE = ("(a scanned document: the server shows its text only with the add-on `docs-text`, which keeps "
@@ -3758,7 +3798,7 @@ def docs_get(path: str, allowed: set[str] | None = None, args: dict | None = Non
 
 # --- docs_grep: every document whose text matches a pattern (bin/docs_grep.py has the why) ----------------
 # Files whose text docs_get extracts (bin/extract); any other document file is read as it is.
-_DOCS_EXTRACTED = (".pdf", ".docx", ".odt", ".rtf", ".epub", ".png", ".jpg", ".jpeg", ".tif", ".tiff")
+_DOCS_EXTRACTED = EXTRACTED_FORMATS + SCAN_FORMATS
 
 
 def _docs_walk(name: str) -> list[dict]:
@@ -3816,6 +3856,25 @@ def _docs_listed(names: list[str]) -> list[dict]:
             for i, c, p, t, s in rows]
 
 
+_PROVENANCE = re.compile(r"extracted_(?:from|by|tool|at): |confidence: (?:EXTRACTED|OCR)$|<!-- Generated from .*Do not edit")
+
+
+def _docs_grep_lines(d: dict) -> list[str] | None:
+    """The lines of a document docs_grep just searched, numbered as its answer numbers them."""
+    if d["stored"]:
+        with pg_docs.conn() as db:
+            row = db.execute("SELECT c.doc FROM doc_documents d JOIN doc_content c ON c.hash = d.hash WHERE d.id = %s",
+                             (d["id"],)).fetchone()
+        return row[0].split("\n") if row else None
+    if d.get("text") is not None:
+        return d["text"].split("\n")
+    try:
+        with open(d["file"], encoding="utf-8", errors="replace", newline="\n") as f:
+            return f.read(20_000_000).split("\n")
+    except (OSError, TypeError):
+        return None
+
+
 def docs_grep(args: dict, allowed: set[str] | None) -> str:
     """Every document of the caller's projects whose text matches `pattern`: the count, then one line per
     document (or its matching lines), complete and sorted by path. The text is the stored text of the
@@ -3831,6 +3890,7 @@ def docs_grep(args: dict, allowed: set[str] | None) -> str:
     ignore_case = bool(args.get("ignore_case"))
     fold = dg.fold_default(names) if args.get("fold") is None else bool(args.get("fold"))
     lines_mode = bool(args.get("lines"))
+    around = int(args.get("context") or 0) if lines_mode else 0     # only from bin/grep_tool.py
     per_doc = max(1, min(int(args.get("limit") or dg.lines_per_doc(names)), dg.LINES_MAX))
     rx = dg.fold_diacritics(pattern) if fold else pattern
     try:
@@ -3888,6 +3948,9 @@ def docs_grep(args: dict, allowed: set[str] | None) -> str:
         return (f"[projects: {label}]\n\n(no document text on this server: the document files are not here and the "
                 "add-on `docs-text` is off, so nothing can be searched. To keep the text in the index: "
                 "ki addon install docs-text, then ki build)")
+    # The header KI writes over an extracted document (parsers.with_provenance) is not its text: its date and
+    # path matched every PDF (2026-12-22: a search for dates gave 36 of 36 documents).
+    found = {k: v for k, rows in found.items() if (v := [r for r in rows if not (r[0] <= 10 and _PROVENANCE.match(r[1]))])}
     for k in found:                            # titles of the matches (file mode reads them from the text)
         d = docs[k]
         if d["title"] is None:
@@ -3909,6 +3972,16 @@ def docs_grep(args: dict, allowed: set[str] | None) -> str:
             continue
         more = f", {n - per_doc} more not shown (raise 'limit', up to {dg.LINES_MAX})" if n > per_doc else ""
         rows.append(f"{uri}: {n} line{'s' if n != 1 else ''}{more}")
+        if around and (full := _docs_grep_lines(d)) is not None:
+            import grep_tool as gt  # noqa: PLC0415
+            shown, last = dict(hits[:per_doc]), None
+            for line, hit, text in gt.windows(full, list(shown), around):
+                if last is not None and line > last + 1:
+                    rows.append("  --")
+                last = line
+                _note_doc(uri, line)
+                rows.append(f"  L{line}: {shown[line]}" if hit else f"  L{line}- {text.strip()[:dg.LINE_CHARS]}")
+            continue
         for line, text in hits[:per_doc]:
             _note_doc(uri, line)
             rows.append(f"  L{line}: {text}")
@@ -3954,7 +4027,7 @@ _SECRETS = (
 # three base64url parts that start like a JSON header, only right after a name that says "credential"
 _JWT = re.compile(r"(?i)((?:token|secret|key|jwt|bearer|auth\w*|passw\w*|pwd|cookie|session)\w*[\"']?\s*"
                   r"(?:=>|[:=])?\s*[\"']?)(eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})")
-_STRUCT = re.compile(r"\[projects?: |\[docs_grep: |\[page \d+ of \d+|\(no page \d+: the answer has|=== .* ===\s*$|"
+_STRUCT = re.compile(r"\[projects?: |\[(?:docs_)?grep: |\[page \d+ of \d+|\(no page \d+: the answer has|=== .* ===\s*$|"
                      r"\[run_code: \d+ ki\(\) call")
 _HEAD_NOTE = "[alias expansion: "
 
@@ -4071,6 +4144,8 @@ def _call_tool(name: str, args: dict, allowed: set[str] | None = None, caller: s
         refused = surface.refusal(name, allowed)
         if refused:       # a tool the caller's projects cannot answer (a code tool over documents only)
             raise ToolError(refused)
+    if name == "grep":
+        args = grep_tool.normal(args)
     validate(name, args, require=not args.get("cursor"))  # a cursor stands for the original arguments
     led = _LEDGER.get()
     if led is not None:
@@ -4266,7 +4341,7 @@ def paginate(text: str, page: int, size: int | None = None, cursor: str | None =
     # docs_grep's count line stands on every page too, with the page it is on: an agent on any page knows
     # the total and whether more follows.
     total = ""
-    if text.startswith("[docs_grep: "):
+    if text.startswith(("[docs_grep: ", "[grep: ")):
         total, _, text = text.partition("\n")
         total = total[:-1] if total.endswith("]") else total
     pages, rest = [], text
@@ -4477,7 +4552,8 @@ def _dispatch(name: str, args: dict, allowed: set[str] | None) -> str:
     out = clean_answer(_dispatch_tool(name, args, allowed))
     # docs_grep writes every line of a document after a `qmd://` or `  L<n>: ` of its own: no quoted line
     # starts a line there, and its `[docs_grep: …]` count line is its own
-    if name not in ("search", "version", "docs_grep"):
+    # (`grep` puts its rows after `project:path` or in docs_grep's form, for the same reason)
+    if name not in ("search", "version", "docs_grep", "grep"):
         out = _inert(out)
     if name not in INDEX_TOOLS:
         return out
@@ -4506,6 +4582,8 @@ def _dispatch_tool(name: str, args: dict, allowed: set[str] | None) -> str:
         return graph_routes(args, allowed)
     if name == "review_context":
         return review_context(args, allowed)
+    if name == "grep":
+        return _note_grep(grep_tool.run(sys.modules[__name__], args, allowed))
     if name == "code_grep":
         return _note_grep(_code_grep_guarded(args, allowed))
     if name == "repo_map":

@@ -20,7 +20,7 @@ the rest of this page is the image, the volumes and the options.
 | qmd (embedding engine) | `@tobilu/qmd@2.5.3` | `/usr/local/bin/qmd` |
 | run_code sandbox | `sandbox/` with its packages | `/opt/ki/sandbox` |
 | rsync, git, ripgrep | Debian bookworm | system packages |
-| poppler-utils, pandoc, tesseract-ocr | Debian bookworm | system packages: the text of PDF, office files and scans |
+| poppler-utils, pandoc, catdoc, tesseract-ocr | Debian bookworm | system packages: the text of PDF, office files and scans |
 
 The `Dockerfile` pins every version. `tests/test_docker.py` fails when a pin is missing.
 
@@ -41,7 +41,7 @@ with the demo under its own name and port, builds, calls the tools over MCP, mak
 removes everything. `.dockerignore` is an allow-list: your `ki.projects.toml`, `aliases.toml`,
 `users.json`, `smtp.env` and the built index never go into the image.
 
-The image reads PDF, DOCX, ODT, RTF, EPUB and scans (OCR in English). For scans in other languages add their
+The image reads every format KI has a parser for ([design](design.md)), scans with OCR in English. For scans in other languages add their
 packages and name them in `.env` (`KI_OCR_LANGS=eng+deu`). `--build-arg EXTRACTORS=` builds an image without these tools:
 
 ```bash

@@ -212,7 +212,8 @@ class FileMode(_Base, _Behaviour):
     def test_switched_off(self):
         with mock.patch.dict(os.environ, {"KI_DOCS_GREP": "off"}):
             self.assertNotIn("docs_grep", [t["name"] for t in ki_core.tools()])
-        self.assertIn("docs_grep", [t["name"] for t in ki_core.tools()])
+        with mock.patch.dict(os.environ, {"KI_GREP": "off"}):       # with `grep` on, that tool searches documents
+            self.assertIn("docs_grep", [t["name"] for t in ki_core.tools()])
 
     def test_no_documents_says_so(self):
         out = self.grep(pattern="escrow", project="legal", glob="*.nothing")

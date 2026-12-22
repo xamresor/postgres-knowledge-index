@@ -158,7 +158,7 @@ REGISTRY: dict[str, Tunable] = {t.key: t for t in (
             "(before `ocr_jobs`).",
             minimum=1, measured="361 scanned pages: about 115 minutes of OCR, one page at a time"),
     Tunable("extract", "KI_EXTRACT", "switch", "1", "project", "rebuild",
-            "`0` skips text extraction from PDF, Word, ODT, RTF and scans: only Markdown is searched.",
+            "`0` skips text extraction from PDF, office files, mails and scans: only Markdown is searched.",
             "`1` runs the extraction tools at build time (OCR for scans is the slow part).",
             choices=("0", "1")),
     Tunable("in_code_docs", "KI_IN_CODE_DOCS", "switch", "1", "project", "rebuild",
@@ -223,6 +223,15 @@ REGISTRY: dict[str, Tunable] = {t.key: t for t in (
             "`on`: each docs hit of `search` names its line and the section around it, to read with `docs_get`.",
             "About 60 characters per hit.",
             choices=("on", "off")),
+
+    Tunable("grep", "KI_GREP", "onoff", "on", "server", "at once",
+            "`on`: the tool `grep` is offered, one exact text search over code and documents; `docs_grep` is then "
+            "not listed, but still answers. `off`: `docs_grep` is listed instead.",
+            "None until it is called."),
+    Tunable("table_rows", "KI_TABLE_ROWS", "int", "5000", "server", "rebuild",
+            "Rows per sheet of an Excel, CSV or TSV file that go into the text of the document. They are found by "
+            "exact words and get no vectors. `0` = only the sheet names, the column names and the number of rows.",
+            "More rows: more keyword terms in the index and longer documents.", zero=True),
 
     # --- docs_grep: exhaustive text search -------------------------------------------------------------------
     Tunable("docs_grep", "KI_DOCS_GREP", "onoff", "on", "server", "at once",

@@ -91,7 +91,7 @@ class Dockerfile(unittest.TestCase):
         self.assertRegex(read("docker/postgres.env.example"), r"(?m)^# KI_BIND=127\.0\.0\.1")
 
     def test_the_image_brings_the_text_extractors(self):
-        self.assertIn('ARG EXTRACTORS="poppler-utils pandoc tesseract-ocr"', self.text)
+        self.assertIn('ARG EXTRACTORS="poppler-utils pandoc tesseract-ocr catdoc"', self.text)
         self.assertRegex(self.text, r"apt-get install .*\$EXTRACTORS \$EXTRA_PACKAGES")
 
     def test_runtime_is_not_root_and_serves_ki_http(self):

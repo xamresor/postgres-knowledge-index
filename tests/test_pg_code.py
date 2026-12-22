@@ -109,10 +109,10 @@ class _Grep(PgCase):
         names = names or sorted(os.listdir(repos))
         pg_publish.publish(self.db, repos={n: os.path.join(repos, n) for n in names})
 
-    def both(self, args: dict, allowed=None) -> tuple[str, str]:
+    def both(self, args: dict, allowed=None, count: bool = False) -> tuple[str, str]:
         def call():
             try:
-                return ki_core.code_grep(dict(args), allowed)
+                return ki_core.code_grep(dict(args), allowed, count)
             except ki_core.ToolError as e:
                 return f"ToolError: {e}"
         with self.file_mode():
@@ -128,6 +128,22 @@ class GrepParity(_Grep):
                 with self.subTest(pattern=pattern, **extra):
                     want, got = self.both({"pattern": pattern, "limit": 500, **extra})
                     self.assertEqual(got, want)
+
+    def test_counts(self):
+        self.publish()
+        for pattern in PATTERNS:
+            for extra in ({}, {"ignore_case": True}, {"limit": 3}, {"glob": "*.txt"}):
+                with self.subTest(pattern=pattern, **extra):
+                    want, got = self.both({"pattern": pattern, "limit": 500, **extra}, count=True)
+                    self.assertEqual(got, want)
+
+    def test_context_is_the_same(self):
+        self.publish()
+        args = {"pattern": "foo", "where": "code", "context": 2, "limit": 500, "glob": "app/**"}   # code_read refuses a nested graphify-out
+        with self.file_mode():
+            want = ki_core.call_tool("grep", dict(args))
+        self.assertIn("-2- class LoginController", want.replace(":2:", "-2-"))
+        self.assertEqual(ki_core.call_tool("grep", dict(args)), want)
 
     def test_globs(self):
         self.publish()

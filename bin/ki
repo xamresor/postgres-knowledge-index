@@ -1160,7 +1160,8 @@ build_docs() {
       local list; list="$(mktemp)"
       find "$c" \( -name node_modules -o -name vendor -o -name .git -o -name dist -o -name build \) -prune -o \
         -type f \( -iname '*.md' -o -iname '*.pdf' -o -iname '*.docx' -o -iname '*.odt' -o -iname '*.rtf' \
-        -o -iname '*.rst' -o -iname '*.adoc' \) "${SECRET_FIND[@]}" -print0 2>/dev/null >"$list" || true
+        -o -iname '*.rst' -o -iname '*.adoc' -o -iname '*.doc' -o -iname '*.pptx' -o -iname '*.edoc' \
+        -o -iname '*.asice' \) "${SECRET_FIND[@]}" -print0 2>/dev/null >"$list" || true
       if [ -s "$list" ]; then
         mkdir -p "$dest"
         local md other

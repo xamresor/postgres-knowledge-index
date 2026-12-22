@@ -1156,4 +1156,3 @@ html:not(.dark) .atlas-why-more span { background-image: linear-gradient(105deg,
 .atlas-formats span { margin-top: 4px; font-family: var(--vp-font-family-mono); font-size: 12.5px; line-height: 1.5; color: var(--vp-c-text-2); }
 @media (max-width: 1000px) { .atlas-formats ul { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @media (max-width: 639px) { .atlas-formats ul { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.atlas-formats em { margin-top: 6px; padding: 1px 10px; border: 1px solid var(--atlas-pink); border-radius: 999px; font-size: 12px; font-style: normal; line-height: 1.6; color: var(--vp-c-text-2); }

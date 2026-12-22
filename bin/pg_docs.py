@@ -49,6 +49,7 @@ import time
 import unicodedata
 
 import embed_client
+from parsers import _tables
 import pg
 import pg_backend
 import pg_lex
@@ -509,8 +510,27 @@ def embedding_chunks(content: str, count_tokens=None, project: str | None = None
     or the project's `chunking`, bin/tuning.py). Cut from the files at build time, so it works with the add-on
     `docs-text` off."""
     if tuning.value("chunking", project) == "qmd":
-        return chunk_for_embedding(content, count_tokens)
-    return chunk_sections(content)
+        return _outside_tables(content, lambda part: chunk_for_embedding(part, count_tokens),
+                               lambda part: len(to_units(part)))
+    return _outside_tables(content, chunk_sections, len)
+
+
+_TABLE_ROWS = re.compile(re.escape(_tables.ROWS_START) + r".*?(?:" + re.escape(_tables.ROWS_END) + r"|\Z)", re.S)
+
+
+def _outside_tables(content: str, chunk, size) -> list[tuple[str, int]]:
+    """The chunks of a document without the rows of its tables (bin/parsers/_tables.py): their words are
+    keyword terms, and a vector per twenty rows of numbers helps no question."""
+    if _tables.ROWS_START not in content:
+        return chunk(content)
+    out, at = [], 0
+    for m in [*_TABLE_ROWS.finditer(content), None]:
+        part = content[at:m.start() if m else len(content)]
+        if part.strip():
+            shift = size(content[:at])
+            out += [(text, pos + shift) for text, pos in chunk(part)]
+        at = m.end() if m else at
+    return out or chunk(content[:1000])
 
 
 # ============================================================================ snippets

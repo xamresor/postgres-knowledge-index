@@ -90,7 +90,7 @@ class DocsOnly(Instance):
 
     def test_docs_get_is_loaded_up_front(self):
         marked = {t["name"] for t in ki_core.tools() if (t.get("_meta") or {}).get("anthropic/alwaysLoad")}
-        self.assertEqual(marked, {"search", "docs_get"})
+        self.assertEqual(marked, {"search", "docs_get", "grep"})
 
     def test_a_hidden_tool_answers_with_one_line(self):
         with self.assertRaises(ki_core.ToolError) as caught:

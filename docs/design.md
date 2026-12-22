@@ -179,7 +179,18 @@ ki-extract --into docs/ *.pdf           # write <name>.md next to your docs
 | `pdf_text` | `.pdf` with a text layer (`pdftotext -layout`) | poppler | `EXTRACTED` |
 | `pdf_ocr` | scanned `.pdf`, `.png/.jpg/.tif` | tesseract (+poppler for PDFs) | `OCR` |
 | `office` | `.docx .odt .rtf .epub` → markdown incl. tables | pandoc | `EXTRACTED` |
-| `plain_text` | `.txt .rst .adoc .org .html .htm .ipynb` (notebook: markdown cells); `.csv .tsv` (column names and row count only) | nothing (standard library) | `EXTRACTED` |
+| `plain_text` | `.txt .rst .adoc .org .html .htm .ipynb` (notebook: markdown cells); `.csv .tsv` (column names, row count, rows) | nothing (standard library) | `EXTRACTED` |
+| `sheets` | `.xlsx .xlsm`: per sheet the column names, the row count, the rows with Excel's row numbers | nothing (standard library) | `EXTRACTED` |
+| `slides` | `.pptx`: one section per slide, tables, speaker notes | nothing (standard library) | `EXTRACTED` |
+| `mail` | `.eml .msg`: headers, text, each attachment through its own parser | nothing (standard library) | `EXTRACTED` |
+| `signed` | `.edoc .asice .sce .bdoc` (Baltic signed containers): who signed and when (**not verified**), each file through its own parser | nothing (standard library) | `EXTRACTED` |
+| `subtitles` | `.srt .vtt`: paragraphs of about a minute with their start time | nothing (standard library) | `EXTRACTED` |
+| `old_office` | `.doc .xls` of 1997-2003, as plain text | catdoc | `EXTRACTED` |
+
+**Rows of a table** (Excel, CSV) become keyword terms and lines for `grep`, but no vectors (Postgres mode): a
+price or an invoice number is found by its exact text, and a question in plain words finds the sheet by its name
+and columns. `KI_TABLE_ROWS` (default 5000 per sheet) limits them; `0` keeps every row out of the index. **A scan
+inside a mail or a container** is named, not read: OCR text must not stand in a document marked `EXTRACTED`.
 
 Four rules the registry enforces:
 

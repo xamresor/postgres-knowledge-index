@@ -1396,6 +1396,7 @@ TOOL_EXAMPLES = {
     "graph_path": {"from": "LoginController", "to": "User"},
     "graph_routes": {"from": "LoginController", "to": "User", "k": 3},
     "repo_map": {"budget": 1500},
+    "grep": {"pattern": "login", "mode": "files", "ignore_case": True},
     "code_grep": {"pattern": "function login", "limit": 20},
     "code_read": {"path": "app/Models/User.php", "line": 1, "lines": 40},
     "file_info": {"route": "POST login"},

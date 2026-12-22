@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """bin/parsers/plain_text.py: text documents on the standard library only (.txt .rst .adoc .org .html
-.ipynb, and .csv .tsv as column names only), and the build that hands them to the docs index."""
+.ipynb, and .csv .tsv), and the build that hands them to the docs index."""
 from __future__ import annotations
 
 import io
@@ -88,7 +88,8 @@ class PlainTextTest(unittest.TestCase):
         self.assertIn("## Result", out)
         self.assertNotIn("secret_value", out)
 
-    def test_csv_and_tsv_give_column_names_never_rows(self):
+    @mock.patch.dict(os.environ, {"KI_TABLE_ROWS": "0"})
+    def test_csv_and_tsv_give_only_column_names_when_rows_are_off(self):
         out = plain_text.extract(self.doc("people.csv", "name,email,city\nAnna,anna@x.lv,Riga\nBo,bo@y.lv,Cesis\n"))
         self.assertIn("name, email, city", out)
         self.assertIn("2 rows", out)

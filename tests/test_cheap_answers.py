@@ -22,7 +22,7 @@ _loader = importlib.machinery.SourceFileLoader("ki_mcp_cheap_test", os.path.join
 ki_mcp = importlib.util.module_from_spec(importlib.util.spec_from_loader(_loader.name, _loader))
 _loader.exec_module(ki_mcp)
 
-ALWAYS = {"graph_affected", "contracts_search", "graph_explain", "search"}
+ALWAYS = {"graph_affected", "contracts_search", "graph_explain", "search", "grep"}
 
 
 class AlwaysLoad(unittest.TestCase):
@@ -36,7 +36,7 @@ class AlwaysLoad(unittest.TestCase):
                 mock.patch.dict(os.environ, {"KI_ADDONS": "none"}):
             self.assertEqual(self.marked(), ALWAYS)
         with mock.patch.object(ki_core, "_local_code", lambda: True):
-            self.assertEqual(self.marked(), ALWAYS | {"code_grep", "code_read"})
+            self.assertEqual(self.marked(), ALWAYS | {"code_read"})
 
     def test_the_stdio_list_carries_the_mark(self):
         reply = ki_mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})

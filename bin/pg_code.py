@@ -565,6 +565,41 @@ def grep(db, project: str, pattern: str, glob: str, ignore_case: bool, room: int
     return out
 
 
+def count(db, project: str, pattern: str, glob: str, ignore_case: bool, room: int) -> list[str]:
+    """`project:path:<matching lines>` of every file with a match, in path order, at most `room`: what
+    `ripgrep -c` counts. Errors as in grep()."""
+    import time
+
+    import psycopg
+    by_hand = bool(ignore_case and _BY_HAND.search(pattern))
+    rx = translate(pattern, fold=by_hand)
+    paths = _visible_paths(db, project, glob)
+    m = re.match(r"^\(\?([a-z]+)\)", rx)
+    file_rx = f"(?n{m.group(1)}){rx[m.end():]}" if m else f"(?n){rx}"
+    op = "~*" if ignore_case and not by_hand else "~"
+    sql = (f"SELECT f.path, (SELECT count(*) FROM regexp_split_to_table("
+           f"  CASE WHEN right(f.content, 1) = E'\\n' THEN left(f.content, -1) ELSE f.content END, E'\\n') AS t(line) "
+           f"  WHERE t.line {op} %(rx)s) FROM code_files f "
+           f"WHERE f.project = %(project)s AND f.path = ANY (%(paths)s) AND f.content <> '' "
+           f"AND f.content {op} %(file_rx)s")
+    deadline = time.monotonic() + TIMEOUT_MS / 1000
+    out: list[str] = []
+    start, size = 0, BATCH
+    while start < len(paths) and len(out) < room:
+        batch, start, size = paths[start:start + size], start + size, size * 4
+        left = int((deadline - time.monotonic()) * 1000)
+        if left <= 0:
+            raise TimedOut()
+        try:
+            with db.transaction():
+                db.execute(f"SET LOCAL statement_timeout = {left}")
+                found = dict(db.execute(sql, {"rx": rx, "file_rx": file_rx, "project": project, "paths": batch}).fetchall())
+        except psycopg.errors.QueryCanceled:
+            raise TimedOut() from None
+        out += [f"{project}:{p}:{found[p]}" for p in batch if found.get(p) and not _never_shown(p)]
+    return out[:max(0, room)]
+
+
 def _column_cut(line: str, open_end: bool) -> str:
     """`--max-columns 300`: a line whose bytes, with its line end, are more than 300 is not shown. A
     last line without a line end counts its own bytes only."""

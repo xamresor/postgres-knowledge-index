@@ -117,7 +117,8 @@ class CodeGrepOffByDefault(unittest.TestCase):
     def test_switched_on(self):
         with mock.patch.dict(os.environ, {"KI_ADDONS": "code-grep"}):
             self.assertIn("code_grep", [t["name"] for t in ki_core.tools()])
-            self.assertIn("code_grep", ki_core.instructions())
+            self.assertIn("SQL or error text", ki_core.instructions())    # the hint names `grep` since 2026-12-22
+            self.assertIn("-> grep (", ki_core.instructions())
 
 
 if __name__ == "__main__":

@@ -9,9 +9,9 @@ To install and set it up for a person, read and follow one page, in one task:
 - [Set up Knowledge Index (for an AI agent)](https://knowledge-index.sereda.lv/agent-setup.md): install the Docker stack, configure, build, connect the agent, set the rules, check
   (Claude Code: step 5 runs an installer; Codex and Cursor: the sections "If you are Codex" and "If you are Cursor" on the same page)
 
-Documents it reads next to the code: Markdown, PDF, Word (.docx, .rtf), OpenDocument text, EPUB, HTML, Jupyter
-notebooks, plain text, and scans through local OCR. Not released yet: Excel, PowerPoint, .doc, mail, signed containers,
-subtitles.
+Documents it reads next to the code: Markdown, PDF, Word (.docx, .doc, .rtf), Excel (.xlsx, .xlsm, .xls),
+PowerPoint (.pptx), OpenDocument text, mail with attachments (.eml, .msg), signed containers (.edoc, .asice),
+subtitles (.srt, .vtt), EPUB, HTML, Jupyter notebooks, plain text, and scans through local OCR.
 
 ## Docs
 

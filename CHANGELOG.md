@@ -14,6 +14,20 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+## [0.22.2] — 2026-12-22
+
+### Added
+- **`grep`: one exact text search over code and documents**, with the options agents know: `mode` (`content`,
+  `files`, `count`), `context`, `where`, and the spellings of Claude Code's Grep. It builds on `code_grep` (still
+  listed, installed hooks name it) and `docs_grep` (answers, no longer listed next to it). `KI_GREP`.
+- **More formats**: Excel (`.xlsx .xlsm .xls`), PowerPoint (`.pptx`), mails with their attachments (`.eml .msg`),
+  signed containers of the Baltics (`.edoc .asice .sce .bdoc`; the signer is named, the signature is not
+  verified), Word 97-2003 (`.doc`), subtitles (`.srt .vtt`). Only `.doc` and `.xls` need a tool, `catdoc`; it is in
+  the image.
+- **Rows of tables are searchable.** CSV and TSV gave only their column names; now the rows of every table go into
+  the text, up to `KI_TABLE_ROWS` (5000) a sheet, as keyword terms without vectors in Postgres mode.
+  **Set `KI_TABLE_ROWS=0` before the next build to keep rows out, as before.**
+
 ## [0.22.1] — 2026-12-22
 
 ### Fixed

@@ -63,7 +63,7 @@ The earlier file-based prototype (one developer, no Docker) lives in its own rep
 | `review_context` | a diff: what changed, what depends on it, the routes and screens it reaches, the docs to check |
 | `search` | docs and code by meaning |
 | `docs_get` | a document by path; with Postgres it needs the add-on `docs-text` (off by default), else read the file in your checkout |
-| `code_grep` | add-on `code-grep`, off by default: exact text with a regular expression. Without it, search exact text in your checkout with `grep` or `rg` |
+| `grep` | exact text with a regular expression over code and documents: lines with context, only the files, or counts. The code needs the checkouts on the server or the add-on `code-grep` |
 | `repo_map` | a first look at a project: what most of the code leans on; with `unused`, dead-code candidates |
 
 Long answers come in pages with a cursor; `connections` and `problems` show the service map and its gaps.

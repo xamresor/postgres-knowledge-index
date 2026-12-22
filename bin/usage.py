@@ -38,7 +38,7 @@ SNAPSHOT_SECONDS = 5  # a snapshot is reused this long: /metrics scrapes and pag
 
 # The main argument of each tool: the "question" a call asks. A tool not named here keys on its string
 # arguments without the paging and option ones.
-MAIN_ARGS = {"search": ("q",), "contracts_search": ("query",), "code_grep": ("pattern",), "docs_grep": ("pattern",),
+MAIN_ARGS = {"search": ("q",), "contracts_search": ("query",), "grep": ("pattern",), "code_grep": ("pattern",), "docs_grep": ("pattern",),
              "graph_explain": ("symbol",), "graph_affected": ("symbol",), "graph_path": ("from", "to"),
              "graph_routes": ("from", "to"), "docs_get": ("path",), "connections": ("service",),
              "inbox_put": ("name",)}   # contrib/inbox: the name of the file, never its text

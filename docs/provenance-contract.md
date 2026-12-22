@@ -226,4 +226,4 @@ in `tests/test_provenance_ledger.py` and on a real index with `bench/provenance_
 | 0.20.1 | `sources[].collection` for a doc of no project. |
 | 0.20.2 | `git.state` (`modified`, `untracked`). |
 | 0.21.0 | `coverage: none` and `note` for a later page without a kept report. |
-| next release | `signer_fingerprint` in `git` and `blame`. `projects[].remote` also loses its query string and fragment. This page and the schema. |
+| 0.22.0 | `signer_fingerprint` in `git` and `blame`. `projects[].remote` also loses its query string and fragment. This page and the schema. |
