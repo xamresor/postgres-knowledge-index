@@ -86,6 +86,39 @@ two projects. Each picture is the text an agent gets, cut where it gets long.
 
 </details>
 
+## PDF, scans and office files
+
+KI reads documents as well as code; a project can also be documents only. Put the files in the project's docs folder,
+and the build turns them into text and indexes it. This is part of the open core.
+
+| Files | Read with |
+|---|---|
+| PDF with a text layer | `pdftotext` (`bin/parsers/pdf_text.py`) |
+| Scanned PDF, PNG, JPEG, TIFF | OCR with Tesseract (`bin/parsers/pdf_ocr.py`) |
+| Word, ODT, RTF, EPUB | `pandoc`, and `catdoc` for the old `.doc` |
+| Excel, PowerPoint, mail, HTML, CSV, plain text | KI itself, no extra tool |
+
+A PDF is tried as text first. Only when it has almost none does OCR read it. Text from OCR is marked
+`confidence: OCR`: it can have wrong letters, so check a quote or a number against the scan.
+
+The Docker image has these tools, with English OCR. For another language, build the image in a checkout with its Tesseract
+package, here Latvian:
+
+```bash
+docker build --build-arg EXTRA_PACKAGES="tesseract-ocr-lav" -t knowledge-index:local .
+```
+
+Then set two lines in `.env`:
+
+```bash
+KI_IMAGE=knowledge-index:local
+KI_OCR_LANGS=lav
+```
+
+Put the language of the scans first. On 62 pages of Latvian scans, `lav` alone kept 99.8% of the letters with diacritics,
+`eng+lav` 95.1% ([how it was measured](docs/tuning.md)). Page limits, parallel pages and the switch that turns OCR off are in the
+[configuration reference](docs/configuration.md); all formats are in [Design](docs/design.md#document-formats-one-plugin-per-format).
+
 ## Add-ons
 
 Off until you install them; an add-on that is off adds no tool, page or route.
