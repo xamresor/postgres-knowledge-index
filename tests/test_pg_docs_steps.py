@@ -86,6 +86,57 @@ class Steps(PgCase):
         self.assertGreater(self.count("SELECT count(*) FROM doc_postings WHERE term LIKE 'windmil%'"), 0)
         self.assertEqual(self.count("SELECT count(*) FROM doc_chunks"), 24)
 
+    LONG = [f"## Day {i}\n\n" + f"Entry {i} of the log speaks of harbour number {i}. " * 12 for i in range(20)]
+
+    def test_an_edit_embeds_only_the_chunks_it_changed(self):
+        """A long log that gets a line a day was embedded whole every time (2026-12-23: minutes on a home server)."""
+        self.write("alpha", 0, "# Log\n\n" + "\n\n".join(self.LONG))
+        self.sync(FakeEmbedder())
+        before = dict(self.db.execute("SELECT text_key, embedding::text FROM doc_chunks").fetchall())
+        self.db.rollback()
+        total = self.count("SELECT count(*) FROM doc_chunks")
+        self.write("alpha", 0, "# Log\n\n" + "\n\n".join([*self.LONG, "## Day 20\n\n" + "A windmill came. " * 40]))
+        emb = FakeEmbedder()
+        out = self.sync(emb)
+        self.assertEqual((len(emb.calls), out["alpha"]["embedded"]), (1, 1))
+        self.assertEqual(self.count("SELECT count(*) FROM doc_chunks"), total + 1)
+        after = dict(self.db.execute("SELECT text_key, embedding::text FROM doc_chunks").fetchall())
+        self.db.rollback()
+        self.assertEqual({k: v for k, v in after.items() if k in before}, before)     # to the last digit
+
+    def test_a_chunk_that_moved_keeps_its_vector_and_gets_its_new_place(self):
+        self.write("alpha", 0, "# Log\n\n" + "\n\n".join(self.LONG))
+        self.sync(FakeEmbedder())
+        self.write("alpha", 0, "# Log\n\n" + "\n\n".join(["## Day 20\n\n" + "A windmill came. " * 40, *self.LONG]))
+        emb = FakeEmbedder()
+        self.sync(emb)
+        self.assertEqual(len(emb.calls), 1)
+        with open(os.path.join(self.stage, "alpha", "n0.md"), encoding="utf-8") as f:
+            want = [pos for _t, pos in pg_docs.embedding_chunks(f.read(), None, "alpha")]
+        got = [r[0] for r in self.db.execute("SELECT k.pos FROM doc_chunks k JOIN doc_documents d ON d.hash = k.hash "
+                                             "WHERE d.path = 'n0.md' AND d.active AND d.collection LIKE '%alpha' "
+                                             "ORDER BY k.seq")]
+        self.db.rollback()
+        self.assertEqual(got, want)
+
+    def test_vectors_of_an_older_index_get_their_keys_without_embedding(self):
+        self.write("alpha", 0, "# Log\n\n" + "\n\n".join(self.LONG))
+        self.sync(FakeEmbedder())
+        self.db.execute("UPDATE doc_chunks SET text_key = NULL")
+        self.db.commit()
+        emb = FakeEmbedder()
+        self.sync(emb)
+        self.assertEqual(emb.calls, [])
+        self.assertEqual(self.count("SELECT count(*) FROM doc_chunks WHERE text_key IS NULL"), 0)
+
+    def test_the_key_of_a_chunk_depends_on_the_secret(self):
+        """With KI_VECTOR_KEY a stolen database must not confirm a guessed sentence."""
+        with mock.patch.dict(os.environ, {"KI_VECTOR_KEY": ""}):
+            plain = pg_docs.text_key("m", "title", "text")
+        with mock.patch.dict(os.environ, {"KI_VECTOR_KEY": "secret"}):
+            self.assertNotEqual(pg_docs.text_key("m", "title", "text"), plain)
+        self.assertNotEqual(pg_docs.text_key("m", "other", "text"), pg_docs.text_key("m", "title", "text"))
+
     def test_a_long_run_says_how_far_it_is(self):
         with mock.patch.object(pg_docs, "PROGRESS_SECONDS", 0.0):
             self.sync(FakeEmbedder())

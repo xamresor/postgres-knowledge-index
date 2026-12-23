@@ -29,6 +29,8 @@ Without the variable nothing changes: no matrix is made, no vector is touched.
 - Write: the embedding endpoint returns `v`; the database gets `Qv`. Query: the question vector is
   rotated the same way before the nearest-neighbour search.
 - Keyword (BM25) search does not use vectors and needs no key.
+- `doc_chunks.text_key` is an HMAC-SHA256 of the chunk with the same key: an edited document finds the vectors of its
+  unchanged chunks by it, and a stolen database does not confirm a guessed sentence.
 - Code: `bin/vector_key.py` (matrix, rotation, fingerprint); `bin/pg_docs.py` (write and search).
 
 ## Fingerprint and refusals

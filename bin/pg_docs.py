@@ -42,6 +42,8 @@ import ki_env  # noqa: F401  (the old KB_* names still work: bin/ki_env.py)
 
 import contextlib
 import hashlib
+import hmac
+import json
 import math
 import os
 import re
@@ -1358,71 +1360,125 @@ def _align_key(conn, emb, log) -> None:
         log(f"  embeddings: KI_VECTOR_KEY changed; {n} stored vectors dropped, all are made again")
 
 
+def text_key(model: str, title: str | None, text: str) -> str:
+    """What a vector was made from, as a hash: the same key means the same vector. Keyed with KI_VECTOR_KEY when
+    there is one, so a stolen database does not confirm a guessed sentence."""
+    said = json.dumps([model, title or "", text], ensure_ascii=False).encode("utf-8", "surrogatepass")
+    return hmac.new(vector_key.key().encode(), said, hashlib.sha256).hexdigest()
+
+
+def _add_keys(conn, model: str, whole: dict[str, list[tuple[int, str]]]) -> None:
+    """Rows of an index older than `text_key`: the keys of unchanged documents (hash -> [(pos, key), ...]), so
+    their next edit already finds the vectors. A document whose chunks begin elsewhere now is left alone."""
+    old: dict[str, list[int]] = {}
+    for h, pos in conn.execute("SELECT hash, pos FROM doc_chunks WHERE model = %s AND hash = ANY(%s) AND hash IN "
+                               "(SELECT hash FROM doc_chunks WHERE text_key IS NULL) ORDER BY hash, seq",
+                               (model, list(whole))):
+        old.setdefault(h, []).append(pos)
+    conn.rollback()
+    rows = [(key, h, seq) for h, at in old.items() if at == [pos for pos, _k in whole[h]]
+            for seq, (_pos, key) in enumerate(whole[h])]
+    if rows:
+        with conn.transaction(), conn.cursor() as cur:
+            cur.executemany("UPDATE doc_chunks SET text_key = %s WHERE hash = %s AND seq = %s", rows)
+
+
+def _known_vectors(conn, model: str, keys: list[str]) -> dict[str, list[float]]:
+    """The stored vectors (rotated already) of the chunks whose text is not new."""
+    out = {}
+    for i in range(0, len(keys), 1000):
+        for key, v in conn.execute("SELECT DISTINCT ON (text_key) text_key, embedding::text FROM doc_chunks "
+                                   "WHERE model = %s AND text_key = ANY(%s) ORDER BY text_key",
+                                   (model, keys[i:i + 1000])):
+            out[key] = [float(x) for x in v[1:-1].split(",")]
+    conn.rollback()
+    return out
+
+
 def _embed_missing(conn, wanted: dict[str, tuple[str, str]], emb, log, project: str | None = None,
-                   rechunk: bool = False) -> dict[str, list]:
+                   rechunk: bool = False) -> int:
     """Chunks and vectors of the content hashes in `wanted` (hash -> (content, title)) that have no
     complete set of chunks of this model yet; with `rechunk` (the project's chunking changed since its
-    last build) all of them. -> hash -> [(seq, pos, vector)]."""
+    last build) all of them. A chunk whose text is in the index already keeps its vector.
+    -> how many chunks were embedded."""
     if emb is None or not wanted:
-        return {}
+        return 0
     have = dict(conn.execute("SELECT hash, count(*) FROM doc_chunks WHERE model = %s AND hash = ANY(%s) "
                              "GROUP BY hash", (emb.model, list(wanted))).fetchall())
     conn.rollback()
-    todo = []
+    todo, whole = [], {}
     for h, (content, title) in sorted(wanted.items()):
         chunks = embedding_chunks(content, getattr(emb, "count_tokens", None), project)
+        keys = [text_key(emb.model, title, text) for text, _pos in chunks]
         if have.get(h) == len(chunks) and not rechunk:
+            whole[h] = [(pos, key) for (_text, pos), key in zip(chunks, keys)]
             continue
-        todo += [(h, seq, pos, text, title) for seq, (text, pos) in enumerate(chunks)]
-    return _embed_in_steps(conn, todo, emb, log)
+        todo += [(h, seq, pos, text, title, key) for seq, ((text, pos), key) in enumerate(zip(chunks, keys))]
+    _add_keys(conn, emb.model, whole)
+    known = _known_vectors(conn, emb.model, sorted({row[5] for row in todo}))
+    return _embed_in_steps(conn, todo, known, emb, log)
 
 
 PROGRESS_SECONDS = 15.0   # a long embedding run says how far it is this often
 
 
-def _embed_in_steps(conn, todo: list[tuple], emb, log) -> dict[str, list]:
-    """The vectors of `todo` ((hash, seq, pos, text, title), ...; the chunks of a hash side by side), a
-    batch at a time. A document's vectors are stored as soon as all of them are there, so a build that is
-    stopped goes on where it was, and a slow one shows how far it is."""
-    out: dict[str, list] = {}
+def _embed_in_steps(conn, todo: list[tuple], known: dict[str, list[float]], emb, log) -> int:
+    """The vectors of `todo` ((hash, seq, pos, text, title, key), ...; the chunks of a hash side by side): from
+    `known` (key -> vector), the others from the endpoint, a batch at a time. A document's vectors are stored as
+    soon as all of them are there, so a build that is stopped goes on where it was, and a slow one shows how far
+    it is. -> how many chunks were embedded."""
+    rows: dict[str, list] = {}
     left: dict[str, int] = {}
+    new = []
     for row in todo:
-        left[row[0]] = left.get(row[0], 0) + 1
+        h, seq, pos, _text, _title, key = row
+        rows.setdefault(h, [])
+        left.setdefault(h, 0)
+        if key in known:
+            rows[h].append((seq, pos, key, known[key]))
+        else:
+            left[h] += 1
+            new.append(row)
+
+    def store(hashes: list[str]) -> None:
+        with conn.transaction():
+            for h in hashes:
+                conn.execute("INSERT INTO doc_content (hash, doc) VALUES (%s, '') ON CONFLICT (hash) DO NOTHING", (h,))
+                _store_vectors(conn, h, rows.pop(h), emb.model)
+
+    store([h for h, n in left.items() if n == 0])
     start = said = time.monotonic()
     done = 0
-    for i in range(0, len(todo), embed_client.BATCH):
-        part = todo[i:i + embed_client.BATCH]
+    for i in range(0, len(new), embed_client.BATCH):
+        part = new[i:i + embed_client.BATCH]
         try:
-            vectors = [vector_key.rotate(v) for v in emb.embed_docs([(text, title) for _h, _s, _p, text, title in part])]
+            vectors = [vector_key.rotate(v) for v in emb.embed_docs([(row[3], row[4]) for row in part])]
         except embed_client.EmbedError as e:
-            log(f"    warning: {len(todo) - done} of {len(todo)} chunks got no vectors this time ({e}); "
+            log(f"    warning: {len(new) - done} of {len(new)} chunks got no vectors this time ({e}); "
                 "keyword search still works, the next build goes on from here")
             break
         ready = []
-        for (h, seq, pos, _t, _title), v in zip(part, vectors):
-            out.setdefault(h, []).append((seq, pos, v))
+        for (h, seq, pos, _text, _title, key), v in zip(part, vectors):
+            rows[h].append((seq, pos, key, v))
             left[h] -= 1
             if left[h] == 0:
                 ready.append(h)
-        with conn.transaction():
-            for h in ready:
-                conn.execute("INSERT INTO doc_content (hash, doc) VALUES (%s, '') ON CONFLICT (hash) DO NOTHING", (h,))
-                _store_vectors(conn, h, out[h], emb.model)
+        store(ready)
         done += len(part)
         now = time.monotonic()
-        if now - said >= PROGRESS_SECONDS and done < len(todo):
+        if now - said >= PROGRESS_SECONDS and done < len(new):
             said = now
-            rest = (now - start) / done * (len(todo) - done)
-            log(f"    embeddings: {done} of {len(todo)} chunks, about {max(1, round(rest / 60))} min left")
-    return {h: rows for h, rows in out.items() if left[h] == 0}
+            rest = (now - start) / done * (len(new) - done)
+            log(f"    embeddings: {done} of {len(new)} chunks, about {max(1, round(rest / 60))} min left")
+    return done
 
 
 def _store_vectors(conn, h: str, rows: list, model: str) -> None:
     """Replace the vectors of one content hash."""
     conn.execute("DELETE FROM doc_chunks WHERE hash = %s", (h,))
-    with conn.cursor().copy("COPY doc_chunks (hash, seq, pos, model, embedding) FROM STDIN") as copy:
-        for seq, pos, v in rows:
-            copy.write_row((h, seq, pos, model, "[" + ",".join(repr(float(x)) for x in v) + "]"))
+    with conn.cursor().copy("COPY doc_chunks (hash, seq, pos, model, embedding, text_key) FROM STDIN") as copy:
+        for seq, pos, key, v in rows:
+            copy.write_row((h, seq, pos, model, "[" + ",".join(repr(float(x)) for x in v) + "]", key))
 
 
 def sync_project(conn, collections: list[tuple[str, str, bool]], emb=None, log=print,
@@ -1437,12 +1493,12 @@ def sync_project(conn, collections: list[tuple[str, str, bool]], emb=None, log=p
         for path, d in sorted(docs.items()):
             wanted.setdefault(d["hash"], (d["content"], extract_title(d["content"], path)))
     rechunk = bool(project) and any(k == "chunking" for k, _a, _b in tuning.changed(project, fresh=True))
-    vectors = _embed_missing(conn, wanted, emb, log, project, rechunk)
+    embedded = _embed_missing(conn, wanted, emb, log, project, rechunk)
     keep = keep_text()
     # switched on after a build without text: documents whose stored text is empty are written again
     textless = {r[0] for r in conn.execute("SELECT hash FROM doc_content WHERE doc = ''")} if keep else set()
     conn.rollback()
-    stats = {"indexed": 0, "updated": 0, "unchanged": 0, "removed": 0, "embedded": sum(map(len, vectors.values()))}
+    stats = {"indexed": 0, "updated": 0, "unchanged": 0, "removed": 0, "embedded": embedded}
     stored = {}
     for name, _f, _d in collections:
         row = conn.execute("SELECT value FROM meta WHERE key = %s", (_rule_key(name),)).fetchone()

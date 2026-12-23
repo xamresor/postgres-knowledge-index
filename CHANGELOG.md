@@ -14,6 +14,12 @@ The single source of truth for the current version is the `VERSION` file. It is 
 
 ## [Unreleased]
 
+### Changed
+
+- Postgres mode: an edited document embeds only the chunks whose text is new. Until now one new line in a long log
+  made every vector of that log again, which takes minutes on a server without a GPU. The first build after the
+  update adds the keys to the stored vectors (migration 043); nothing is embedded again for it.
+
 ## [0.23.3] — 2026-12-23
 
 **After updating, run `ki update` (or `ki docs`) once.** The code map pages already in the index were built
